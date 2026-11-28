@@ -39,7 +39,7 @@ class CompilerReportingTests(unittest.TestCase):
         self.doc.write_text("\\documentclass{ulsbs-songbook}\n", encoding="utf-8")
         self.job = Job(self.doc, self.doc.stem, "default", self.compile_dir)
         self.basename = build_job_basename(self.job)
-        self.cfg = replace(Config(), runtime=SimpleNamespace(
+        self.cfg = replace(Config(), clean_temp=False, runtime=SimpleNamespace(
             project_paths=SimpleNamespace(project_root=self.root, host_project_root=self.root,
                                           result_dir=self.result_dir),
             in_container=False,
@@ -159,6 +159,17 @@ class CompilerReportingTests(unittest.TestCase):
                     self.assertIn("TeX: 2 unclassified warnings", text)
                     self.assertIn("LilyPond: 1 unclassified warning", text)
                     self.assertNotIn("An unfamiliar future diagnostic", text)
+
+    def test_default_cleanup_links_to_persistent_report_not_temp_log(self):
+        cfg = replace(self.cfg, clean_temp=True)
+        log = self.log("final.log", "tool details\n")
+        diagnostics = (Diagnostic("TeX", "fonts", "Font warning", log),)
+        pipeline.write_diagnostic_report(cfg, self.job, diagnostics, "success")
+        with self.capture() as (stdout, stderr):
+            pipeline._report_success(self.ui, cfg, self.job, diagnostics, elapsed_seconds=12.34)
+        text = stdout.getvalue() + stderr.getvalue()
+        self.assertIn(f"result/diagnostics/{self.basename}_DIAGNOSTICS.json", text)
+        self.assertNotIn("compile/final.log", text)
 
     def test_readme_warning_is_not_recounted_from_media_log(self):
         worker = pipeline._JobUI(self.ui, self.job)
@@ -828,8 +839,8 @@ class CompilerReportingTests(unittest.TestCase):
         second_diagnostics = (Diagnostic("Scores", "other", "SECOND JOB DETAIL", second_log),)
         report_warnings = pipeline._report_warnings
 
-        def pause_first_report(ui, cfg, job, diagnostics):
-            report_warnings(ui, cfg, job, diagnostics)
+        def pause_first_report(ui, cfg, job, diagnostics, **kwargs):
+            report_warnings(ui, cfg, job, diagnostics, **kwargs)
             if job == self.job:
                 first_ready.set()
                 if not release_first.wait(timeout=5):

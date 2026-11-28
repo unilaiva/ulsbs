@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Release temp space as each job succeeds, including in partial builds. Failed,
+  blocked, and interrupted jobs keep their build files; `--keep-temp` keeps all
+  jobs' files.
 - Release MULTIKEY range-packaging memory when each package finishes, and avoid
   scanning the master PDF's layer dependencies twice.
 - Report confirmed compiler container out-of-memory events with guidance on

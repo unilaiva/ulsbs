@@ -1398,9 +1398,13 @@ using a RAM-backed system temp (`ULSBS_USE_SYSTEM_TMP_FOR_TEMP=true` on this
 host), files written through the container's bind mount count against its
 memory limit. In the measured run, `shmem` peaked at **9.95 GiB** and dropped
 to zero on temp cleanup. Unlike clean disk page cache, tmpfs contents cannot
-simply be evicted. Earlier removal of large, disposable job intermediates is
-a separate opportunity; it must preserve logs, explicit temp retention, and
-files still needed by publication or another job.
+simply be evicted. With `clean-temp` enabled, the coordinator now removes each
+successful job's entire temp tree as soon as it has published its outputs and
+written diagnostics and timings. A multikey companion keeps its files through
+packaging and uses the ordinary PDF in `result/`, not the ordinary temp tree.
+Cleanup checks the job lock and its run owner before detaching the tree, never
+sweeps other job trees at run end, and leaves failed, blocked and interrupted
+jobs' files alone. `--keep-temp` retains all job trees.
 
 On a failed container build, the compiler checks for new OOM events in its
 Linux cgroup v2 `memory.events`. If the compiler itself exits with status 137,

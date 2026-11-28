@@ -8,8 +8,10 @@ This file is part of the 'ulsbs' package.
 
 from __future__ import annotations
 
+import errno
 import fcntl  # Linux/Unix
 import os
+import tempfile
 import time
 
 from dataclasses import dataclass
@@ -28,30 +30,75 @@ class JobLock:
     lock_path: Path
     _fd: int | None = None
 
-    def acquire(self) -> None:
+    def acquire(self, *, owner: str | None = None) -> None:
         """Acquire the job lock or raise if already held by another process."""
-        ensure_dir(self.lock_path)
-
-        # Open/create lock file
-        fd = os.open(str(self.lock_path / LOCK_FILENAME), os.O_RDWR | os.O_CREAT, 0o666)
-
         try:
-            # Non-blocking exclusive lock
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fd = self._acquire_fd(create=True)
         except BlockingIOError:
-            os.close(fd)
             raise RuntimeError("Locked (another process is compiling this job)") from None
-
-        # We own the lock now; write some human-readable info (optional)
+        # Record the owner before allowing any work in this tree. Cleanup relies
+        # on this stamp to distinguish successive runs using the same path.
         try:
             os.ftruncate(fd, 0)
             info = f"pid={os.getpid()}\nstarted={int(time.time())}\n"
+            if owner is not None:
+                info += f"owner={owner}\n"
             os.write(fd, info.encode("utf-8"))
             os.fsync(fd)
         except Exception:
-            pass
+            if owner is not None:
+                os.close(fd)
+                raise
 
         self._fd = fd
+
+    def _acquire_fd(self, *, create: bool) -> int:
+        path = self.lock_path / LOCK_FILENAME
+        while True:
+            if create:
+                ensure_dir(self.lock_path)
+            try:
+                fd = os.open(path, os.O_RDWR | (os.O_CREAT if create else 0), 0o666)
+            except FileNotFoundError:
+                if not create or path.is_symlink():
+                    raise
+                continue
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                # A contender may have opened the old inode just before the
+                # successful job retired its directory. Do not use that lock.
+                if os.path.samestat(os.fstat(fd), path.stat()):
+                    return fd
+            except FileNotFoundError:
+                if not create:
+                    os.close(fd)
+                    raise
+            except BaseException:
+                os.close(fd)
+                raise
+            os.close(fd)
+
+    def retire(self, owner: str) -> None:
+        """Remove a completed tree only if this run still owns its existing lock."""
+        try:
+            fd = self._acquire_fd(create=False)
+        except (BlockingIOError, FileNotFoundError):
+            return
+        parent = self.lock_path.parent
+        try:
+            if f"owner={owner}".encode() not in os.read(fd, 4096).splitlines():
+                return
+            # Detach the whole tree while the lock is held. The recursive
+            # removal can never reach a replacement tree at the original path.
+            with tempfile.TemporaryDirectory(prefix=".ulsbs-clean-", dir=parent) as trash:
+                self.lock_path.rename(Path(trash) / "job")
+        finally:
+            os.close(fd)
+        try:
+            parent.rmdir()
+        except OSError as error:
+            if error.errno not in (errno.ENOTEMPTY, errno.EEXIST, errno.ENOENT):
+                raise
 
     def release(self) -> None:
         """Release the job lock if held."""
@@ -115,16 +162,15 @@ def alive_locks(lock_files: Iterable[Path]) -> List[Path]:
     """Return the subset of lock files that are currently held by others."""
     alive: List[Path] = []
     for lf in lock_files:
-        if lf.exists():
-            fd = os.open(str(lf), os.O_RDWR | os.O_CREAT, 0o666)
+        try:
+            fd = os.open(lf, os.O_RDWR)
+        except FileNotFoundError:
+            continue
+        try:
             try:
-                try:
-                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    # acquired -> not held; release
-                    fcntl.flock(fd, fcntl.LOCK_UN)
-                except BlockingIOError:
-                    # lock is held by another
-                    alive.append(lf)
-            finally:
-                os.close(fd)
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                alive.append(lf)
+        finally:
+            os.close(fd)
     return alive

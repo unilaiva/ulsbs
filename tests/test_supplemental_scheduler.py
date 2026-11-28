@@ -112,6 +112,96 @@ class SupplementalSchedulerTests(unittest.TestCase):
         finally:
             probe.release()
 
+    def test_completed_temp_retirement_does_not_remove_another_runs_work(self):
+        job = self.job("shared")
+        first, next_run = JobLock(job.compile_dir), JobLock(job.compile_dir)
+        first.acquire(owner="first")
+        first.release()
+        next_run.acquire(owner="next")
+        artifact = job.compile_dir / "diagnostic.log"
+        artifact.write_text("new run's data")
+        try:
+            first.retire("first")  # Lock still held by the new run.
+            self.assertTrue(artifact.is_file())
+        finally:
+            next_run.release()
+        first.retire("first")  # Now unlocked, but not the first run's tree.
+        self.assertTrue(artifact.is_file())
+        next_run.retire("next")
+        self.assertFalse(job.compile_dir.exists())
+
+    def test_temp_is_retired_between_jobs_only_after_their_last_successful_phase(self):
+        for keep_temp in (False, True):
+            for package_fails in (False, True):
+                with self.subTest(keep_temp=keep_temp, package_fails=package_fails):
+                    owner = f"cleanup-{keep_temp}-{package_fails}"
+                    cfg = replace(self.cfg, clean_temp=not keep_temp, max_parallel=1,
+                                  runtime=SimpleNamespace(**vars(self.cfg.runtime), unique_id=owner))
+                    ordinary = self.job(owner)
+                    multikey = replace(ordinary, multikey=True,
+                                       compile_dir=ordinary.compile_dir.with_name(owner + "-mk"))
+                    failed = self.job(owner + "-failed")
+
+                    def compile_job(ui, assets, cfg, job, *, failed=failed, multikey=multikey,
+                                    keep_temp=keep_temp, package_fails=package_fails):
+                        lock = JobLock(job.compile_dir)
+                        lock.acquire(owner=cfg.runtime.unique_id)
+                        try:
+                            (job.compile_dir / "diagnostic.log").write_text("reproducible build state")
+                            if job == failed:
+                                self.assertEqual(multikey.compile_dir.exists(), keep_temp or package_fails)
+                                raise pipeline.CompileError("intentional compile failure")
+                            return pipeline.CompilationResult(0, 7)
+                        finally:
+                            lock.release()
+
+                    def package(ui, cfg, job, ordinary_job, compilation, *, keep_temp=keep_temp,
+                                package_fails=package_fails):
+                        self.assertEqual(ordinary_job.compile_dir.exists(), keep_temp)
+                        self.assertTrue((job.compile_dir / "diagnostic.log").is_file())
+                        if package_fails:
+                            raise pipeline.CompileError("intentional packaging failure")
+                        return pipeline.PackagingResult(0)
+
+                    with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()), \
+                            patch.object(pipeline, "_compile_one_job", compile_job), \
+                            patch.object(pipeline, "_finish_multikey_job", package):
+                        outcome = pipeline.run_jobs_parallel(self.ui, [ordinary, multikey, failed], None, cfg)
+
+                    self.assertEqual({item.job for item in outcome.errors},
+                                     {failed, multikey} if package_fails else {failed})
+                    self.assertEqual(ordinary.compile_dir.exists(), keep_temp)
+                    self.assertEqual(multikey.compile_dir.exists(), keep_temp or package_fails)
+                    self.assertTrue((failed.compile_dir / "diagnostic.log").is_file())
+                    report = cfg.runtime.project_paths.result_dir / "diagnostics" / (
+                        build_job_basename(ordinary) + "_DIAGNOSTICS.json")
+                    self.assertEqual(json.loads(report.read_text())["status"], "success")
+
+    def test_interrupt_preserves_unfinished_temp_after_earlier_success_was_retired(self):
+        cfg = replace(self.cfg, max_parallel=1,
+                      runtime=SimpleNamespace(**vars(self.cfg.runtime), unique_id="interrupted-run"))
+        finished, interrupted = self.job("finished"), self.job("interrupted")
+
+        def compile_job(ui, assets, cfg, job):
+            lock = JobLock(job.compile_dir)
+            lock.acquire(owner=cfg.runtime.unique_id)
+            try:
+                (job.compile_dir / "build.log").write_text("tool output")
+                if job == interrupted:
+                    raise KeyboardInterrupt()
+                return pipeline.CompilationResult(0, 7)
+            finally:
+                lock.release()
+
+        with redirect_stdout(io.StringIO()), patch.object(pipeline, "_compile_one_job", compile_job):
+            with self.assertRaises(KeyboardInterrupt):
+                pipeline.run_jobs_parallel(self.ui, [finished, interrupted], None, cfg)
+
+        self.assertFalse(finished.compile_dir.exists())
+        self.assertTrue((interrupted.compile_dir / "build.log").is_file())
+        report = interrupted.compile_dir / (build_job_basename(interrupted) + ".ulsbs-timings.json")
+        self.assertEqual(json.loads(report.read_text())["status"], "interrupted")
+
     @contextmanager
     def locked(self, job):
         """Keep the production lock alive across a synthetic generator's yield."""

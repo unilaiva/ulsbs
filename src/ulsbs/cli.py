@@ -18,7 +18,7 @@ from typing import List
 import ulsbs.resultlist as resultlist
 
 from .config import build_config, Config
-from .constants import CONFIG_FILENAME
+from .constants import CONFIG_FILENAME, RESULTLIST_BASENAME
 from .deploy import deploy_results
 from .container import run_self_in_container
 from .engine_assets import EngineAssets
@@ -26,7 +26,7 @@ from .jobs import Job, build_job_queue, build_job_basename
 from .oom import OOMBaseline, report_oom
 from .paths import ProjectPaths
 from .pipeline import require_tools, run_jobs_parallel
-from .tempdir import setup_temp_dir, clear_temp_dir_if_no_locks
+from .tempdir import setup_temp_dir
 from .ui import UI
 from .timing import Timings, collect, measure, format_minutes
 from .util import ensure_dir, run_cmd, which, create_unique_id
@@ -89,7 +89,7 @@ def build_arg_parser(ui: UI) -> argparse.ArgumentParser:
     p.add_argument("--pull", action="store_true", help="Run 'git pull --rebase' and update ulsbs submodule before compiling")
     p.add_argument("--sequential", action="store_true", help="Do not compile in parallel (to conserve memory)")
     p.add_argument("--max-parallel", type=int, metavar="N", default=0, help="Maximum number of parallel jobs (0 = auto)")
-    p.add_argument("--keep-temp", action="store_true", help="Do not clean temp directory even after successful compilation")
+    p.add_argument("--keep-temp", action="store_true", help="Keep intermediate files and logs even for successful jobs")
     p.add_argument("--clear-score-cache", action="store_true",
                    help="Clear persistent LilyPond score-cache entries before compiling (in the compiler container when used)")
     p.add_argument("--max-log-lines", type=int, metavar="N", default=None, help="Maximum error log lines to display (0..1000, default 20)")
@@ -145,7 +145,7 @@ def print_plan_summary(
             ui.plain(f"      - Memory limit: {ui.colorize(f'{str(cfg.container_memory_gb)} GiB', ui.C_LBLUE)}")
     ui.plain(f"  - Parallel compilation: {_yn(cfg.max_parallel > 1)}" + ui.colorize(f" ({cfg.max_parallel} workers)" if cfg.max_parallel > 1 else "", ui.C_BLUE))
     ui.plain(f"  - Using system's /tmp for temp: {_yn(cfg.use_system_tmp)}")
-    ui.plain(f"  - Clean up temp after successful compilation: {_yn(cfg.clean_temp)}")
+    ui.plain(f"  - Clean up temp as jobs finish successfully: {_yn(cfg.clean_temp)}")
     variants = cfg.variants if isinstance(cfg.variants, str) else ", ".join(cfg.variants)
     ui.plain(f"  - Variants: {ui.colorize(variants, ui.C_LBLUE)}")
     ui.plain(f"  - Create printouts: {_yn(cfg.create_printouts)}")
@@ -211,8 +211,8 @@ def print_run_summary(ui, cfg, result, jobs_count, elapsed_seconds):
     if result.total_warnings or result.total_advisories:
         paths = cfg.runtime.project_paths
         ui.see_line(str((paths.result_dir / "diagnostics").relative_to(paths.project_root)))
-        if cfg.clean_temp and not result.failures:
-            ui.space_line("Diagnostic reports are retained; use --keep-temp for full tool logs.")
+        if cfg.clean_temp:
+            ui.space_line("Diagnostic reports are retained; use --keep-temp for full tool logs from successful jobs.")
     if isinstance(ui, UI) and ui.run_diagnostics:
         ui.space_line(f"Run-level advisories: {len(ui.run_diagnostics)} (separate from job warnings).")
 
@@ -534,21 +534,20 @@ def _run_cli(ui: UI, assets: EngineAssets, argv: List[str] | None) -> int:
 
     resultlist.finalize(dst_dir=proj.result_dir, runresult=result, delete_existing_resultlists_in_dst=True)
 
-    temp_cleared = False
     if cfg.clean_temp and not result.failures:
+        # The scheduler already retired its successful job trees. Remove only
+        # this run's temp inventory, never another run's jobs or diagnostics.
         try:
-            if clear_temp_dir_if_no_locks(proj.temp_dir):
-                temp_cleared = True
-                ui.info_line("Temp cleared")
-            else:
-                ui.info_line("Temp not cleared due to other jobs still running")
-        except Exception as e:
-            ui.warning_line(f"Temp not cleared due to an error: {str(e)}")
+            (proj.temp_dir / f"{RESULTLIST_BASENAME}_{unique_id}.txt").unlink(missing_ok=True)
+        except OSError as error:
+            ui.warning_line(f"Could not remove temporary result list: {error}")
+    elif cfg.clean_temp:
+        ui.info_line("Temp files for failed or blocked jobs are kept.")
     else:
-        ui.info_line("Temp is kept.")
+        ui.info_line("Temp files are kept for all jobs.")
 
     elapsed = time.perf_counter() - started
-    if not temp_cleared and proj.temp_dir.is_dir():
+    if (not cfg.clean_temp or result.failures) and proj.temp_dir.is_dir():
         timings.write(proj.temp_dir / (unique_id + ".ulsbs-timings.json"), elapsed_seconds=elapsed,
                       kind="run", status="failed" if result.failures else "success", jobs=len(jobs))
     print_run_summary(ui, cfg, result, len(jobs), elapsed)

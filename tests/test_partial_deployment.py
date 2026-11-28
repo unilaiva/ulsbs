@@ -453,7 +453,7 @@ class PartialDeploymentTests(unittest.TestCase):
                 )
                 ui.see_line.assert_called_once_with("result/diagnostics")
                 ui.space_line.assert_called_once_with(
-                    "Diagnostic reports are retained; use --keep-temp for full tool logs."
+                    "Diagnostic reports are retained; use --keep-temp for full tool logs from successful jobs."
                 )
 
     def test_summary_counts_advisory_occurrences_across_mixed_outcomes(self) -> None:
@@ -486,7 +486,7 @@ class PartialDeploymentTests(unittest.TestCase):
                 )
                 ui.see_line.assert_called_once_with("result/diagnostics")
                 details = [call.args[0] for call in ui.space_line.call_args_list]
-                self.assertFalse(any("reports are retained" in text for text in details))
+                self.assertTrue(any("full tool logs from successful jobs" in text for text in details))
 
     def test_advisory_reports_use_host_paths_and_keep_run_level_advisories_separate(self) -> None:
         original = self.job("spacing")

@@ -345,9 +345,13 @@ intentionally skipped outputs. Per-job `<book-basename>_DIAGNOSTICS.json` report
 remain under `result/diagnostics/`, with separate warning and advisory lists, even
 when temporary files are cleaned. Paths use host locations, including in container
 builds. TeX error links can refer to staged/generated files rather than the
-original source. Use `--keep-temp` to retain full raw tool logs. See
-[diagnostic details](ARCHITECTURE.md#build-diagnostics) for classification and
-reporting contracts.
+original source. By default each successful job's temp directory is removed as
+soon as its outputs are complete, even if another job fails. Failed, blocked,
+and interrupted jobs keep any temp files they produced for diagnosis and manual
+reruns. Use `--keep-temp` to also retain successful jobs' full logs and build
+files. A later compiler invocation normally starts with a clean temp directory.
+See [diagnostic details](ARCHITECTURE.md#build-diagnostics) for classification
+and reporting contracts.
 
 A failed job does not abort independent jobs. A multikey companion whose ordinary
 edition failed is blocked from publication. Any failure or dependency block

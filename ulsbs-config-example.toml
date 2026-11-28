@@ -63,7 +63,7 @@ songbooks = [
 # Execution
 # =========
 sequential = false           # true runs one compilation job at a time
-clean-temp = true            # remove temporary build files after a successful run
+clean-temp = true            # remove each job's temp after success; retain failed, blocked and interrupted jobs
 # keep-temp = true          # alternative to clean-temp = false; do not set both
 
 # Special actions: normally leave these false.

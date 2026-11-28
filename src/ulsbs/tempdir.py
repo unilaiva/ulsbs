@@ -128,16 +128,3 @@ def setup_temp_dir(ui: UI, cfg: Config) -> None:
         _clear_temp_root(project_temp_dir)
     if cfg.verbose:
         ui.info_line(f"Using project temp: {project_temp_dir}")
-
-
-def clear_temp_dir_if_no_locks(project_temp_dir: Path) -> bool:
-    """Clear project temp dir if no live locks remain. Return True if done."""
-    # Check existing temp root for live locks before touching anything
-    if not project_temp_dir.exists():
-        return False
-    lock_files = find_lock_files(project_temp_dir, 2)
-    alive = alive_locks(lock_files)
-    if not alive:
-        return _clear_temp_root(project_temp_dir)
-    else:
-        return False

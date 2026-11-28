@@ -287,7 +287,7 @@ def _tex_error_location(text: str, job: Job) -> tuple[Path, int, str] | None:
     return source, int(match[2]), match[3]
 
 
-def _report_warnings(ui, cfg, job, diagnostics):
+def _report_warnings(ui, cfg, job, diagnostics, *, show_logs=True):
     """Report warning and spacing-advisory groups without conflating their totals."""
     if not diagnostics:
         return
@@ -328,9 +328,10 @@ def _report_warnings(ui, cfg, job, diagnostics):
             for item in advisories:
                 repeated = f" ({item.occurrences} occurrences)" if item.occurrences > 1 else ""
                 ui.space_line(f"{item.source}/{item.category}: {item.message}{repeated}")
-    for path in dict.fromkeys(item.log_path for item in diagnostics if item.log_path is not None):
-        if path.exists():
-            ui.see_line(_diagnostic_path(path, cfg))
+    if show_logs:
+        for path in dict.fromkeys(item.log_path for item in diagnostics if item.log_path is not None):
+            if path.exists():
+                ui.see_line(_diagnostic_path(path, cfg))
     report = cfg.runtime.project_paths.result_dir / "diagnostics" / (build_job_basename(job) + "_DIAGNOSTICS.json")
     if report.exists():
         ui.see_line(_diagnostic_path(report, cfg))
@@ -338,7 +339,7 @@ def _report_warnings(ui, cfg, job, diagnostics):
 
 def _report_success(ui, cfg, job, diagnostics, *, elapsed_seconds, multikey=False):
     with _output_block(ui):
-        _report_warnings(ui, cfg, job, diagnostics)
+        _report_warnings(ui, cfg, job, diagnostics, show_logs=not cfg.clean_temp)
         count = _warning_count(diagnostics)
         suffix = f" with {count} warning{'s' if count != 1 else ''}" if count else ""
         action = "Compilation and MULTIKEY packaging" if multikey else "Compilation"
@@ -1744,7 +1745,7 @@ def _compile_job_stages(
             ui.debug_line(settings)
 
     lock = JobLock(job.compile_dir)
-    lock.acquire()
+    lock.acquire(owner=getattr(cfg.runtime, "unique_id", None))
 
     try:
         prepare_compile_dir(ui=ui, assets=assets, cfg=cfg, job=job)
@@ -2119,7 +2120,7 @@ def _finish_multikey_job(
     This worker never waits for another future. Reacquire the same per-job lock
     used by compilation, continue log numbering from ``compilation.next_step``,
     and run ``step_multikey_ranges``. The coordinator must keep the private
-    compile directory until this task finishes; CLI cleanup happens afterward.
+    compile directory until this task finishes, including diagnostic and timing writes.
 
     Report final success only for a published package. Explicitly layer-disabled
     sources are skipped, not additional warnings. Packaging failures retain
@@ -2128,7 +2129,7 @@ def _finish_multikey_job(
     worker_ui = _JobUI(ui, job, compilation.diagnostics)
     with resultlist.job_scope(job), _capture_library_warnings(worker_ui):
         lock = JobLock(job.compile_dir)
-        lock.acquire()
+        lock.acquire(owner=getattr(cfg.runtime, "unique_id", None))
         try:
             metadata_path = (cfg.runtime.project_paths.result_dir / RESULT_JSON_SUBDIRNAME
                              / (build_job_basename(ordinary_job) + ".json"))
@@ -2157,7 +2158,7 @@ def _finish_multikey_job(
                 raise failure from error
             if output is None:
                 with _output_block(ui):
-                    _report_warnings(ui, cfg, job, diagnostics)
+                    _report_warnings(ui, cfg, job, diagnostics, show_logs=not cfg.clean_temp)
                     ui.noexec_line(f"{ui.fmt_doc(job)} Multikey companion skipped: source disables PDF layers")
             return PackagingResult(count, diagnostics, skipped=output is None)
         finally:
@@ -2265,6 +2266,14 @@ def run_jobs_parallel(
     handoffs: dict[Job, _CompilationHandoff] = {}
     remaining: dict[Job, int] = {}
     fut_map = {}
+
+    def clean_completed_job(job: Job) -> None:
+        owner = getattr(cfg.runtime, "unique_id", None)
+        if cfg.clean_temp and owner is not None and not ABORT_EVENT.is_set():
+            try:
+                JobLock(job.compile_dir).retire(owner)
+            except OSError as error:
+                ui.warning_line(f"{ui.fmt_doc(job)} Could not clean job temp: {error}", record=False)
 
     def record_failure(job: Job, reason: str, *, error=None, blocked=False) -> None:
         """Deduplicate dependency failure and a later error from its running job."""
@@ -2416,6 +2425,7 @@ def run_jobs_parallel(
                             resultlist.commit_job(job)
                             successes.append(JobSuccess(job, result.warning_count,
                                                         result.diagnostics, result.skipped))
+                            clean_completed_job(job)
                             continue
                         compiled[job] = result
                         if job in failed:
@@ -2429,6 +2439,7 @@ def run_jobs_parallel(
                             resultlist.commit_job(job)
                             successes.append(JobSuccess(job=job, warning_count=result.warning_count,
                                                         diagnostics=result.diagnostics))
+                            clean_completed_job(job)
                         key = (job.doc_tex_abs, job.variant)
                         companion, source = companions.get(key), ordinary.get(key)
                         if (companion is not None and companion not in failed
