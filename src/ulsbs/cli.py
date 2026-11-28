@@ -23,6 +23,7 @@ from .deploy import deploy_results
 from .container import run_self_in_container
 from .engine_assets import EngineAssets
 from .jobs import Job, build_job_queue, build_job_basename
+from .oom import OOMBaseline, report_oom
 from .paths import ProjectPaths
 from .pipeline import require_tools, run_jobs_parallel
 from .tempdir import setup_temp_dir, clear_temp_dir_if_no_locks
@@ -579,12 +580,24 @@ def main(argv: List[str] | None = None) -> int:
     output_args, _ = output_parser.parse_known_args(argv)
     ui = UI(use_colors=not output_args.plain_output, use_spinner=not output_args.plain_output)
     assets = EngineAssets()
+    in_container = bool(os.environ.get("ULSBS_INTERNAL_RUNNING_IN_CONTAINER"))
+    # On the host the cgroup may be shared with unrelated work. Only sample the
+    # compiler container's cgroup, before any compiler subprocesses start.
+    oom = OOMBaseline.capture() if in_container else None
+
+    def diagnose_oom(error: Exception | None = None) -> None:
+        evidence = oom.evidence() if oom is not None else None
+        if evidence is None and isinstance(error, MemoryError):
+            evidence = "The compiler raised MemoryError."
+        if evidence is not None:
+            report_oom(ui, evidence, in_container=in_container)
+
     try:
         # Delegate to the inner implementation so we can centralize
         # KeyboardInterrupt handling here and avoid tracebacks when the
         # user aborts with Ctrl-C (for example while waiting for the
         # container process).
-        return _run_cli(ui=ui, assets=assets, argv=argv)
+        rc = _run_cli(ui=ui, assets=assets, argv=argv)
     except KeyboardInterrupt:
         # Best-effort cleanup of any active spinner and a quiet exit code
         # that mirrors the common convention for SIGINT.
@@ -593,3 +606,10 @@ def main(argv: List[str] | None = None) -> int:
         except Exception:
             pass
         return 130
+    except Exception as error:
+        diagnose_oom(error)
+        raise
+    # Ordinary tool/job failures are returned, not raised by the scheduler.
+    if rc not in (0, 130):
+        diagnose_oom()
+    return rc

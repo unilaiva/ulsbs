@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Release MULTIKEY range-packaging memory when each package finishes, and avoid
+  scanning the master PDF's layer dependencies twice.
+- Report confirmed compiler container out-of-memory events with guidance on
+  raising the memory limit or reducing parallelism.
 - Release PDF font-deduplication memory after each optimization instead of
   retaining it in the compiler until all books finish.
 - Improve the fit of circled B-flat, B-sharp, G-flat and G-sharp without resizing

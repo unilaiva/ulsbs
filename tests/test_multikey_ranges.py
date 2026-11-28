@@ -21,7 +21,8 @@ import pikepdf
 from ulsbs.constants import MULTIKEY_INDEX_MAX_BYTES
 from ulsbs.multikey_ranges import (
     PROTOCOL, _check_range, _dependencies, _destinations, _encoded,
-    check_pdf_property_resources, package_ranges, qpdf_version, validate_index,
+    check_pdf_property_resources, package_ranges, qpdf_version, stage_ranges_in_subprocess,
+    validate_index,
 )
 
 
@@ -167,6 +168,33 @@ class MultikeyRangeTests(unittest.TestCase):
                               warn=messages.append)
         self.assertEqual(len(messages), 4)
         self.assertEqual(len(json.loads(path.read_text())["ranges"]), 4)
+
+    def test_subprocess_forwards_warnings_and_stages_identical_ranges(self):
+        master, canonical, manifest = synthetic(self.root, 2)
+        manifest_path = self.root / "manifest with spaces.json"
+        manifest_path.write_bytes(_encoded(manifest))
+        reference = package_ranges(master, canonical, manifest, self.root / "reference",
+                                   max_pages=2, target_bytes=1, warn=lambda _: None)
+
+        messages = []
+        index = stage_ranges_in_subprocess(master, canonical, manifest_path, self.root / "stage",
+                                           max_pages=2, target_bytes=1, warn=messages.append)
+
+        self.assertEqual(reference.read_bytes(), index.read_bytes())
+        self.assertEqual(len(messages), 2)
+        self.assertTrue(all("Single-page range" in message for message in messages))
+        validate_index(json.loads(index.read_bytes()), index, canonical)
+
+    def test_subprocess_reports_validation_failure_without_staging_index(self):
+        master, canonical, manifest = synthetic(self.root, 2)
+        manifest["multikey_info"]["songs"][0]["layer_page_indices"] = [0]
+        manifest_path = self.root / "manifest.json"
+        manifest_path.write_bytes(_encoded(manifest))
+        stage = self.root / "stage"
+        with self.assertRaisesRegex(ValueError, "Manifest affected pages disagree"):
+            stage_ranges_in_subprocess(master, canonical, manifest_path, stage,
+                                       max_pages=2, target_bytes=1, warn=self.fail)
+        self.assertFalse(list(stage.glob("*_RANGES.json")))
 
     def test_direct_links_and_unsafe_actions_fail_without_partial_index(self):
         for kind in ("direct", "uri", "action"):

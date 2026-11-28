@@ -1359,6 +1359,57 @@ generic fixtures and small Unilaiva cases. They do not establish performance for
 every larger book or predict a speedup for the complete collection. None of the
 nine rejected shortcuts is active in the engine.
 
+### Compiler memory
+
+A **2026-11-27** Unilaiva `--no-deploy *.tex` run compiled 15 documents and 80
+editions with 23 automatic workers and a 50 GiB container limit. Half-second
+sampling measured **27.98 GiB** of raw cgroup usage, or **24.09 GiB** on the
+Docker stats scale (excluding inactive file cache). The peak coincided with ten
+LuaLaTeX processes and included **9.28 GiB** of tmpfs data. There were no
+memory-limit hits, OOM events, or swap use. These are measured values for this
+corpus and configuration, not resource limits for other books.
+
+The biggest individual tool process was font deduplication at **2.01 GiB** RSS
+(`completa`, default multikey). The largest LuaLaTeX pass peaked at **1.46 GiB**
+on the same edition. Supplemental engraving reached **1.90 GiB** summed RSS for
+one `verde` multikey edition across 27 processes; that sum can count shared
+pages more than once, and its independent score chains occupy separate worker
+slots. The automatic scheduler's **1.2 GiB per worker** is a sizing estimate,
+not a per-stage reservation or cap.
+
+During the last `completa` range-packaging job, Docker's estimated usage still
+reached **18.27 GiB**. That included **9.62 GiB** of tmpfs data and **6.65 GiB**
+of anonymous memory in the shared compiler, but only **0.61 GiB** of RSS in
+the sampled `qpdf` child. Font deduplication was already in subprocesses, so
+its heap was released on exit; another source of retention remained. In a
+follow-up on the `completa` bass-clef edition, Python range packaging left
+**1,066 MiB** of anonymous memory in the compiler after returning (up from
+221 MiB). Garbage collection made no measurable difference, but glibc's
+`malloc_trim()` brought it down to **73 MiB**, showing that most of those pages
+were held for allocator reuse. The compiler now stages and validates ranges in
+a subprocess, still holding its scheduler slot. Replaying the same inputs
+left the parent near **18 MiB** before and after and reproduced the exact
+index and range hashes. Reusing the validated master dependency map also
+eliminated a second full-master scan. These changes reduce retained heap;
+they do not remove the memory needed by active PDFs or temporary files.
+
+Temp is disk-backed by default when the project is on disk. When explicitly
+using a RAM-backed system temp (`ULSBS_USE_SYSTEM_TMP_FOR_TEMP=true` on this
+host), files written through the container's bind mount count against its
+memory limit. In the measured run, `shmem` peaked at **9.95 GiB** and dropped
+to zero on temp cleanup. Unlike clean disk page cache, tmpfs contents cannot
+simply be evicted. Earlier removal of large, disposable job intermediates is
+a separate opportunity; it must preserve logs, explicit temp retention, and
+files still needed by publication or another job.
+
+On a failed container build, the compiler checks for new OOM events in its
+Linux cgroup v2 `memory.events`. If the compiler itself exits with status 137,
+the launcher checks Docker/Podman's `OOMKilled` state before removing the
+container. Status 137 alone does not prove OOM, and a cgroup event does not
+identify a specific victim. When the evidence is unavailable the original
+failure remains; native builds can report an uncaught Python `MemoryError`
+but do not infer OOM from shared host counters or a killed tool alone.
+
 ## Multikey Books
 
 ### Build jobs and publication
@@ -1378,8 +1429,9 @@ multikey compilation leaves the optimized master private and does not yet
 report job success. Once both matching compilations succeed, including ordinary
 media and JSON export, the coordinator submits `finish_multikey_job` to that
 same pool. It calls `step_multikey_ranges` to read the final-pass sidecar,
-extract and validate ranges, copy the family to `result/multikey/` with the index
-last, and update the ordinary JSON reference. Only then is the multikey job
+extract and validate ranges in a short-lived subprocess, copy the family to
+`result/multikey/` with the index last, and update the ordinary JSON reference.
+The step holds its slot while the subprocess runs. Only then is the multikey job
 successful. Failed compilations prevent publication, and a missing ordinary
 edition fails its companion without starting it.
 

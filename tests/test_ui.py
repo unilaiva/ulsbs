@@ -186,7 +186,7 @@ class SpinnerOutputTests(unittest.TestCase):
                 patch.object(container.subprocess, "run", return_value=
                              subprocess.CompletedProcess([], 7)) as run:
             self.assertEqual(cli.main(["--plain-output", "--no-deploy"]), 7)
-        command = run.call_args.args[0]
+        command = run.call_args_list[0].args[0]
         self.assertIn("NO_COLOR=1", command)
         self.assertIn("ULSBS_NOSPINNER=1", command)
         self.assertIn("--plain-output", command[-1])
@@ -222,7 +222,7 @@ class SpinnerOutputTests(unittest.TestCase):
                 self.assertEqual(container.run_self_in_container(
                     self.ui, assets, cfg, ["--no-deploy"], root / "ulsbs-compile",
                 ), 7)
-                command = run.call_args.args[0]
+                command = run.call_args_list[0].args[0]
                 forwarded = dict(command[index + 1].split("=", 1)
                                  for index, arg in enumerate(command) if arg == "-e")
                 self.assertEqual(forwarded.get("ULSBS_NOSPINNER"),

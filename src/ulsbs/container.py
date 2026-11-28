@@ -20,6 +20,7 @@ import ulsbs  # for getting version (though we are already inside the package)
 
 from .config import Config
 from .engine_assets import EngineAssets
+from .oom import report_oom
 from .ui import UI, _detect_spinner_supported
 from .util import sh_quote, which
 
@@ -145,17 +146,37 @@ def ensure_container_image(ui: UI, assets: EngineAssets, engine: str, force_rebu
             ui.container_line("Building image complete.")
 
 
-def _run_named_container(command: list[str], name: str, *, cwd: Path | None = None) -> int:
-    """Run an auto-removed container and stop it if its attached client is interrupted."""
+def _run_named_container(
+    command: list[str], name: str, *, cwd: Path | None = None, oom_ui: UI | None = None,
+) -> int:
+    """Run an attached container; with oom_ui, inspect before removing it ourselves."""
+    engine = command[0]
     try:
-        return subprocess.run(command, cwd=cwd, check=False).returncode
+        rc = subprocess.run(command, cwd=cwd, check=False).returncode
+        # The inner CLI handles failures when it survives. Exit 137 only tells
+        # us to check runtime metadata; a manual SIGKILL can give the same code.
+        if oom_ui is not None and rc == 137:
+            try:
+                result = subprocess.run(
+                    [engine, "container", "inspect", "--format", "{{.State.OOMKilled}}", name],
+                    check=False, timeout=5, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                )
+                if result.returncode == 0 and result.stdout.strip() == b"true":
+                    report_oom(oom_ui, f"{engine} reported that the compiler container was OOM-killed.",
+                               in_container=True)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        return rc
     except KeyboardInterrupt:
         # The attached client can exit before the daemon stops the container.
         # Address only this run, not other tests or compilers using the image.
-        for args in (["stop", "--time", "2"], ["rm", "--force"]):
+        actions = [["stop", "--time", "2"]]
+        if oom_ui is None:
+            actions.append(["rm", "--force"])
+        for args in actions:
             try:
                 result = subprocess.run(
-                    [command[0], *args, name], check=False, timeout=5,
+                    [engine, *args, name], check=False, timeout=5,
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 )
                 if result.returncode == 0:
@@ -163,6 +184,15 @@ def _run_named_container(command: list[str], name: str, *, cwd: Path | None = No
             except (OSError, subprocess.TimeoutExpired):
                 pass
         raise
+    finally:
+        if oom_ui is not None:
+            try:
+                subprocess.run(
+                    [engine, "rm", "--force", "--volumes", name], check=False, timeout=5,
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                )
+            except (OSError, subprocess.TimeoutExpired):
+                pass
 
 
 def run_self_in_container(
@@ -293,7 +323,8 @@ def run_self_in_container(
             container_name,
             # Editor build processes and CI have no terminal to attach.
             *(["-it"] if shell_only or (sys.stdin.isatty() and sys.stdout.isatty()) else []),
-            "--rm",
+            # Keep compiler state until we can inspect a failed run.
+            *(["--rm"] if shell_only else []),
             "--read-only",
             *env_args,
         ]
@@ -351,7 +382,7 @@ def run_self_in_container(
             # container via PATH, if they are present under the project root.
             extra_path_prefix = f'export PATH="{container_workdir}/ulsbs:$PATH"; '
 
-        inner = f"cd {container_workdir} && {extra_path_prefix}python3 -m ulsbs " + " ".join(
+        inner = f"cd {container_workdir} && {extra_path_prefix}exec python3 -m ulsbs " + " ".join(
             sh_quote(a) for a in inner_args
         )
 
@@ -360,4 +391,4 @@ def run_self_in_container(
 
         container_args.extend(["bash", "-lc", inner])
         ui.container_line(f"Start compiler container using {engine}")
-        return _run_named_container(container_args, container_name)
+        return _run_named_container(container_args, container_name, oom_ui=None if shell_only else ui)

@@ -1600,7 +1600,7 @@ def step_multikey_ranges(
     ``CompileError``. A pre-publication failure invalidates a potentially stale
     index, while a newly completed family survives later bookkeeping failures.
     """
-    from .multikey_ranges import package_ranges
+    from .multikey_ranges import stage_ranges_in_subprocess
     from .multikey_publish import publish_package, remove_legacy_outputs, remove_package
 
     result_dir = cfg.runtime.project_paths.result_dir
@@ -1608,11 +1608,12 @@ def step_multikey_ranges(
     output_name = f"{basename}_RANGES.json"
     output_index = output_dir / output_name
     log_path = job.compile_dir / f"{step:02d}_multikey-ranges.log"
+    manifest_path = job.compile_dir / f"{basename}.ulsbs-multikey.json"
     ui.exec_line(f"{ui.fmt_doc(job)} {ui.fmt_step(step)} internal: package MULTIKEY ranges")
     published = False
     try:
         try:
-            envelope = json.loads(read_text(job.compile_dir / f"{basename}.ulsbs-multikey.json"))
+            envelope = json.loads(read_text(manifest_path))
             enabled = envelope["has_multikey_info"]
             payload = envelope["multikey_info"]
             if not ((enabled is True and isinstance(payload, dict))
@@ -1643,8 +1644,8 @@ def step_multikey_ranges(
             ui.warning_line(f"{ui.fmt_doc(job)} {message}", source="Packaging",
                             category="oversized-range", log_path=log_path)
 
-        staged_index = package_ranges(
-            job.compile_dir / f"{basename}.pdf", canonical, envelope,
+        staged_index = stage_ranges_in_subprocess(
+            job.compile_dir / f"{basename}.pdf", canonical, manifest_path,
             job.compile_dir / "ranges", max_pages=cfg.multikey_max_pages_per_range,
             target_bytes=cfg.multikey_target_max_range_bytes, warn=range_warning,
         )

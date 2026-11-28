@@ -24,11 +24,13 @@ a general PDF security audit, or proof of equivalent rendering in every viewer.
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import math
 import re
 import subprocess
+import sys
 import warnings
 import xml.etree.ElementTree as ET
 from collections import Counter
@@ -39,6 +41,7 @@ from urllib.parse import urlsplit
 import pikepdf
 
 from .constants import MULTIKEY_INDEX_MAX_BYTES, MULTIKEY_MIN_QPDF_VERSION
+from .util import run_cmd
 
 # Stable layer identity, not a tunable policy: changes must be coordinated with
 # the TeX/Lua producer and viewers that interpret these names.
@@ -604,7 +607,8 @@ def _check_manifest_layers(pdf, manifest):
 
     Dependencies are unioned across alternatives, not required on every page for
     every key. Unused global declarations are allowed; used transpose prefixes
-    must agree exactly with nonempty manifest affected-page sets.
+    must agree exactly with nonempty manifest affected-page sets. Return the
+    validated dependencies for reuse by the per-range checks.
     """
     declarations = pdf.Root.get("/OCProperties", {}).get("/OCGs", [])
     names = [str(group.get("/Name", "")) for group in declarations]
@@ -621,6 +625,7 @@ def _check_manifest_layers(pdf, manifest):
         actual.setdefault(name.rsplit(":t", 1)[0], set()).update(indices)
     _require({k: v for k, v in expected.items() if v} == actual,
              "Manifest affected pages disagree with actual optional content")
+    return dependencies
 
 
 def _equivalent(left, right, page_targets):
@@ -873,8 +878,7 @@ def package_ranges(master: Path, canonical: Path, manifest: dict, staging_dir: P
                 _require(_geometry(a) == _geometry(b), "Master/ordinary page geometry mismatch")
                 geometry.append(_geometry(a)[0])
             _manifest(manifest, count, geometry)
-            _check_manifest_layers(source, manifest)
-            source_dependencies = _dependencies(source)
+            source_dependencies = _check_manifest_layers(source, manifest)
             canonical_names, master_names = _destinations(ordinary), _destinations(source)
             _links(ordinary, canonical_names)
             _links(source, canonical_names, master_names)
@@ -926,3 +930,41 @@ def package_ranges(master: Path, canonical: Path, manifest: dict, staging_dir: P
         for path in created:
             path.unlink(missing_ok=True)
         raise
+
+
+def stage_ranges_in_subprocess(master: Path, canonical: Path, manifest_path: Path, staging_dir: Path, *,
+                               max_pages: int, target_bytes: int, warn: Callable[[str], None]) -> Path:
+    """Stage ranges in the current worker slot, releasing the native PDF heap on exit.
+
+    Forward the child's JSON-line warnings to the caller; include stderr in a
+    failure so the pipeline can write it to the numbered packaging log.
+    """
+    result = run_cmd(
+        [sys.executable, "-m", "ulsbs.multikey_ranges", str(max_pages), str(target_bytes),
+         "--", str(master), str(canonical), str(manifest_path), str(staging_dir)],
+        stderr_to_stdout=False, check=False,
+    )
+    for line in result.stdout.splitlines():
+        warn(json.loads(line))
+    if result.returncode:
+        diagnostics = result.stderr.decode("utf-8", errors="replace").strip()
+        raise ValueError(f"Range packager failed (status {result.returncode}): {diagnostics}")
+    return staging_dir / f"{canonical.stem}_MULTIKEY_RANGES.json"
+
+
+def _main() -> None:
+    """Stage one family and print each packaging warning as a JSON string."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("max_pages", type=int)
+    parser.add_argument("target_bytes", type=int)
+    for arg in ("master", "canonical", "manifest_path", "staging_dir"):
+        parser.add_argument(arg, type=Path)
+    args = parser.parse_args()
+    manifest = json.loads(args.manifest_path.read_bytes())
+    package_ranges(args.master, args.canonical, manifest, args.staging_dir,
+                   max_pages=args.max_pages, target_bytes=args.target_bytes,
+                   warn=lambda message: print(json.dumps(message), flush=True))
+
+
+if __name__ == "__main__":
+    _main()

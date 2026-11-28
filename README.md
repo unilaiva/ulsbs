@@ -824,7 +824,13 @@ other compatible editors and viewers.
   `.tex` file on the command line. Compile from the project root.
 - **Container engine unavailable:** start Docker Desktop or verify that your
   user can run Docker/Podman. Use `--container-engine podman` to select Podman.
-- **Too much memory use:** try `--sequential`, or lower `ULSBS_MAX_PARALLEL`.
+- **Too much memory use:** try `--max-parallel N` with a smaller worker count or
+  use `--sequential` for one worker. If the container reached its limit and the
+  host has spare RAM, raise `ULSBS_MAX_CONTAINER_MEM_GB`. Prefer the
+  [container build](#recommended-container-build) for better out-of-memory
+  diagnostics; native builds may report only the failed tool. If you opted into
+  RAM-backed system temp, set `ULSBS_USE_SYSTEM_TMP_FOR_TEMP=false` to use the
+  project's temp directory instead.
 - **Need more error detail:** use `--verbose`, `--max-log-lines 100`, and
   `--keep-temp` to retain intermediate files and the numbered logs.
 - **Missing optional outputs:** check their feature flags, required tools, and

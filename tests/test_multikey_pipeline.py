@@ -83,7 +83,7 @@ class MultikeyPipelineTests(unittest.TestCase):
     @contextmanager
     def packaging(self):
         """Keep pipeline publication logic real while replacing PDF-heavy helpers."""
-        def stage_index(master, canonical, envelope, directory, **kwargs):
+        def stage_index(master, canonical, manifest_path, directory, **kwargs):
             directory.mkdir(exist_ok=True)
             index = directory / (master.stem + "_RANGES.json")
             index.write_text("{}", encoding="utf-8")
@@ -91,7 +91,7 @@ class MultikeyPipelineTests(unittest.TestCase):
 
         package, publish = Mock(side_effect=stage_index), Mock()
         with patch.dict(sys.modules, {
-            "ulsbs.multikey_ranges": SimpleNamespace(package_ranges=package),
+            "ulsbs.multikey_ranges": SimpleNamespace(stage_ranges_in_subprocess=package),
             "ulsbs.multikey_publish": SimpleNamespace(
                 publish_package=publish, remove_legacy_outputs=Mock(), remove_package=Mock(),
             ),
@@ -555,7 +555,8 @@ class MultikeyPipelineTests(unittest.TestCase):
                     pipeline.step_multikey_ranges(
                         self.ui, replace(self.cfg, json=export_json), job, basename, ordinary, 5,
                     )
-                    self.assertEqual(package.call_args.args[2], envelope)
+                    self.assertEqual(package.call_args.args[2], manifest)
+                    self.assertEqual(json.loads(package.call_args.args[2].read_text()), envelope)
                     self.assertFalse((self.result / "multikey" / f"{basename}.pdf").exists())
             manifest.unlink()
             with self.assertRaises(pipeline.CompileError):
@@ -686,7 +687,8 @@ class MultikeyPipelineTests(unittest.TestCase):
                                 sys.modules["ulsbs.multikey_publish"].remove_legacy_outputs.assert_called_once()
                             else:
                                 package.assert_called_once()
-                                self.assertEqual(package.call_args.args[2], status)
+                                self.assertEqual(package.call_args.args[2], manifest)
+                                self.assertEqual(json.loads(package.call_args.args[2].read_text()), status)
                                 self.ui.success_line.assert_called_once()
                         else:
                             with self.assertRaises(pipeline.CompileError):
@@ -847,7 +849,7 @@ class MultikeyPipelineTests(unittest.TestCase):
                             self.ui, [multikey, ordinary], Mock(), cfg,
                         )
                     package.assert_called_once_with(
-                        master, canonical, {"has_multikey_info": True, "multikey_info": payload},
+                        master, canonical, master.with_suffix(".ulsbs-multikey.json"),
                         multikey.compile_dir / "ranges", max_pages=7, target_bytes=123456,
                         warn=package.call_args.kwargs["warn"],
                     )
