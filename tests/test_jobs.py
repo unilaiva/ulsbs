@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+from contextlib import redirect_stdout
+from io import StringIO
 import os
 import tempfile
 import unittest
@@ -13,6 +15,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from ulsbs import cli, pipeline
 from ulsbs.config import Config
 from ulsbs.constants import MULTIKEY_FNAMEPART, RESULT_TYPE_MULTIKEY_PDF
 from ulsbs.jobs import Job, build_job_basename, build_job_queue, build_variant_basename
@@ -238,6 +241,57 @@ class MultikeyJobTests(unittest.TestCase):
                 self.assertEqual(
                     ui.fmt_doc(replace(job, multikey=True)), f"[book_A5:{variant}:multikey]"
                 )
+
+
+class JobToolPreflightTests(unittest.TestCase):
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.doc = self.root / "book.tex"
+        self.doc.write_text(r"\documentclass[variants={default,lyric}]{ulsbs-songbook}", encoding="utf-8")
+        (self.root / "ulsbs-config.toml").write_text("multikey-books = true\n", encoding="utf-8")
+        self.enterContext(patch.dict(os.environ, {
+            "ULSBS_USE_SYSTEM_TMP_FOR_TEMP": "false",
+            "ULSBS_INTERNAL_COMPILER_TICKET": "",
+            "ULSBS_INTERNAL_RUNNING_IN_CONTAINER": "",
+        }))
+
+    def invoke(self, variant: str, *flags: str) -> int:
+        with redirect_stdout(StringIO()):
+            return cli.main(["--plain-output", "--no-deploy", "--variants", variant,
+                             *flags, str(self.doc)])
+
+    def test_compiler_environment_checks_qpdf_only_for_planned_companions(self) -> None:
+        def finish(*, jobs, **kwargs):
+            return pipeline.ParallelRunResult([pipeline.JobSuccess(job, 0) for job in jobs], [])
+
+        for in_container in (False, True):
+            with self.subTest(in_container=in_container), patch.dict(os.environ, {
+                "ULSBS_INTERNAL_RUNNING_IN_CONTAINER": "true" if in_container else "",
+            }), patch.object(pipeline, "which", return_value="/bin/tool"), patch.object(
+                pipeline.importlib.metadata, "version", return_value="10.0.0",
+            ), patch("ulsbs.multikey_ranges.qpdf_version", side_effect=FileNotFoundError("qpdf")) as version, \
+                    patch.object(cli, "run_jobs_parallel", side_effect=finish) as run:
+                flags = () if in_container else ("--no-container",)
+                with self.assertRaisesRegex(SystemExit, "qpdf is required for MULTIKEY range packaging"):
+                    self.invoke("default", *flags)
+                version.assert_called_once_with()
+                run.assert_not_called()
+
+                version.reset_mock()
+                self.assertEqual(self.invoke("lyric", *flags), 0)
+                version.assert_not_called()
+                self.assertTrue(run.call_args.kwargs["cfg"].multikey_books)
+                self.assertEqual([(job.variant, job.multikey) for job in run.call_args.kwargs["jobs"]],
+                                 [("lyric", False)])
+
+    def test_delegating_host_does_not_probe_build_tools(self) -> None:
+        with patch.object(cli, "run_self_in_container", return_value=0) as delegate, \
+                patch.object(cli, "require_tools") as require:
+            self.assertEqual(self.invoke("default"), 0)
+        delegate.assert_called_once()
+        require.assert_not_called()
 
 
 if __name__ == "__main__":

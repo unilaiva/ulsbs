@@ -514,9 +514,9 @@ def _run_project(ui: UI, assets: EngineAssets, cfg: Config, ns: argparse.Namespa
         threads = str(cfg.runtime.system_info.cpu_threads or '?')
         ui.info_line(f"SYSTEM - cpu threads: {threads}, free memory: {free_mem}, total memory: {total_mem}")
 
-    # Range extraction needs qpdf only for multikey builds; ordinary builds keep
-    # their existing tool requirements.
-    require_tools(multikey=cfg.multikey_books)
+    # Probe the toolchain where jobs actually run. An enabled profile can still
+    # produce an ordinary-only queue (e.g. a lyrics-only variant selection).
+    require_tools(multikey=any(job.multikey for job in jobs))
 
     if ns.clear_score_cache:
         # Run only in the actual compiler environment, after container delegation

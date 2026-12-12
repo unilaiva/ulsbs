@@ -172,8 +172,17 @@ class PipelinePdfFontsTests(unittest.TestCase):
                                  return_value=installed) as version:
                 pipeline.require_tools()
                 self.assertEqual([call.args[0] for call in which.call_args_list],
-                                 ["lualatex", "lilypond-book"])
+                                 ["lualatex", "lilypond-book", "lilypond"])
                 version.assert_called_once_with("pikepdf")
+
+    def test_require_tools_names_the_missing_executable(self) -> None:
+        for missing in ("lualatex", "lilypond-book", "lilypond"):
+            with self.subTest(missing=missing), patch.object(
+                pipeline, "which", side_effect=lambda tool: None if tool == missing else "/bin/tool",
+            ), patch.object(pipeline.importlib.metadata, "version") as version:
+                with self.assertRaisesRegex(SystemExit, f"'{missing}' binary not found in PATH"):
+                    pipeline.require_tools()
+                version.assert_not_called()
 
     def test_standard_pipeline_has_no_external_index_stage_and_gates_publication(self) -> None:
         request = ("Package ulsbs-index Warning: Index data changed. "

@@ -576,10 +576,12 @@ run, not the build workflow.
 Host mode requires a compatible toolchain, including:
 
 - A recent LaTeX distribution with `lualatex` (LuaLaTeX).
-- LilyPond with `lilypond-book`.
+- LilyPond with both `lilypond` and `lilypond-book` on `PATH`.
 - `bash` and Python 3.11+.
 - Python package `pikepdf` 10+ (mandatory for PDF optimization).
-- `qpdf` 12.2.0+ when multikey generation is enabled.
+- `qpdf` 12.2.0+ when the selected jobs include a multikey companion. An
+  ordinary-only selection (such as `--variants lyric` for a songbook with that
+  variant) does not need `qpdf`, even in a profile that enables multikey editions.
 - Noto fonts (`Noto Sans`, `Noto Serif`, with needed weights).
 
 Additional tools depend on the outputs you want:

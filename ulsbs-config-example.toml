@@ -140,7 +140,8 @@ audiofiles-allow-for-optional-variants = false
 # variants currently have no multikey edition. Each multikey edition has a JSON
 # index and layered page-range PDFs in result/multikey/ and deploy/multikey/,
 # alongside the ordinary PDF. There is no published full-book multikey PDF.
-# Keep the index and all its ranges together when sharing an edition.
+# Keep the index and all its ranges together when sharing an edition. The compiler
+# requires qpdf 12.2.0+ only if the selected jobs include a multikey companion.
 # See README.md's "Multikey PDF editions" section for viewer compatibility.
 multikey-books = false
 

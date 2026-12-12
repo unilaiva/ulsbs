@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Require `qpdf` only when the build plan includes a MULTIKEY companion, and
+  report a missing `lilypond` executable before starting jobs.
 - Isolate opt-in system temp by project so other builds cannot clear its
   working files. The old shared temp directory is left untouched.
 - Reject overlapping builds and deployments in the same project so ordinary

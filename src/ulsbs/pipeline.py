@@ -396,7 +396,7 @@ def require_tools(*, multikey: bool = False) -> None:
     qpdf is optional for ordinary builds. When ``multikey`` is true, also check
     its minimum version; semantic qualification still happens for every range.
     """
-    for t in ("lualatex", "lilypond-book"):
+    for t in ("lualatex", "lilypond-book", "lilypond"):
         if which(t) is None:
             raise SystemExit(f"'{t}' binary not found in PATH")
     try:
