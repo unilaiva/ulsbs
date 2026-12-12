@@ -35,9 +35,12 @@ import argparse
 import json
 import os
 import re
+import shlex
 import shutil
+import signal
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Sequence, Tuple
@@ -219,30 +222,13 @@ def _ffmpeg_base_args(opts: Options, *, overwrite: bool, loglevel: str | None = 
     return args
 
 
-def _run(cmd: Sequence[str], *, capture_stderr: bool = False) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        list(cmd),
-        check=True,
-        stdout=subprocess.PIPE if capture_stderr else None,
-        stderr=subprocess.PIPE if capture_stderr else None,
-    )
-
-
 def _run_verbose(
     cmd: Sequence[str], opts: Options, *, capture_stderr: bool = False
-) -> subprocess.CompletedProcess:
-    if opts.verbose or opts.dry_run:
-        sys.stdout.write("+ " + " ".join(str(c) for c in cmd) + "\n")
-        sys.stdout.flush()
-    if opts.dry_run:
-        # Fake result
-        class Dummy:
-            returncode = 0
-            stdout = b""
-            stderr = b""
-
-        return Dummy()  # type: ignore[return-value]
-    return _run(cmd, capture_stderr=capture_stderr)
+) -> None:
+    """Run a cover-art command, optionally printing it first."""
+    if opts.verbose:
+        print(f"+ {shlex.join(cmd)}", flush=True)
+    subprocess.run(cmd, check=True, stderr=subprocess.PIPE if capture_stderr else None)
 
 
 # Shared command builders
@@ -359,67 +345,71 @@ def _output_path_for_kind(base: Path, kind: str) -> Path | None:
 # ========
 
 
+def _print_pipeline(fs_cmd: Sequence[str], ff_cmd: Sequence[str]) -> None:
+    """Show a pipeline without starting either process."""
+    print(f"+ {shlex.join(fs_cmd)} | {shlex.join(ff_cmd)}", flush=True)
+
+
 def _run_pipeline(
     fs_cmd: Sequence[str],
     ff_cmd: Sequence[str],
     opts: Options,
     *,
     capture_ffmpeg_stderr: bool = False,
-) -> subprocess.CompletedProcess:
-    """Run a fluidsynth -> ffmpeg pipeline.
+) -> str:
+    """Stream raw audio to FFmpeg, check both exits, and return FFmpeg's stderr."""
+    if opts.verbose:
+        _print_pipeline(fs_cmd, ff_cmd)
 
-    fluidsynth writes raw f32 stereo audio to stdout; ffmpeg reads from stdin.
-    Returns the CompletedProcess from ffmpeg. Raises Midi2AudioError on errors.
-    """
+    # The producer's diagnostics must not fill a pipe while we drain FFmpeg.
+    with tempfile.TemporaryFile() as fs_log, subprocess.Popen(
+        fs_cmd, stdout=subprocess.PIPE, stderr=fs_log
+    ) as fs_proc:
+        try:
+            assert fs_proc.stdout is not None
+            with subprocess.Popen(ff_cmd, stdin=fs_proc.stdout, stderr=subprocess.PIPE) as ff_proc:
+                try:
+                    # FFmpeg must be the only pipe reader, even if it exits early.
+                    fs_proc.stdout.close()
+                    _, ff_bytes = ff_proc.communicate()
+                except BaseException:
+                    ff_proc.kill()
+                    raise
+            fs_status = fs_proc.wait()
+        except BaseException:
+            fs_proc.kill()
+            raise
+        fs_stderr = ""
+        if fs_status or ff_proc.returncode or opts.verbose:
+            fs_log.seek(0)
+            fs_stderr = fs_log.read().decode("utf-8", errors="replace")
+    ff_stderr = ff_bytes.decode("utf-8", errors="replace")
 
-    if opts.verbose or opts.dry_run:
-        sys.stdout.write(
-            "+ "
-            + " ".join(str(x) for x in fs_cmd)
-            + " | "
-            + " ".join(str(x) for x in ff_cmd)
-            + "\n"
-        )
-        sys.stdout.flush()
-    if opts.dry_run:
+    failures = []
+    if ff_proc.returncode:
+        failures.append(f"ffmpeg failed with status {ff_proc.returncode}")
+    if fs_status:
+        if ff_proc.returncode and (
+            fs_status == -getattr(signal, "SIGPIPE", 0) or "broken pipe" in fs_stderr.lower()
+        ):
+            failures.append(f"fluidsynth lost its output pipe after ffmpeg failed (status {fs_status})")
+        else:
+            failures.append(f"fluidsynth failed with status {fs_status}")
+    if failures:
+        for tool, details in (("fluidsynth", fs_stderr), ("ffmpeg", ff_stderr)):
+            if details.strip():
+                failures.append(f"{tool} stderr:\n{details.strip()}")
+        raise Midi2AudioError("\n".join(failures))
 
-        class Dummy:
-            returncode = 0
-            stdout = b""
-            stderr = b""
-
-        return Dummy()  # type: ignore[return-value]
-
-    fs_proc = subprocess.Popen(
-        list(fs_cmd),
-        stdout=subprocess.PIPE,
-        stderr=None if opts.verbose else subprocess.DEVNULL,
-    )
-    try:
-        ff_proc = subprocess.run(
-            list(ff_cmd),
-            stdin=fs_proc.stdout,
-            check=True,
-            stdout=None,
-            stderr=subprocess.PIPE if capture_ffmpeg_stderr else None,
-        )
-    except subprocess.CalledProcessError as e:
-        if fs_proc.stdout is not None:
-            fs_proc.stdout.close()
-        fs_proc.wait()
-        raise Midi2AudioError(f"ffmpeg failed with exit code {e.returncode}") from e
-    finally:
-        if fs_proc.stdout is not None:
-            fs_proc.stdout.close()
-        fs_proc.wait()
-
-    return ff_proc
+    if fs_stderr:
+        sys.stderr.write(fs_stderr)
+    if ff_stderr and not capture_ffmpeg_stderr:
+        sys.stderr.write(ff_stderr)
+    return ff_stderr
 
 
-def _analyze_loudness(midi: Path, opts: Options, sf2: Path) -> Dict[str, float]:
-    """Run first-pass loudnorm analysis by piping fluidsynth into ffmpeg."""
-
-    fs_cmd = _fluidsynth_cmd(midi, opts, sf2)
+def _analyze_loudness(fs_cmd: Sequence[str], opts: Options) -> Dict[str, float] | None:
+    """Measure loudness, or print the analysis pipeline and return no measurements."""
 
     # loglevel must be at least "info" so that loudnorm emits its JSON
     # analysis block to stderr, regardless of the user's verbosity setting.
@@ -433,9 +423,11 @@ def _analyze_loudness(midi: Path, opts: Options, sf2: Path) -> Dict[str, float]:
         "-",
     ]
 
-    proc = _run_pipeline(fs_cmd, ff, opts, capture_ffmpeg_stderr=True)
+    if opts.dry_run:
+        _print_pipeline(fs_cmd, ff)
+        return None
 
-    stderr = (proc.stderr or b"").decode("utf-8", errors="replace")
+    stderr = _run_pipeline(fs_cmd, ff, opts, capture_ffmpeg_stderr=True)
     m = re.search(r"\{.*\}", stderr, flags=re.DOTALL)
     if not m:
         raise Midi2AudioError("ffmpeg loudnorm analysis did not produce JSON output")
@@ -459,18 +451,22 @@ def _analyze_loudness(midi: Path, opts: Options, sf2: Path) -> Dict[str, float]:
 
 
 def _build_loudnorm_filter(opts: Options, analysis: Dict[str, float] | None) -> str:
-    if not analysis:
-        return f"loudnorm=I={opts.lufs}:LRA={opts.lra}:TP={opts.tp}"
-    return (
-        "loudnorm="
-        f"I={opts.lufs}:LRA={opts.lra}:TP={opts.tp}:"
-        f"measured_I={analysis['input_i']}:"
-        f"measured_LRA={analysis['input_lra']}:"
-        f"measured_TP={analysis['input_tp']}:"
-        f"measured_thresh={analysis['input_thresh']}:"
-        f"offset={analysis['target_offset']}:"
-        "linear=true:print_format=summary"
+    base = f"loudnorm=I={opts.lufs}:LRA={opts.lra}:TP={opts.tp}"
+    if not opts.two_pass:
+        return base
+    assert analysis is not None or opts.dry_run
+    operands = (
+        ("measured_I", "input_i"),
+        ("measured_LRA", "input_lra"),
+        ("measured_TP", "input_tp"),
+        ("measured_thresh", "input_thresh"),
+        ("offset", "target_offset"),
     )
+    measured = ":".join(
+        f"{name}={analysis[key] if analysis is not None else '<from analysis>'}"
+        for name, key in operands
+    )
+    return f"{base}:{measured}:linear=true:print_format=summary"
 
 
 # Per-MIDI processing
@@ -635,7 +631,7 @@ def _attach_cover_art(out_paths: Dict[str, Path], opts: Options) -> None:
     """
     # MP3: APIC frame via ffmpeg remux
     mp3_path = out_paths.get("mp3")
-    if mp3_path is not None and mp3_path.is_file() and not opts.dry_run:
+    if mp3_path is not None:
         ff = _ffmpeg_base_args(opts, overwrite=True)
         ff += ["-i", str(mp3_path), "-i", str(opts.tag_image)]
         ff += ["-map", "0:a", "-map", "1", "-c", "copy"]
@@ -657,7 +653,7 @@ def _attach_cover_art(out_paths: Dict[str, Path], opts: Options) -> None:
 
     # FLAC: prefer metaflac; fall back to ffmpeg remux
     flac_path = out_paths.get("flac")
-    if flac_path is not None and flac_path.is_file() and not opts.dry_run:
+    if flac_path is not None:
         metaflac_bin = _which("metaflac")
         if metaflac_bin is not None:
             _run_verbose(
@@ -705,14 +701,6 @@ def _process_one_midi(midi: Path, opts: Options, sf2: Path) -> None:
     if not (opts.want_mp3 or opts.want_flac or opts.want_wav or opts.want_raw):
         opts.want_mp3 = True
 
-    # Determine loudnorm filter (when enabled)
-    ln_filter: str | None = None
-    if opts.enable_loudnorm:
-        analysis: Dict[str, float] | None = None
-        if opts.two_pass:
-            analysis = _analyze_loudness(midi, opts, sf2)
-        ln_filter = _build_loudnorm_filter(opts, analysis)
-
     # Resolve output paths and confirm overwrites for all formats upfront so
     # that fluidsynth is not started only to be blocked mid-stream by a prompt.
     out_paths: Dict[str, Path] = {}
@@ -728,13 +716,29 @@ def _process_one_midi(midi: Path, opts: Options, sf2: Path) -> None:
     if not confirmed_kinds:
         return
 
-    # Single combined fluidsynth -> ffmpeg run
     fs_cmd = _fluidsynth_cmd(midi, opts, sf2)
-    ff_cmd = _build_multi_output_ffmpeg(confirmed_kinds, out_paths, ln_filter, opts)
-    _run_pipeline(fs_cmd, ff_cmd, opts)
+    ln_filter = None
+    if opts.enable_loudnorm:
+        analysis = _analyze_loudness(fs_cmd, opts) if opts.two_pass else None
+        ln_filter = _build_loudnorm_filter(opts, analysis)
 
-    if opts.tag_image is not None:
-        _attach_cover_art(out_paths, opts)
+    if opts.dry_run:
+        _print_pipeline(fs_cmd, _build_multi_output_ffmpeg(confirmed_kinds, out_paths, ln_filter, opts))
+        return
+
+    # Keep every format private through encoding and cover tagging. Staging in
+    # the output directory's filesystem permits atomic replacement per file.
+    with tempfile.TemporaryDirectory(prefix=".midi2audio-", dir=base.parent) as directory:
+        staged = {kind: Path(directory) / path.name for kind, path in out_paths.items()}
+        ff_cmd = _build_multi_output_ffmpeg(confirmed_kinds, staged, ln_filter, opts)
+        _run_pipeline(fs_cmd, ff_cmd, opts)
+        for kind, path in staged.items():
+            if not path.is_file():
+                raise Midi2AudioError(f"ffmpeg did not create {out_paths[kind]}")
+        if opts.tag_image is not None:
+            _attach_cover_art(staged, opts)
+        for kind, path in staged.items():
+            path.replace(out_paths[kind])
 
 
 # Argument parsing
@@ -1162,7 +1166,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     inputs: List[str] = ns.inputs
 
     try:
-        _check_deps()
+        if not opts.dry_run:
+            _check_deps()
         _validate_options(opts, inputs)
         sf2 = _find_soundfont(opts.sf2)
     except Midi2AudioError as e:
@@ -1186,13 +1191,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     for inp in inputs:
         try:
             _process_one_midi(Path(inp), opts, sf2)
-        except Midi2AudioError as e:
+        except (Midi2AudioError, OSError) as e:
             sys.stderr.write(f"Error processing {inp}: {e}\n")
             return 12
         except subprocess.CalledProcessError as e:
             sys.stderr.write(
-                f"Error processing {inp}: external command failed with code {e.returncode}\n"
+                f"Error processing {inp}: {e.cmd[0]} failed with status {e.returncode}\n"
             )
+            if e.stderr:
+                sys.stderr.write(e.stderr.decode("utf-8", errors="replace"))
             return e.returncode or 12
 
     return 0

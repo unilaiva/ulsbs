@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Report FluidSynth and FFmpeg failures during MIDI rendering without replacing
+  completed audio. Two-pass dry runs show both pipelines without rendering or
+  parsing loudness measurements.
 - Keep distinct common deployment assets whose names share a prefix, including
   when retrying a deployment.
 - Reject unknown TOML options (including misspelled negations), wrong types such
