@@ -456,7 +456,11 @@ def _run_project(ui: UI, assets: EngineAssets, cfg: Config, ns: argparse.Namespa
 
     # Host-only temp dir setup
     if not cfg.runtime.in_container:
-        setup_temp_dir(ui, cfg)
+        try:
+            setup_temp_dir(ui, cfg)
+        except OSError as error:
+            ui.error_line(f"Cannot prepare compilation temp: {error}")
+            return 1
 
     # An idle interactive shell is not a compiler. Commands launched from it
     # acquire their own lease, just like commands launched from a host shell.

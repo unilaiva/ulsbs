@@ -44,8 +44,9 @@
 # ULSBS_MAX_CONTAINER_MEM_GB=6 sets the container memory limit in GiB.
 #   A value of 0 or less removes the container memory limit, but does not disable
 #   automatic job-count heuristics. Provide enough memory if raising parallelism.
-# ULSBS_USE_SYSTEM_TMP_FOR_TEMP=true puts build intermediates under system /tmp
-#   instead of project-local temp/. A memory-backed /tmp can increase RAM use.
+# ULSBS_USE_SYSTEM_TMP_FOR_TEMP=true links project temp/ to a private per-project
+#   directory under system /tmp; unset or false uses local temp/. A memory-backed
+#   /tmp can increase RAM use. Old shared temp files are not moved or deleted.
 
 
 # Book selection

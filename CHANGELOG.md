@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Isolate opt-in system temp by project so other builds cannot clear its
+  working files. The old shared temp directory is left untouched.
 - Reject overlapping builds and deployments in the same project so ordinary
   PDFs, MULTIKEY packages, and metadata cannot be mixed across invocations.
 - Report rejected editions as a failed deployment even when independent outputs

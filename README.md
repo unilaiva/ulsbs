@@ -695,7 +695,7 @@ Useful environment variables:
 | `ULSBS_CONTAINER_ENGINE` | `auto`, `docker`, or `podman` |
 | `ULSBS_MAX_PARALLEL` | Upper bound for parallel jobs; unset or `0` means automatic |
 | `ULSBS_MAX_CONTAINER_MEM_GB` | Container memory limit in GiB; `0` means no limit |
-| `ULSBS_USE_SYSTEM_TMP_FOR_TEMP` | `true` uses system `/tmp` for intermediate files |
+| `ULSBS_USE_SYSTEM_TMP_FOR_TEMP` | `true` uses a private, per-project directory under system `/tmp` for intermediate files; unset or `false` uses project-local `temp/` |
 | `NO_COLOR` | Any non-empty value disables colored output, without disabling the spinner |
 | `ULSBS_NOSPINNER` | Any non-empty value disables the animated status spinner |
 
@@ -704,7 +704,8 @@ including when compiling inside a container.
 
 If raising parallelism, also provide enough container memory. Roughly 1-2 GiB
 per job is a starting point, not a guarantee. A memory-backed `/tmp` can improve
-I/O performance but can increase memory pressure.
+I/O performance but can increase memory pressure. With system temp enabled,
+continue to use your project's `temp/` to find intermediate files.
 
 ## Writing songbooks
 

@@ -1458,7 +1458,20 @@ Do not unlink these persistent lock files: the locks live on their inodes and
 the OS releases them when their owners exit. Opening a shell locks only its
 setup; CLI builds started from a shell take their own lease. Direct tool writes
 are not covered. The leases serialize a single project, not different projects
-that might share a system-temp root or a deployment destination.
+that might share a deployment destination.
+
+With `ULSBS_USE_SYSTEM_TMP_FOR_TEMP=true`, host setup links `<project>/temp`
+to `/tmp/ulsbs-<uid>/<sha256 of canonical host project path>`, validating both
+system directory components as private, user-owned, real directories. The
+project lease holds across setup, job cleanup, and publication. Setup also
+checks live job locks in the real local tree before removing it and in the
+desired system tree before using it, even when it is not linked yet. The
+container bind-mounts the resolved temp directory at `/songbook-data/temp`;
+its own `/tmp` tmpfs is separate, and the delegated compiler skips setup.
+Unrecognized targets (including the old `/tmp/ulsbs_<user>` tree) are never
+scanned or cleaned by host setup; only the project's link is replaced. Do not
+run old and new compilers concurrently in the same project. An already-open
+container shell retains its original bind mount: reopen it after switching temp locations.
 
 Completed and aborted inventories are staged on the result filesystem and
 renamed into place. Finalization retires predecessors only after the rename;
