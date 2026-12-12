@@ -998,8 +998,10 @@ to fit. Smaller systems keep their original size.
 #### Converting LilyPond lyrics
 
 The [`ulsbs-ly2tex` utility](README.md#ulsbs-ly2tex) helps convert ULSBS-style
-LilyPond lyric output into songbook text. For manual conversion, these
-replacements are often useful, in this order:
+LilyPond lyric output into songbook text. It treats quoted titles and composers
+as literal text and escapes them for TeX.
+
+For manual conversion, these replacements are often useful, in this order:
 
 1. ` -- | ` -> `|`
 2. ` -- _ ` -> remove

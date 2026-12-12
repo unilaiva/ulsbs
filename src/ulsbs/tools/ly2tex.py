@@ -24,7 +24,7 @@ components and can be used by itself.
 This module is the implementation behind the ulsbs-ly2tex command.
 It can also be run directly as:
 
-    python3 -m ulsbs.tools.ly2tex input.tex
+    python3 -m ulsbs.tools.ly2tex input.ly
 """
 
 from __future__ import annotations
@@ -129,8 +129,14 @@ def _find_matching_brace(text: str, open_index: int) -> int:
 
 
 _HEADER_RE = re.compile(r"^\s*%?\s*\\header\s*\{(.*?)^\s*%?\s*}\s*", re.DOTALL | re.MULTILINE)
-_TITLE_RE = re.compile(r"^\s*%?\s*title\s*=\s*\"([^\"]*)\"", re.MULTILINE)
-_COMPOSER_RE = re.compile(r"^\s*%?\s*composer\s*=\s*\"([^\"]*)\"", re.MULTILINE)
+_LY_STRING = r'"((?:\\.|[^"\\])*)"'
+_TITLE_RE = re.compile(r"^\s*%?\s*title\s*=\s*" + _LY_STRING, re.MULTILINE)
+_COMPOSER_RE = re.compile(r"^\s*%?\s*composer\s*=\s*" + _LY_STRING, re.MULTILINE)
+
+
+def _literal_string(body: str) -> str:
+    """Decode escaped quotes and backslashes in a LilyPond string body."""
+    return re.sub(r'\\(["\\])', r'\1', body)
 
 
 def parse_header(src: str, debug: bool) -> Tuple[str, str | None]:
@@ -147,29 +153,77 @@ def parse_header(src: str, debug: bool) -> Tuple[str, str | None]:
     body = m.group(1)
     mt = _TITLE_RE.search(body)
     if mt:
-        title = mt.group(1).strip() or title
+        title = _literal_string(mt.group(1)).strip() or title
     mc = _COMPOSER_RE.search(body)
     if mc:
-        composer = mc.group(1).strip() or None
+        composer = _literal_string(mc.group(1)).strip() or None
 
     _debug(f"Header parsed: title={title!r}, composer={composer!r}", debug)
     return title, composer
 
 
-def parse_key_and_time(src: str, debug: bool) -> Tuple[str | None, Tuple[int, int] | None]:
-    """Return (key_option, meter_tuple) where key_option is e.g. 'C' or 'Am'."""
+_KEY_ACCIDENTALS = {
+    "nederlands": {"": "", "is": "#", "es": "&"},
+    "english": {"": "", "s": "#", "f": "&", "-natural": "", "-sharp": "#", "-flat": "&"},
+}
+# Old LilyPond sources can switch languages via these standard includes. Do
+# not open project includes or infer a language from a note's spelling.
+_LANGUAGE_INCLUDES = {
+    "nederlands", "english", "catalan", "deutsch", "espanol", "italiano",
+    "norsk", "portugues", "suomi", "svenska", "vlaams", "arabic",
+}
+_KEY_TOKEN_RE = re.compile(
+    r"(?P<comment>%\{.*?(?:%\}|\Z)|%[^\n]*)|" + _LY_STRING
+    + r'|\\[\w-]+|[^\s{}%"\\]+|[{}"\\]',
+    re.DOTALL,
+)
 
-    # First \key <note> \major|\minor we can find
-    key_match = re.search(r"\\key\s+([a-gA-G])[^\\\s]*\s+\\(major|minor)", src)
-    key_opt: str | None = None
-    if key_match:
-        note = key_match.group(1).upper()
-        mode = key_match.group(2)
-        val = note + ("m" if mode == "minor" else "")
-        key_opt = val
-        _debug(f"Found key: {note} {mode} -> {key_opt}", debug)
-    else:
-        _debug("No \\key found", debug)
+
+def _parse_key(src: str, debug: bool) -> str | None:
+    """Read the first literal key using the note language in effect there."""
+    declared_language: str | None = None
+    tokens = (m[0] for m in _KEY_TOKEN_RE.finditer(src) if m["comment"] is None)
+    for token in tokens:
+        if token in (r"\language", r"\include"):
+            value = next(tokens, "")
+            literal = value[1:-1] if len(value) >= 2 and value.startswith('"') else None
+            if token == r"\language":
+                declared_language = literal if literal is not None else "<nonliteral>"
+            elif literal and literal.endswith(".ly") and literal[:-3] in _LANGUAGE_INCLUDES:
+                declared_language = literal[:-3]
+        elif token == r"\key":
+            note, mode = next(tokens, ""), next(tokens, "")
+            language = "nederlands" if declared_language is None else declared_language
+            accidentals = _KEY_ACCIDENTALS.get(language)
+            letter, suffix = note[:1], note[1:]
+            if language == "nederlands" and note in ("as", "es"):
+                suffix = "es"  # LilyPond aliases for aes and ees
+            # Snippets often omit the surrounding language declaration. Keep
+            # Dutch meanings for overlaps, but also accept English-only forms.
+            if (declared_language is None and suffix not in _KEY_ACCIDENTALS["nederlands"]
+                    and suffix in _KEY_ACCIDENTALS["english"]):
+                language = "english"
+                accidentals = _KEY_ACCIDENTALS[language]
+            if accidentals is None:
+                reason = f"unsupported LilyPond note language {language!r}"
+            elif not letter or letter not in "abcdefg" or suffix not in accidentals:
+                reason = f"unsupported key note {note!r} for {language!r}"
+            elif mode not in (r"\major", r"\minor"):
+                reason = f"unsupported key mode {mode!r}"
+            else:
+                key = letter.upper() + accidentals[suffix] + ("m" if mode == r"\minor" else "")
+                _debug(f"Found key: {note} {mode} ({language}) -> {key}", debug)
+                return key
+            sys.stderr.write(f"[ly2tex] Warning: {reason}; key omitted. Set it manually in the skeleton.\n")
+            return None
+
+    _debug("No \\key found", debug)
+    return None
+
+
+def parse_key_and_time(src: str, debug: bool) -> Tuple[str | None, Tuple[int, int] | None]:
+    """Return (key_option, meter_tuple) where key_option is e.g. 'F#' or 'B&m'."""
+    key_opt = _parse_key(src, debug)
 
     time_match = re.search(r"\\time\s+(\d+)\s*/\s*(\d+)", src)
     meter: Tuple[int, int] | None = None
@@ -469,6 +523,13 @@ def _extract_lyric_sections(src: str, debug: bool) -> List[LyricSection]:
 # ---------
 
 
+_TEX_TEXT_ESCAPES = str.maketrans({
+    "\\": r"\textbackslash{}", "{": r"\{", "}": r"\}", "#": r"\#",
+    "$": r"\$", "%": r"\%", "&": r"\&", "_": r"\_",
+    "^": r"\textasciicircum{}", "~": r"\textasciitilde{}",
+})
+
+
 def _render_nodes(nodes: List[Node], base_indent: int = 0) -> List[str]:
     """Render nodes into TeX lines with indentation.
 
@@ -497,6 +558,7 @@ def _render_nodes(nodes: List[Node], base_indent: int = 0) -> List[str]:
 
 
 def convert_ly_to_tex(src: str, debug: bool = False) -> str:
+    """Render a song skeleton, escaping literal header text but not TeX markup."""
     title, composer = parse_header(src, debug)
     key_opt, meter = parse_key_and_time(src, debug)
     sections = _extract_lyric_sections(src, debug)
@@ -513,11 +575,11 @@ def convert_ly_to_tex(src: str, debug: bool = False) -> str:
     # \beginsong line
     opt_parts: List[str] = []
     if composer:
-        # Use braces so the value is typeset verbatim
-        opt_parts.append(f"by={{{composer}}}")
+        opt_parts.append(f"by={{{composer.translate(_TEX_TEXT_ESCAPES)}}}")
     if key_opt:
         opt_parts.append(f"key={{{key_opt}}}")
 
+    title = title.translate(_TEX_TEXT_ESCAPES)
     if opt_parts:
         lines.append(f"\\beginsong{{{title}}}[{', '.join(opt_parts)}]")
     else:

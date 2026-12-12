@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Preserve sharps and flats from Dutch and English LilyPond keys in `ulsbs-ly2tex`.
+  Warn and omit unsupported keys, and escape literal song titles and composers
+  so characters such as `&` and `%` survive TeX rendering.
 - Keep later verses, translations and audio links in metadata exports when a
   song contains a commented `\endsong` or a longer command with that prefix.
 - Replace sources atomically in syntax-v1 migration and interactive song-ID
