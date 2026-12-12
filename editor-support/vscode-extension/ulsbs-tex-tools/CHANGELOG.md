@@ -3,6 +3,11 @@
 ## Unreleased
 
 - Add completion and a snippet for `\ulMelodyAccidentalFit`.
+- Reject paths in the New Songbook command so it creates files only directly
+  in the selected workspace folder.
+- Apply case-sensitive, workspace-relative exclusion globs consistently to
+  Songbooks discovery and editing features. Discovery-only exclusions still
+  leave editing features enabled.
 
 ## v0.4.0 - 2026-11-26
 

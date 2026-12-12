@@ -19,7 +19,10 @@ const ends = [config.folding.markers.end, config.indentationRules.decreaseIndent
 let provider;
 let symbolProvider;
 const vscode = {
-  workspace: { getConfiguration: () => ({ get: () => [] }) },
+  workspace: {
+    getConfiguration: () => ({ get: () => undefined }),
+    getWorkspaceFolder: () => undefined
+  },
   languages: { registerCompletionItemProvider: (_selector, implementation) => {
     provider = implementation;
     return { dispose() {} };

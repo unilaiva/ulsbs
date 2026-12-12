@@ -1,78 +1,13 @@
 // SPDX-FileCopyrightText: 2016-2026 Lari Natri <lari.natri@iki.fi>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+// In-memory workspace fixtures for editor exclusion parity and Songbooks indexing.
 const assert = require("node:assert/strict");
 
 const { getSettings } = require("../core/config");
 const { shouldProcessDocument } = require("../core/filetypes");
-const { createSongbookService, isSongbookDiscoveryExcludedUri } = require("../core/songbooks");
+const { createSongbookService } = require("../core/songbooks");
 const path = require("node:path").posix;
-
-const configuredValues = {
-  excludeGlob: ["**/temp/**"],
-  songbookExcludeGlob: ["**/drafts/**"]
-};
-
-const vscode = {
-  workspace: {
-    getConfiguration() {
-      return {
-        get(name) {
-          return configuredValues[name];
-        }
-      };
-    },
-    asRelativePath(uri) {
-      return uri.path;
-    }
-  }
-};
-
-const settings = getSettings(vscode);
-const discoveryExcludes = [
-  ...settings.excludeGlob,
-  ...settings.songbookExcludeGlob
-];
-
-assert.ok(settings.songbookExcludeGlob.includes("**/.*/**"));
-assert.ok(settings.songbookExcludeGlob.includes("**/build/**"));
-assert.ok(settings.songbookExcludeGlob.includes("**/ulsbs/tests/**"));
-assert.ok(settings.songbookExcludeGlob.includes("**/tests/fixtures/**"));
-assert.ok(settings.songbookExcludeGlob.includes("**/drafts/**"));
-assert.deepEqual(configuredValues.songbookExcludeGlob, ["**/drafts/**"]);
-
-function isExcluded(path) {
-  return isSongbookDiscoveryExcludedUri(vscode, { path }, discoveryExcludes);
-}
-
-assert.equal(isExcluded("content/songbook.tex"), false);
-assert.equal(isExcluded("build/songbook.tex"), true);
-assert.equal(isExcluded("ulsbs/build/lib/ulsbs/assets/songbook.tex"), true);
-assert.equal(isExcluded("content/build-notes/songbook.tex"), false);
-assert.equal(isExcluded(".kilo/generated-songbook.tex"), true);
-assert.equal(isExcluded("project/.venv-release/songbook.tex"), true);
-assert.equal(isExcluded("vendor/ulsbs/tests/songbook.tex"), true);
-assert.equal(isExcluded("ulsbs/editor-support/vscode-extension/ulsbs-tex-tools/assets/songbook-template_A5.tex"), true);
-assert.equal(isExcluded("vendor/tests/fixtures/songbook.tex"), true);
-assert.equal(isExcluded("drafts/songbook.tex"), true);
-assert.equal(isExcluded("temp/songbook.tex"), true);
-assert.equal(
-  shouldProcessDocument(
-    vscode,
-    { uri: { path: ".kilo/generated-songbook.tex" } },
-    settings
-  ),
-  true
-);
-assert.equal(
-  shouldProcessDocument(
-    vscode,
-    { uri: { path: "drafts/songbook.tex" } },
-    settings
-  ),
-  true
-);
-assert.equal(shouldProcessDocument(vscode, { uri: { path: "build/songbook.tex" } }, settings), true);
 
 async function testDiscovery() {
   class Uri {
@@ -82,30 +17,73 @@ async function testDiscovery() {
     static joinPath(base, ...parts) { return new Uri(path.join(base.path, ...parts)); }
   }
   const folder = { uri: new Uri("/workspace/second project") };
+  // This root's name also matches a shared glob; only paths inside it count.
+  const otherFolder = { uri: new Uri("/workspace/generated-project") };
   const source = "\\beginsong{Shared song}[by={Author},key={C}]\n\\beginverse\n\\[<C>Am]Words\n\\endverse\n\\endsong";
   const files = new Map([
     ["book_A5.tex", "\\documentclass[\n variants={default,lyric,charango,bassclef}\n]{ulsbs-songbook}\n\\begin{document}\n\\begin{ulSongs}{titleidx,authidx,tagidx}\n\\input{content/songs}\n\\end{ulSongs}\n\\end{document}"],
     ["draft_A5.tex", "\\documentclass[\n variants={default}\n]{ulsbs-songbook}\n\\input{content/songs}"],
     ["content/songs.tex", source],
-    [".cache/generated.tex", "\\documentclass{ulsbs-songbook}"],
-    ["ulsbs/build/lib/book.tex", "\\documentclass{ulsbs-songbook}"],
-    ["tests/fixtures/book.tex", "\\documentclass{ulsbs-songbook}"],
     ["ulsbs-config.toml", '[profiles.print]\nvariants = ["default", "lyric"]\n[profiles.proof]\nvariants = "all"']
   ]);
-  const settings = { askProfileOnCompile: false, defaultProfile: "print" };
+  // [workspace-relative path, editor enabled, discovered]
+  const cases = [
+    ["generated-2026/book.tex", false, false],
+    ["content/generated-proof/book.tex", false, false],
+    ["content/pregenerated-2026/book.tex", true, true],
+    ["generated/book.tex", true, true],
+    ["Generated-2026/book.tex", true, true],
+    ["preview-a.tex", false, false],
+    ["content/preview-b.tex", false, false],
+    ["content/preview-ab.tex", true, true],
+    ["content/preview-a.TEX", true, true],
+    ["content/scratch/book.tex", false, false],
+    ["content/archive/book.tex", false, false],
+    ["content/archives/book.tex", true, true],
+    ["at-root/book.tex", false, false],
+    ["nested/at-root/book.tex", true, true],
+    ["drafts/draft-a.tex", true, false],
+    ["drafts/final.tex", true, true],
+    [".cache/generated.tex", true, false],
+    [".book.tex", true, true],
+    ["project/.venv-release/book.tex", true, false],
+    ["ulsbs/build/lib/book.tex", true, false],
+    ["content/build-notes/book.tex", true, true],
+    ["vendor/ulsbs/tests/book.tex", true, false],
+    ["vendor/tests/fixtures/book.tex", true, false],
+    ["ulsbs/editor-support/vscode-extension/ulsbs-tex-tools/assets/songbook-template_A5.tex", false, false]
+  ];
+  for (const [name] of cases) {
+    files.set(name, "\\documentclass{ulsbs-songbook}");
+  }
+  const settings = {
+    askProfileOnCompile: false,
+    defaultProfile: "print",
+    excludeGlob: ["**/generated-*/**", "**/preview-?.tex", "**/{scratch,archive}/**", "at-root/**"],
+    songbookExcludeGlob: ["**/drafts/draft-*.tex"]
+  };
+  const workspaceFolders = [folder, otherFolder];
+  const getWorkspaceFolder = (uri) => workspaceFolders.find(({ uri: root }) =>
+    uri.path === root.path || uri.path.startsWith(`${root.path}/`));
   const api = {
     Uri,
-    RelativePattern: class {},
+    RelativePattern: class {
+      constructor(folder, pattern) { this.folder = folder; this.pattern = pattern; }
+    },
     workspace: {
-      workspaceFolders: [folder],
+      workspaceFolders,
       getConfiguration: () => ({ get: (key) => settings[key] }),
-      getWorkspaceFolder: () => folder,
-      asRelativePath: (uri) => path.relative(folder.uri.path, uri.path),
-      findFiles: async () => [...files.keys()].filter((name) => name.endsWith(".tex"))
-        .map((name) => Uri.joinPath(folder.uri, name)),
+      getWorkspaceFolder,
+      asRelativePath: (uri) => path.relative(getWorkspaceFolder(uri).uri.path, uri.path),
+      // Return all candidates so discovery itself must apply the configured policy.
+      findFiles: async (include, exclude) => {
+        assert.equal(exclude, null);
+        return [...files.keys()].filter((name) => /\.tex$/i.test(name))
+          .map((name) => Uri.joinPath(include.folder.uri, name));
+      },
       fs: {
         async readFile(uri) {
-          const text = files.get(path.relative(folder.uri.path, uri.path));
+          const text = files.get(path.relative(getWorkspaceFolder(uri).uri.path, uri.path));
           if (text === undefined) throw new Error("Not found");
           return new TextEncoder().encode(text);
         }
@@ -113,10 +91,23 @@ async function testDiscovery() {
     }
   };
   const service = createSongbookService(api);
+  const resolvedSettings = getSettings(api);
+  for (const workspace of workspaceFolders) {
+    const index = await service.getIndexForUri(workspace.uri);
+    for (const [name, editorEnabled, discovered] of cases) {
+      const uri = Uri.joinPath(workspace.uri, name);
+      assert.equal(shouldProcessDocument(api, { uri }), editorEnabled, `editing: ${uri.path}`);
+      assert.equal(shouldProcessDocument(api, { uri }, resolvedSettings), editorEnabled, `editing with settings: ${uri.path}`);
+      assert.equal(index.docs.has(uri.toString()), discovered, `discovery: ${uri.path}`);
+    }
+  }
+  assert.deepEqual(settings.songbookExcludeGlob, ["**/drafts/draft-*.tex"]);
+  assert.equal(shouldProcessDocument(api, { uri: new Uri("/outside/generated-2026/book.tex") }), true);
   const index = await service.getIndexForUri(folder.uri);
-  assert.deepEqual(index.roots.map((root) => root.basename), ["book_A5.tex", "draft_A5.tex"]);
+  const roots = index.roots.filter((root) => root.basename.endsWith("_A5.tex"));
+  assert.deepEqual(roots.map((root) => root.basename), ["book_A5.tex", "draft_A5.tex"]);
   assert.deepEqual(index.profiles, ["default", "print", "proof"]);
-  for (const root of index.roots) {
+  for (const root of roots) {
     assert.deepEqual(root.allSongs.map((song) => [song.name, song.meta.by, song.meta.key]),
       [["Shared song", "Author", "C"]]);
     assert.equal(root.allSongs[0].sourceUri.path, Uri.joinPath(folder.uri, "content/songs.tex").path);

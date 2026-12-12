@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- In VS Code, keep New Songbook creation inside the selected workspace folder
+  and apply exclusion globs consistently to discovery and editing features.
+  See the [extension changelog](editor-support/vscode-extension/ulsbs-tex-tools/CHANGELOG.md#unreleased).
 - Preserve sharps and flats from Dutch and English LilyPond keys in `ulsbs-ly2tex`.
   Warn and omit unsupported keys, and escape literal song titles and composers
   so characters such as `&` and `%` survive TeX rendering.

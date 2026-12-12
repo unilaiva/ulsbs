@@ -73,8 +73,11 @@ A compiler script is needed for compilation, but not for editing. You can set
 ### Create a main document
 
 Run **ULSBS: Create new songbook** from the command palette or the Songbooks
-toolbar. It prompts for a name and creates `<name>_A5.tex` from the bundled
-template, then opens the file. It does not overwrite an existing file.
+toolbar. Enter a file base name such as `Evening Songs`, not a path. Spaces are
+allowed, but empty names, `.` and `..`, slashes, backslashes, and colons are
+not. The command creates `<name>_A5.tex` directly in the workspace folder
+from the bundled template, then opens the file. It does not overwrite an
+existing file.
 
 This action requires the vendored engine at `ulsbs/` and uses the **first
 workspace folder** in a multi-root workspace. It creates the main document,
@@ -307,6 +310,16 @@ For example, if your compiler wrapper is at the project root:
 General exclusions default to `**/temp/**`, `**/ulsbs/assets/tex/**`, and
 `**/ulsbs-tex-tools/assets/**`. Internal extension-template exclusions are always
 added, even when you override that setting.
+
+Both exclusion settings match the entire file path relative to its containing
+workspace folder, using `/` separators and case-sensitive matching on all
+platforms. They do not match standalone files outside the workspace. Use `*`
+for part of a name, `?` for one character, `**` for any number of directories,
+and braces for alternatives. For example, `generated-*/**` matches only at the
+workspace root, `**/generated-*/**` matches at any depth, and
+`**/{proof,draft}-*.tex` matches files with either prefix. `excludeGlob` applies
+to discovery and ULSBS editing features, including diagnostics, completions,
+and decorations.
 
 Songbook discovery also always skips hidden directories (names beginning with
 `.`), any directory named `build`, `ulsbs/tests`, and `tests/fixtures`.

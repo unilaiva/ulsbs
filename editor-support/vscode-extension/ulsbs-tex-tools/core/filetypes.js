@@ -7,6 +7,9 @@
  * @module
  */
 
+const { Minimatch } = require("minimatch");
+const { getSettings } = require("./config");
+
 /** @returns {string[]} */
 function getSupportedExtensions() {
   return [".tex", ".lytex", ".latex", ".lylatex"];
@@ -55,120 +58,48 @@ function isSupportedDocument(documentOrUri) {
 }
 
 /**
- * Normalize `excludeGlob` setting to a string array.
- * @param {string|string[]|undefined|null} excludeGlob
- * @returns {string[]}
- */
-function normalizeExcludeGlobs(excludeGlob) {
-  if (Array.isArray(excludeGlob)) {
-    return excludeGlob.filter(
-      (item) => typeof item === "string" && item.trim() !== ""
-    );
-  }
-  if (typeof excludeGlob === "string" && excludeGlob.trim() !== "") {
-    return [excludeGlob];
-  }
-  return [];
-}
-
-/** @param {string} path */
-function normalizePath(path) {
-  return String(path || "")
-    .replace(/\\/g, "/")
-    .replace(/\/+/g, "/")
-    .toLowerCase();
-}
-
-/**
- * Heuristic conversion from a glob-ish pattern to a substring needle.
- * (This intentionally avoids a full glob implementation.)
- * @param {string} pattern
- */
-function globLikePatternToNeedle(pattern) {
-  let needle = normalizePath(pattern);
-
-  needle = needle.replace(/^\{|\}$/g, "");
-  needle = needle.replace(/\*\*/g, "");
-  needle = needle.replace(/\*/g, "");
-  needle = needle.replace(/\/+/g, "/");
-
-  if (needle.endsWith("/")) {
-    needle = needle.slice(0, -1);
-  }
-  if (needle.startsWith("/")) {
-    needle = needle.slice(1);
-  }
-
-  return needle;
-}
-
-/** @param {string} path @param {string} needle */
-function pathContainsSegment(path, needle) {
-  if (!needle) {
-    return false;
-  }
-
-  if (path === needle) {
-    return true;
-  }
-
-  return (
-    path.includes(`/${needle}/`) ||
-    path.endsWith(`/${needle}`) ||
-    path.startsWith(`${needle}/`)
-  );
-}
-
-/**
- * Check whether a URI matches the configured exclude globs.
+ * Match configured exclusions against slash-separated, case-sensitive paths
+ * relative to the owning workspace folder. Standalone files have no such path.
+ * Compile once for callers that filter an entire discovery result.
  * @param {import('vscode')} vscode
- * @param {import('vscode').Uri} uri
- * @param {string|string[]|undefined|null} excludeGlobs
+ * @param {string[]} excludeGlobs Normalized patterns from extension settings.
+ * @returns {(uri: import('vscode').Uri) => boolean}
  */
-function isExcludedUri(vscode, uri, excludeGlobs) {
-  if (!uri) {
-    return false;
-  }
+function createUriExclusionFilter(vscode, excludeGlobs) {
+  const globs = excludeGlobs.map((pattern) => new Minimatch(pattern, {
+    platform: "linux", // Use URI-path semantics on all hosts.
+    nocase: false,
+    dot: true,
+    nocomment: true,
+    nonegate: true,
+    noext: true
+  }));
 
-  const globs = normalizeExcludeGlobs(excludeGlobs);
-  if (!globs.length) {
-    return false;
-  }
-
-  const relativePath = normalizePath(vscode.workspace.asRelativePath(uri, false));
-  const fullPath = normalizePath(uri.fsPath || uri.path || "");
-
-  return globs.some((pattern) => {
-    const needle = globLikePatternToNeedle(pattern);
-    if (!needle) {
+  return (uri) => {
+    const folder = vscode.workspace.getWorkspaceFolder(uri);
+    if (!folder) {
       return false;
     }
-
-    return (
-      pathContainsSegment(relativePath, needle) ||
-      pathContainsSegment(fullPath, needle)
-    );
-  });
+    // VS Code resolves containment, including for remote and nested roots.
+    const prefix = `${folder.uri.path.replace(/\/+$/, "")}/`;
+    const relativePath = uri.path.slice(prefix.length);
+    return globs.some((glob) => glob.match(relativePath));
+  };
 }
 
 /**
  * Unified filter used by most providers/decoration updaters.
  * @param {import('vscode')} vscode
  * @param {import('vscode').TextDocument} document
- * @param {{excludeGlob?: string|string[]} | undefined | null} [settings]
+ * @param {import('./config').UlsbsTexToolsSettings} [settings]
  */
 function shouldProcessDocument(vscode, document, settings) {
   if (!isSupportedDocument(document)) {
     return false;
   }
 
-  const excludeGlob =
-    settings?.excludeGlob ??
-    vscode.workspace
-      .getConfiguration("ulsbsTexTools")
-      .get("excludeGlob", []);
-
-  return !isExcludedUri(vscode, document.uri, excludeGlob);
+  const isExcluded = createUriExclusionFilter(vscode, (settings ?? getSettings(vscode)).excludeGlob);
+  return !isExcluded(document.uri);
 }
 
 module.exports = {
@@ -176,7 +107,6 @@ module.exports = {
   getDocumentSelector,
   isSupportedDocument,
   hasSupportedExtension,
-  normalizeExcludeGlobs,
-  isExcludedUri,
+  createUriExclusionFilter,
   shouldProcessDocument
 };

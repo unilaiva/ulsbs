@@ -1,6 +1,5 @@
 **/*.vsix
 .vscode/**
-node_modules/**
 test/**
 webview/**
 esbuild.web.mjs

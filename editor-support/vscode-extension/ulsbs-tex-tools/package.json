@@ -275,7 +275,7 @@
             "**/ulsbs/assets/tex/**",
             "**/ulsbs-tex-tools/assets/**"
           ],
-          "description": "Glob patterns for files and folders to exclude from ULSBS workspace scanning."
+          "description": "Case-sensitive, workspace-relative glob patterns to exclude from Songbooks discovery and ULSBS editing features. Use forward slashes."
         },
         "ulsbsTexTools.songbookExcludeGlob": {
           "type": "array",
@@ -314,12 +314,16 @@
     "watch-web": "node esbuild.web.mjs --watch",
     "test:grammar": "node test/grammar-fixtures.js",
     "test:songbooks": "node test/songbook-exclusions.js",
+    "test:create-songbook": "node --test test/create-songbook.js",
     "test:verse": "node test/verse.js",
     "test:synctex": "node test/synctex.js",
     "test:builds": "node --test test/compile-builds.js",
     "test:preview": "node --test test/pdf-preview.js test/webview-pdf-word.mjs",
     "vscode:prepublish": "npm run typecheck && npm run compile-web",
     "package": "vsce package"
+  },
+  "dependencies": {
+    "minimatch": "^10.2.6"
   },
   "devDependencies": {
     "@types/node": "^24.19.4",

@@ -97,23 +97,35 @@ async function activate(context) {
 
         const base = await vscode.window.showInputBox({
           title: "New ULSBS songbook",
-          prompt: "Base name for the new songbook; _A5.tex will be added",
+          prompt: "File base name (not a path); _A5.tex will be added",
           value: "my-songbook"
         });
 
-        let name = base?.trim();
-        if (!name) {
+        if (base === undefined) {
           return;
         }
 
-        // Normalize to (something)_A5.tex
-        name = name.replace(/\.tex$/i, "");
+        // Check the base before adding a suffix that could hide a dot name.
+        let name = base.trim().replace(/\.tex$/i, "");
+        if (["", ".", ".."].includes(name.trim()) || /[/\\:\0]/.test(name)) {
+          void vscode.window.showErrorMessage(
+            'Enter a songbook name, not a path. Use a non-empty name other than "." or "..", without slashes, backslashes, or colons.'
+          );
+          return;
+        }
         if (!/_a5$/i.test(name)) {
           name = `${name}_A5`;
         }
         const filename = `${name}.tex`;
 
         const targetUri = vscode.Uri.joinPath(folder.uri, filename);
+        // Compare URI components instead of local paths so remote workspaces work too.
+        const expectedPath = `${folder.uri.path.replace(/\/+$/, "")}/${filename}`;
+        if (targetUri.scheme !== folder.uri.scheme || targetUri.authority !== folder.uri.authority
+            || targetUri.path !== expectedPath) {
+          void vscode.window.showErrorMessage("The songbook file must be created directly in the workspace folder.");
+          return;
+        }
         if (await uriExists(vscode, targetUri)) {
           void vscode.window.showErrorMessage(
             `File already exists: ${vscode.workspace.asRelativePath(targetUri, false)}`

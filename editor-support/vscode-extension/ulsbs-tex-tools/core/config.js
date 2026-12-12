@@ -10,7 +10,7 @@
  * @typedef {Object} UlsbsTexToolsSettings
  * @property {"auto"|"on"|"off"} enable Feature toggle.
  * @property {string} fileGlob Workspace file glob for TeX-like sources.
- * @property {string[]} excludeGlob Glob(s) excluded from indexing.
+ * @property {string[]} excludeGlob Glob(s) excluded from discovery and editor features.
  * @property {string[]} songbookExcludeGlob Glob(s) excluded only from songbook discovery.
  * @property {string} compileCommand Path to `ulsbs-compile` (relative to workspace root).
  * @property {boolean} askProfileOnCompile Ask for profile on compile.
@@ -19,7 +19,7 @@
  * @property {boolean} autoRefreshDiagnostics Refresh diagnostics on edits.
  */
 
-/** Globs always excluded from scanning, even if the user overrides `excludeGlob`. */
+/** Globs always excluded from discovery and editor features. */
 const INTERNAL_EXCLUDE_GLOBS = [
   "**/ulsbs-tex-tools/assets/**"
 ];
