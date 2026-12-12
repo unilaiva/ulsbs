@@ -26,6 +26,8 @@ from pathlib import Path
 from typing import Dict, List, Iterable
 from uuid import uuid4
 
+from .cgroup import resource_limits
+
 
 _command_cancel_event = ContextVar("ulsbs_command_cancel_event", default=None)
 
@@ -59,6 +61,8 @@ class SystemInfo:
     free_mem_gb: int | None
     cpu_threads: int | None
     python_version: str | None
+    memory_limit_bytes: int | None = None
+    cpu_quota: float | None = None
 
 
 def system_info() -> SystemInfo:
@@ -149,6 +153,7 @@ def _collect_system_info() -> SystemInfo:
     except Exception:
         pass
 
+    memory_limit_bytes, cpu_quota = resource_limits() if os_name == "linux" else (None, None)
     return SystemInfo(
         os=os_name,
         linux_distro=linux_distro,
@@ -156,6 +161,8 @@ def _collect_system_info() -> SystemInfo:
         free_mem_gb=free_mem_gb,
         cpu_threads=cpu_threads,
         python_version=python_version,
+        memory_limit_bytes=memory_limit_bytes,
+        cpu_quota=cpu_quota,
     )
 
 

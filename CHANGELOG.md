@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Size automatic compiler parallelism against container memory and visible Linux
+  cgroup limits, including CPU quotas. Keep explicit worker counts and warn when
+  they may exceed resources.
 - Require `qpdf` only when the build plan includes a MULTIKEY companion, and
   report a missing `lilypond` executable before starting jobs.
 - Isolate opt-in system temp by project so other builds cannot clear its

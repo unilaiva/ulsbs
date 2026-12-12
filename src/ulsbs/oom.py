@@ -5,54 +5,22 @@
 
 from __future__ import annotations
 
-import os
-import re
 import sys
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
+from .cgroup import group_mounts
 from .ui import UI
 
 _COUNTERS = ("oom_kill", "oom")
 
 
-def _mount_path(value: str) -> Path:
-    """Decode the octal escapes in the path fields of /proc/self/mountinfo."""
-    return Path(re.sub(r"\\([0-7]{3})", lambda match: chr(int(match[1], 8)), value))
-
-
 def _event_paths(cgroups: str, mountinfo: str) -> Iterator[Path]:
     """Yield candidate memory.events files for this process's unified cgroup."""
-    for line in cgroups.splitlines():
-        if line.startswith("0::/"):
-            group = Path(line[3:])
-            break
-    else:
-        return
-
-    if ".." in group.parts:
-        return
-
-    for line in mountinfo.splitlines():
-        mount, _, filesystem = line.partition(" - ")
-        fields = mount.split()
-        if not filesystem.startswith("cgroup2 ") or len(fields) < 5:
-            continue
-        root, point = map(_mount_path, fields[3:5])
-        if not root.is_absolute() or not point.is_absolute():
-            continue
-        if group.is_relative_to(root):
-            yield point / group.relative_to(root) / "memory.events"
-        else:
-            # An inherited mount can name its root outside the cgroup namespace.
-            # Verify membership rather than guessing that its root is ours.
-            directory = point / group.relative_to("/")
-            try:
-                if str(os.getpid()) in (directory / "cgroup.procs").read_text().split():
-                    yield directory / "memory.events"
-            except (OSError, UnicodeError):
-                continue
+    for controller, directory, _ in group_mounts(cgroups, mountinfo):
+        if not controller:
+            yield directory / "memory.events"
 
 
 def _read_counters(path: Path) -> dict[str, int]:

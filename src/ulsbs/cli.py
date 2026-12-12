@@ -142,10 +142,14 @@ def print_plan_summary(
     ui.plain(f"  - Using container: {_yn(cfg.use_container or cfg.runtime.in_container)}"
       + (f" {ui.colorize(f'(engine: {cfg.container_engine})', ui.C_BLUE)}" if (cfg.use_container or cfg.runtime.in_container) else f" {ui.C_YELLOW}(this is not recommended!){ui.C_RESET}"))
     if cfg.runtime.in_container:
-        if cfg.container_memory_unlimited:
-            ui.plain(f"      - Memory limit: {ui.colorize('unlimited', ui.C_LBLUE)} {ui.colorize('as by ENV var', ui.C_BLUE)}")
+        limit_bytes = cfg.runtime.system_info.memory_limit_bytes
+        if limit_bytes is not None:
+            memory_limit = f"{limit_bytes / (1024**3):g} GiB (visible cgroup limit)"
+        elif cfg.container_memory_unlimited:
+            memory_limit = "not requested by ULSBS; no cgroup limit detected"
         else:
-            ui.plain(f"      - Memory limit: {ui.colorize(f'{str(cfg.container_memory_gb)} GiB', ui.C_LBLUE)}")
+            memory_limit = "no cgroup limit detected"
+        ui.plain(f"      - Memory limit: {ui.colorize(memory_limit, ui.C_LBLUE)}")
     ui.plain(f"  - Parallel compilation: {_yn(cfg.max_parallel > 1)}" + ui.colorize(f" ({cfg.max_parallel} workers)" if cfg.max_parallel > 1 else "", ui.C_BLUE))
     ui.plain(f"  - Using system's /tmp for temp: {_yn(cfg.use_system_tmp)}")
     ui.plain(f"  - Clean up temp as jobs finish successfully: {_yn(cfg.clean_temp)}")

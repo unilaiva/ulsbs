@@ -120,9 +120,7 @@ class Config:
     multikey_lilypond_scores: bool = False
 
     # Container resources (GiB)
-    # NOTE: container_memory_unlimited is only used to decide whether to pass
-    # --memory/--memory-swap to the container engine. It does not affect the
-    # memory/max_parallel heuristics.
+    # Unlimited omits the engine's memory flags, not any enclosing cgroup limit.
     container_memory_unlimited: bool = False
     container_memory_gb: int = 6
     container_memory_plus_swap_gb: int = 6
@@ -728,6 +726,28 @@ def _resolve_profile_data(
 # ============
 
 
+def _worker_budget(
+    info: SystemInfo, memory_available: float, container_cap_gb: int | None
+) -> tuple[float, float | None, int]:
+    """Return effective GiB, usable CPUs (possibly fractional), and auto workers."""
+    caps = [memory_available]
+    if info.memory_limit_bytes is not None:
+        caps.append(info.memory_limit_bytes / (1024**3))
+    if container_cap_gb is not None:
+        caps.append(container_cap_gb)
+    memory_budget = min(caps)
+
+    cpu_capacity = min(
+        (value for value in (info.cpu_threads, info.cpu_quota) if value is not None),
+        default=None,
+    )
+    # Leave one CPU slot free as before, but always allow one worker. Unknown
+    # capacity keeps the historical 32-worker ceiling; one CPU is not unknown.
+    cpu_workers = 32 if cpu_capacity is None else max(1, math.ceil(cpu_capacity) - 1)
+    memory_workers = max(1, int(memory_budget / ASSUMED_JOB_MEM_GB))
+    return memory_budget, cpu_capacity, min(cpu_workers, memory_workers)
+
+
 def build_config(
     *,
     args_ns: Any | None,
@@ -844,9 +864,8 @@ def build_config(
     env_container_mem_raw = env.get("ULSBS_MAX_CONTAINER_MEM_GB")
     env_container_mem_gb = _to_int_env(env_container_mem_raw)
 
-    # If ULSBS_MAX_CONTAINER_MEM_GB is explicitly set to <= 0, treat it as
-    # "no memory limit" for the container runtime. This does not affect the
-    # memory/max_parallel heuristics (so env_container_mem_gb stays None).
+    # A nonpositive value skips the engine memory flags, but any detected
+    # cgroup limit still applies to automatic workers.
     env_container_mem_unlimited = False
     if env_container_mem_raw is not None:
         try:
@@ -989,99 +1008,47 @@ def build_config(
     if memory_available <= 0:
         memory_available = 6.0
 
-    explicit_env_parallel = env_max_parallel if env_max_parallel is not None else None
-    explicit_cli_parallel = cli_max_parallel
-    explicit_parallel = (
-        explicit_cli_parallel if explicit_cli_parallel is not None else explicit_env_parallel
+    explicit_parallel = cli_max_parallel if cli_max_parallel is not None else env_max_parallel
+    if env_container_mem_gb is not None:
+        container_mem_val = env_container_mem_gb
+    elif explicit_parallel is not None:
+        container_mem_val = explicit_parallel * ASSUMED_JOB_MEM_GB
+    else:
+        container_mem_val = memory_available
+    container_mem_gb_int = max(2, math.ceil(container_mem_val))
+
+    # Keep launch arguments separate: a Docker/Podman daemon need not share the
+    # launcher's cgroup. The inner compiler runs this policy again with its own
+    # probes. Honor an explicit container cap even if the kernel data is hidden.
+    container_cap_gb = (
+        container_mem_gb_int
+        if env_container_mem_gb is not None and (conf.use_container or runtime_in_container)
+        else None
     )
-    explicit_mem_gb = env_container_mem_gb if env_container_mem_gb is not None else None
+    memory_budget, cpu_capacity, auto_workers = _worker_budget(sys_info, memory_available, container_cap_gb)
+    wanted_workers = auto_workers if explicit_parallel is None else explicit_parallel
+    max_parallel_val = _clamp(1 if sequential_flag else wanted_workers, 1, 128, "max_parallel")
 
-    # CPU-based upper bound for workers
-    if sys_info.cpu_threads is not None and sys_info.cpu_threads > 1:
-        cpu_limit = sys_info.cpu_threads - 1
-    else:
-        cpu_limit = 32
-
-    used_explicit_parallel = False
-    used_explicit_mem = False
-
-    if explicit_parallel is not None and explicit_mem_gb is not None:
-        # 1) Both max_parallel and container memory explicitly provided
-        max_parallel_val = explicit_parallel
-        container_mem_val = float(explicit_mem_gb)
-        used_explicit_parallel = True
-        used_explicit_mem = True
-    elif explicit_parallel is not None and explicit_mem_gb is None:
-        # 2) Explicit max_parallel only -> derive memory from assumed per-job usage
-        max_parallel_val = explicit_parallel
-        container_mem_val = float(math.ceil(max_parallel_val * float(ASSUMED_JOB_MEM_GB)))
-        used_explicit_parallel = True
-    elif explicit_parallel is None and explicit_mem_gb is not None:
-        # 3) Explicit container memory only -> derive max_parallel from memory and CPU
-        container_mem_val = float(explicit_mem_gb)
-        jobs_by_mem = (
-            int(memory_available // float(ASSUMED_JOB_MEM_GB))
-            if ASSUMED_JOB_MEM_GB > 0
-            else int(memory_available)
-        )
-        if jobs_by_mem < 1:
-            jobs_by_mem = 1
-        max_parallel_val = min(jobs_by_mem, cpu_limit)
-        used_explicit_mem = True
-    else:
-        # 4) Neither provided -> automatic defaults from available resources
-        container_mem_val = float(memory_available)
-        jobs_by_mem = (
-            int(memory_available // float(ASSUMED_JOB_MEM_GB))
-            if ASSUMED_JOB_MEM_GB > 0
-            else int(memory_available)
-        )
-        if jobs_by_mem < 1:
-            jobs_by_mem = 1
-        max_parallel_val = min(jobs_by_mem, cpu_limit)
-
-    # Apply sequential override last
-    if sequential_flag:
-        max_parallel_val = 1
-
-    # Final clamps
-    max_parallel_val = _clamp(max_parallel_val, 1, 128, "max_parallel")
-    container_mem_gb_int = int(math.ceil(container_mem_val))
-    if container_mem_gb_int < 2:
-        container_mem_gb_int = 2
-
-    # Warnings when overrides were explicitly provided
-    if (
-        (used_explicit_parallel or used_explicit_mem)
-        and ui is not None
-        and not runtime_in_container
-    ):
-        if container_mem_gb_int >= memory_available:
-            if used_explicit_mem and conf.use_container:
+    if ui is not None:
+        if conf.use_container and not runtime_in_container:
+            if (not conf.container_memory_unlimited
+                    and (env_container_mem_gb is not None or explicit_parallel is not None)
+                    and container_mem_gb_int >= memory_available):
                 ui.warning_line(
-                    f"Configured container memory ({container_mem_gb_int} GiB) is >= estimated available"
+                    f"Container memory ({container_mem_gb_int} GiB) is at or above estimated host "
+                    f"memory available ({memory_available:.1f} GiB); swapping or OOM kills are possible."
                 )
-            else:
+        elif explicit_parallel is not None and not sequential_flag:
+            if max_parallel_val * ASSUMED_JOB_MEM_GB > memory_budget:
                 ui.warning_line(
-                    f"Estimated maximum memory use ({container_mem_gb_int} GiB) is >= estimated available"
+                    f"Configured max_parallel ({max_parallel_val}) may exceed the effective memory "
+                    f"budget ({memory_budget:.2f} GiB); reduce parallelism if jobs run out of memory."
                 )
-            ui.space_line(
-                f"memory ({memory_available:.1f} GiB). {ui.colorize('This may cause swapping or OOM kills!', ui.C_YELLOW)}"
-            )
-        if sys_info.cpu_threads is not None and max_parallel_val >= sys_info.cpu_threads:
-            ui.warning_line(
-                f"Configured max_parallel ({max_parallel_val}) is >= available CPU threads ({sys_info.cpu_threads})."
-            )
-            ui.space_line(ui.colorize("This may overload the system!", ui.C_YELLOW))
-        if (
-            container_mem_gb_int <= math.ceil(max_parallel_val * ASSUMED_JOB_MEM_GB)
-            and conf.use_container
-        ):
-            if used_explicit_mem:
+            if cpu_capacity is not None and max_parallel_val > 1 and max_parallel_val >= cpu_capacity:
                 ui.warning_line(
-                    f"Configured container memory ({container_mem_gb_int} GiB) is too small for {max_parallel_val} threads."
+                    f"Configured max_parallel ({max_parallel_val}) may saturate the available "
+                    f"CPU capacity ({cpu_capacity:g} CPUs)."
                 )
-                ui.space_line(ui.colorize("This may cause OOM kills and undefined behavior!", ui.C_YELLOW))
 
     conf = replace(
         conf,

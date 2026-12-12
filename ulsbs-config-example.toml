@@ -42,8 +42,10 @@
 # ULSBS_CONTAINER_ENGINE=auto|docker|podman selects the container engine.
 # ULSBS_MAX_PARALLEL=8 limits concurrent jobs; unset or 0 means automatic.
 # ULSBS_MAX_CONTAINER_MEM_GB=6 sets the container memory limit in GiB.
-#   A value of 0 or less removes the container memory limit, but does not disable
-#   automatic job-count heuristics. Provide enough memory if raising parallelism.
+#   Unset: derive the limit from available RAM or the explicit worker count.
+#   A value of 0 or less omits the engine memory flags, but automatic sizing
+#   still honors visible Linux cgroup caps. Explicit worker counts warn rather
+#   than shrink when resources look insufficient; --sequential still wins.
 # ULSBS_USE_SYSTEM_TMP_FOR_TEMP=true links project temp/ to a private per-project
 #   directory under system /tmp; unset or false uses local temp/. A memory-backed
 #   /tmp can increase RAM use. Old shared temp files are not moved or deleted.

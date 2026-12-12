@@ -1361,6 +1361,15 @@ nine rejected shortcuts is active in the engine.
 
 ### Compiler memory
 
+Automatic workers use the smallest of estimated available RAM, the configured
+container RAM cap (if applicable), and the hard RAM limit in the current Linux
+cgroup and visible ancestors. Cgroup v1 and v2 probes stop at their mount roots;
+limits outside that view may be hidden. CPU slots use affinity (or CPU count)
+and the tightest visible quota: round capacity up, reserve one slot, and always
+allow at least one worker. The inner compiler probes again rather than inheriting
+the launcher's worker count. Container memory flags are unchanged; a Docker or
+Podman daemon need not run in the launcher's cgroup.
+
 A **2026-11-27** Unilaiva `--no-deploy *.tex` run compiled 15 documents and 80
 editions with 23 automatic workers and a 50 GiB container limit. Half-second
 sampling measured **27.98 GiB** of raw cgroup usage, or **24.09 GiB** on the
