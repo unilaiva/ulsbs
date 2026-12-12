@@ -15,6 +15,7 @@ still need an atomic edition-directory deployment for a consistent snapshot.
 from __future__ import annotations
 
 from contextlib import ExitStack
+from dataclasses import dataclass
 import hashlib
 import json
 import os
@@ -28,21 +29,36 @@ from .resultlist import file_sha256
 from .util import files_are_identical
 
 
-def remove_legacy_outputs(multikey_dir: Path, json_dir: Path, canonical_stem: str) -> None:
+@dataclass(frozen=True)
+class PublishedPackage:
+    """The complete range family and whether publishing it changed any files."""
+
+    names: list[str]
+    changed: bool
+
+
+def remove_legacy_outputs(multikey_dir: Path, json_dir: Path, canonical_stem: str) -> bool:
     """Remove this edition's former full layered PDFs and companion book JSON.
 
     ``canonical_stem`` is the ordinary filename without ``.pdf``. Recognize only
     its final instrument/paper suffix when reconstructing the old infix name,
     e.g. ``Book_MULTIKEY_CHARANGO_A5``, as well as the appended master name.
     Missing files are harmless; never glob the directory or remove ordinary PDFs.
+    Return whether any legacy files were removed.
     """
     marker = re.search(r"(?:_(?:CHARANGO|BASSCLEF))?(?:_A\d(?:_(?:LANDSCAPE|PORTRAIT))?)?$",
                        canonical_stem)
     offset = marker.start() if marker else len(canonical_stem)
     legacy = canonical_stem[:offset] + "_MULTIKEY" + canonical_stem[offset:]
-    for stem in (legacy, canonical_stem + "_MULTIKEY"):
-        (multikey_dir / f"{stem}.pdf").unlink(missing_ok=True)
-        (json_dir / f"{stem}.json").unlink(missing_ok=True)
+    removed = False
+    for stem in dict.fromkeys((legacy, canonical_stem + "_MULTIKEY")):
+        for path in (multikey_dir / f"{stem}.pdf", json_dir / f"{stem}.json"):
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                continue
+            removed = True
+    return removed
 
 
 def owned_ranges(index_path: Path) -> set[str]:
@@ -77,7 +93,7 @@ def owned_ranges(index_path: Path) -> set[str]:
 def publish_package(index_path: Path, destination: Path, canonical_path: Path, *,
                     canonical_destination: Path | None = None,
                     metadata: tuple[Path, Path] | None = None,
-                    expected: dict[Path, str] | None = None) -> list[str]:
+                    expected: dict[Path, str] | None = None) -> PublishedPackage:
     """Preflight, install, and clean one indexed family, with rollback on failure.
 
     ``index_path`` and its sibling ranges are the completed staging/source family.
@@ -93,7 +109,7 @@ def publish_package(index_path: Path, destination: Path, canonical_path: Path, *
     neighboring files. Backups also cover these deletions and the optional
     canonical replacement; exceptions, including interrupts, trigger rollback.
 
-    Return the complete family basenames in range order followed by the index,
+    Report changes and the complete family basenames in range order followed by the index,
     including byte-identical files skipped during installation but excluding
     the optional ordinary PDF.
     Validation and filesystem exceptions propagate to the caller. This does not
@@ -119,16 +135,14 @@ def publish_package(index_path: Path, destination: Path, canonical_path: Path, *
     if expected is not None:
         expected = {**expected, **{index_path.parent / entry["file"]: entry["sha256"]
                                   for entry in data["ranges"]}}
-    install_files(operations, obsolete=tuple(destination / name for name in sorted(obsolete - set(names))),
-                  expected=expected)
-    return names
+    obsolete_paths = tuple(destination / name for name in sorted(obsolete - set(names)))
+    changed = install_files(operations, obsolete=obsolete_paths, expected=expected)
+    return PublishedPackage(names, changed)
 
 
 def install_files(operations: list[tuple[Path, Path]], *, obsolete: tuple[Path, ...] = (),
-                  expected: dict[Path, str] | None = None) -> None:
-    """Install one edition in order, rolling back replacements and removals on error."""
-    if not operations:
-        return
+                  expected: dict[Path, str] | None = None) -> bool:
+    """Report changes after installing one edition, rolling back on error."""
     installed = []
     with ExitStack() as stack:
         staging = {}
@@ -174,6 +188,7 @@ def install_files(operations: list[tuple[Path, Path]], *, obsolete: tuple[Path, 
                 else:
                     target.unlink(missing_ok=True)
             raise
+    return bool(installed)
 
 
 def remove_package(index_path: Path) -> None:

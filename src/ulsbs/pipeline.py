@@ -1650,7 +1650,7 @@ def step_multikey_ranges(
             job.compile_dir / "ranges", max_pages=cfg.multikey_max_pages_per_range,
             target_bytes=cfg.multikey_target_max_range_bytes, warn=range_warning,
         )
-        names = publish_package(staged_index, output_dir, canonical)
+        names = publish_package(staged_index, output_dir, canonical).names
         published = True
         for name in names:
             resultlist.append_line(

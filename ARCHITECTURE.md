@@ -1605,9 +1605,15 @@ eligibility and PDF/JSON digests; a committed multikey job records the index and
 updated ordinary JSON digests. Deployment trusts only records from the selected
 run and verifies their content. Incomplete or invalid edition groups are skipped
 individually. Required and other advertised edition files share a rollback
-operation, with ordinary metadata installed after the index. Independent output
-records and the rule against automatic deployment after any build failure are
-unchanged.
+operation, with ordinary metadata installed after the index. Strict deployment
+reports installed, unchanged, intentionally excluded, and rejected editions
+separately. A rejection makes host deployment exit nonzero and preserves the
+selected inventory for revalidation, without rolling back independent successes.
+Receipt/artifact membership cannot be repaired by adding files to `result/`;
+existing receipts can only verify the original bytes. `--deploy-last` retires
+superseded inventories before attempting publication. `--deploy-common` does not
+create a run inventory. Automatic deployment still does not run after a build
+failure.
 
 Multikey jobs suppress even intermediate LilyPond MIDI generation, not merely
 its publication. Ordinary editions of non-default variants suppress that MIDI

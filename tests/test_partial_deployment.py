@@ -46,11 +46,11 @@ class PartialDeploymentTests(unittest.TestCase):
         self.deploy_dir.mkdir()
         self.paths = SimpleNamespace(
             project_root=self.root, host_project_root=self.root, result_dir=self.result_dir,
-            config_file=self.root / "config.json",
+            config_file=self.root / "config.json", temp_dir=self.root / "temp",
         )
         self.cfg = replace(
             Config(), max_parallel=2, deploy_dir=self.deploy_dir,
-            runtime=SimpleNamespace(project_paths=self.paths, in_container=False),
+            runtime=SimpleNamespace(project_paths=self.paths, in_container=False, unique_id="automatic"),
         )
         self.ui = Mock()
         self.ui.fmt_doc.side_effect = build_job_basename
@@ -101,6 +101,12 @@ class PartialDeploymentTests(unittest.TestCase):
         )
         return pdf, book_json
 
+    def run_deploy_cli(self, flag, **settings):
+        cfg = replace(self.cfg, **{flag: True, **settings})
+        with patch.object(cli.ProjectPaths, "from_docs", return_value=self.paths), \
+                patch.object(cli, "build_config", return_value=cfg):
+            return cli._run_cli(self.ui, Mock(), ["--" + flag.replace("_", "-")])
+
     def test_requirements_skip_each_incomplete_edition_and_keep_independent_outputs(self):
         self.edition("book")
         self.edition("book_LYRICS-ONLY", "lyric")
@@ -118,8 +124,14 @@ class PartialDeploymentTests(unittest.TestCase):
         old_json.write_bytes(b"old JSON")
         # A file left under result/ is not evidence that it was built in this run.
         (self.result_dir / "multikey/book_MULTIKEY_RANGES.json").write_bytes(b"stale index")
-        deploy_results(self.ui, replace(self.cfg, require_multikey_for_pdf_deploy=True,
-                                        require_json_for_pdf_deploy=True))
+        outcome = deploy_results(self.ui, replace(self.cfg, require_multikey_for_pdf_deploy=True,
+                                                  require_json_for_pdf_deploy=True))
+        self.assertEqual(outcome.installed, ["book_LYRICS-ONLY.pdf", "unrelated.pdf"])
+        self.assertEqual([entry.name for entry in outcome.rejected],
+                         ["book.pdf", "incomplete_LYRICS-ONLY.pdf", "orphan.pdf"])
+        self.assertTrue(all(not entry.retryable for entry in outcome.rejected))
+        self.assertFalse(outcome.successful)
+        self.assertTrue(resultlist.exists())
         self.assertEqual(old_pdf.read_bytes(), b"old PDF")
         self.assertEqual(old_json.read_bytes(), b"old JSON")
         self.assertTrue((self.deploy_dir / "book_LYRICS-ONLY.pdf").is_file())
@@ -135,18 +147,131 @@ class PartialDeploymentTests(unittest.TestCase):
     def test_deploy_last_checks_receipts_instead_of_current_generation_settings(self):
         self.edition("good")
         changed_pdf, _ = self.edition("changed-pdf")
+        original_pdf = changed_pdf.read_bytes()
         changed_pdf.write_bytes(b"newer PDF")
         _, changed_json = self.edition("changed-json")
+        original_json = changed_json.read_bytes()
         changed_json.write_bytes(b"newer JSON")
         self.artifact(RESULT_TYPE_MAIN_PDF, "legacy.pdf")
         resultlist.finalize()
-        cfg = replace(self.cfg, deploy_last=True, require_json_for_pdf_deploy=True, json=False)
-        with patch.object(cli.ProjectPaths, "from_docs", return_value=self.paths), \
-                patch.object(cli, "build_config", return_value=cfg):
-            self.assertEqual(cli._run_cli(self.ui, Mock(), ["--deploy-last"]), 0)
+        self.assertEqual(self.run_deploy_cli("deploy_last", require_json_for_pdf_deploy=True, json=False), 1)
         self.assertEqual(list(self.deploy_dir.glob("*.pdf")), [self.deploy_dir / "good.pdf"])
         self.assertTrue((self.deploy_dir / "json/good.json").is_file())
         self.assertEqual(self.ui.nodeploy_line.call_count, 3)
+        self.assertTrue(resultlist.exists())
+        self.ui.error_line.assert_called_once_with(
+            "Edition deployment: 1 installed, 0 unchanged, 0 excluded, 3 rejected.")
+        self.ui.info_line.assert_any_call("Editions with missing or invalid inventory records require a rebuild.")
+
+        changed_pdf.write_bytes(original_pdf)
+        changed_json.write_bytes(original_json)
+        self.assertEqual(self.run_deploy_cli("deploy_last", require_json_for_pdf_deploy=True, json=False), 1)
+        self.ui.error_line.assert_called_with(
+            "Edition deployment: 2 installed, 1 unchanged, 0 excluded, 1 rejected.")
+        self.assertFalse((self.deploy_dir / "legacy.pdf").exists())
+
+    def test_all_rejected_keeps_only_newest_inventory_for_retry_with_exact_bytes(self):
+        self.edition("older")
+        older = resultlist._resultlist_file
+        os.utime(older, ns=(1_000_000_000, 1_000_000_000))
+        resultlist.initialize(self.result_dir, "newer")
+        pdf, metadata = self.edition("newer")
+        resultlist.finalize()
+        newest = resultlist._resultlist_file
+        original_inventory = newest.read_bytes()
+        original_pdf = pdf.read_bytes()
+        pdf.unlink()
+        old_deployment = self.deploy_dir / pdf.name
+        old_deployment.write_bytes(b"previously deployed")
+
+        strict = {"require_json_for_pdf_deploy": True}
+        self.assertEqual(self.run_deploy_cli("deploy_last", **strict), 1)
+        self.assertFalse(older.exists())
+        self.assertEqual(newest.read_bytes(), original_inventory)
+        self.assertEqual(old_deployment.read_bytes(), b"previously deployed")
+        self.ui.error_line.assert_called_once_with(
+            "Edition deployment: 0 installed, 0 unchanged, 0 excluded, 1 rejected.")
+        self.ui.info_line.assert_any_call(
+            "If you can restore the exact artifacts from this run, retry with --deploy-last. Otherwise, rebuild.")
+
+        pdf.write_bytes(b"not the bytes recorded for this run")
+        self.assertEqual(self.run_deploy_cli("deploy_last", **strict), 1)
+        self.assertEqual(old_deployment.read_bytes(), b"previously deployed")
+        self.assertEqual(newest.read_bytes(), original_inventory)
+
+        pdf.write_bytes(original_pdf)
+        self.assertEqual(self.run_deploy_cli("deploy_last", **strict), 0)
+        self.assertEqual(old_deployment.read_bytes(), original_pdf)
+        self.assertTrue((self.deploy_dir / "json" / metadata.name).is_file())
+        self.assertFalse((self.deploy_dir / "older.pdf").exists())
+        self.assertFalse(newest.exists())
+        self.assertEqual(self.run_deploy_cli("deploy_last", **strict), 0)
+
+    def test_unchanged_and_intentionally_excluded_editions_are_successful(self):
+        pdf, metadata = self.edition("unchanged")
+        self.artifact(RESULT_TYPE_MAIN_PDF, "draft_NODEPLOY.pdf")  # Does not need a receipt.
+        deployed_pdf = self.deploy_dir / pdf.name
+        deployed_json = self.deploy_dir / "json" / metadata.name
+        deployed_json.parent.mkdir()
+        for source, target in ((pdf, deployed_pdf), (metadata, deployed_json)):
+            target.write_bytes(source.read_bytes())
+            os.utime(target, ns=(1_000_000_000, 1_000_000_000))
+        inventory = resultlist._resultlist_file
+        self.assertEqual(self.run_deploy_cli("deploy_last", require_json_for_pdf_deploy=True), 0)
+        self.ui.info_line.assert_any_call(
+            "Edition deployment: 0 installed, 1 unchanged, 1 excluded, 0 rejected.")
+        self.ui.deploy_line.assert_not_called()
+        self.assertEqual(deployed_pdf.stat().st_mtime_ns, 1_000_000_000)
+        self.assertEqual(deployed_json.stat().st_mtime_ns, 1_000_000_000)
+        self.assertFalse((self.deploy_dir / "draft_NODEPLOY.pdf").exists())
+        self.assertFalse(inventory.exists())
+
+    def test_missing_deployment_directory_is_retryable_and_common_mode_leaves_no_inventory(self):
+        self.edition("book")
+        inventory = resultlist._resultlist_file
+        self.deploy_dir.rmdir()
+        self.assertEqual(self.run_deploy_cli("deploy_common"), 1)
+        self.assertEqual(self.run_deploy_cli("deploy_last"), 1)
+        self.assertEqual(resultlist.resultfiles_in_dir(self.result_dir), [inventory])
+        self.deploy_dir.mkdir()
+        asset = self.root / "shared.txt"
+        asset.write_text("common asset", encoding="utf-8")
+        self.assertEqual(self.run_deploy_cli("deploy_common", common_deploy_other=[asset]), 0)
+        self.assertTrue(any(path.name == asset.name for path in self.deploy_dir.rglob("*.txt")))
+        self.assertFalse((self.deploy_dir / "book.pdf").exists())
+        self.assertEqual(resultlist.resultfiles_in_dir(self.result_dir), [inventory])
+        self.assertEqual(self.run_deploy_cli("deploy_last"), 0)
+        self.assertTrue((self.deploy_dir / "book.pdf").exists())
+
+    def test_automatic_host_deploy_checks_status_after_local_or_container_build(self):
+        job = self.job("book")
+        run = pipeline.ParallelRunResult(successes=[pipeline.JobSuccess(job, 0)], failures=[])
+        for use_container in (False, True):
+            with self.subTest(use_container=use_container):
+                cfg = replace(self.cfg, deploy=True, use_container=use_container,
+                              require_json_for_pdf_deploy=True, clean_temp=True)
+
+                def compile_jobs(**kwargs):
+                    self.edition("book", metadata=False)
+                    return run
+
+                def compile_in_container(**kwargs):
+                    resultlist.initialize(self.result_dir, "automatic")
+                    compile_jobs()
+                    resultlist.finalize()
+                    return 0
+
+                with patch.dict(os.environ, {"ULSBS_INTERNAL_UNIQUE_ID": "automatic"}), \
+                        patch.object(cli.ProjectPaths, "from_docs", return_value=self.paths), \
+                        patch.multiple(cli, build_config=Mock(return_value=cfg), setup_temp_dir=Mock(),
+                                       build_job_queue=Mock(return_value=[job]), require_tools=Mock(),
+                                       print_plan_summary=Mock(), print_variant_selections=Mock(),
+                                       run_jobs_parallel=Mock(side_effect=compile_jobs),
+                                       run_self_in_container=Mock(side_effect=compile_in_container)):
+                    self.assertEqual(cli._run_cli(self.ui, Mock(), []), 1)
+                self.assertTrue(resultlist.exists())
+                self.assertFalse((self.deploy_dir / "book.pdf").exists())
+                resultlist.delete()
 
     def test_failed_ordinary_pdf_is_not_inventoried_or_deployed(self) -> None:
         failed, successful = self.job("failed"), self.job("successful")

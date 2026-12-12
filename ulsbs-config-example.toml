@@ -81,7 +81,8 @@ deploy = true
 # require matching artifacts produced by the same run, including for --deploy-last.
 # Multikey applies only to supported variants (default, charango, bassclef);
 # ordinary book JSON can be required for every songbook variant, including lyric.
-# Skip incomplete editions with NODEPLOY without replacing their deployed files.
+# Incomplete editions keep their deployed files. Other outputs can still deploy,
+# but a rejected edition gives exit status 1 and keeps the inventory for --deploy-last.
 # These options do not enable generation or affect printouts, covers, or media.
 require-multikey-for-pdf-deploy = false
 require-json-for-pdf-deploy = false

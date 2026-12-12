@@ -807,6 +807,7 @@ class ScoreCacheCliTests(unittest.TestCase):
     def run_cli(self, *, flag=True, in_container=False, delegate=False, special=None, failure=None):
         from ulsbs import cli
         from ulsbs.config import Config
+        from ulsbs.deploy import DeploymentResult
         from ulsbs.pipeline import JobSuccess, ParallelRunResult
 
         ui = Mock()
@@ -822,7 +823,8 @@ class ScoreCacheCliTests(unittest.TestCase):
         outcome = ParallelRunResult(successes=[JobSuccess(Mock(), 0)], failures=[])
         mocks = dict(build_config=Mock(return_value=cfg), setup_temp_dir=Mock(),
                      build_job_queue=Mock(return_value=[Mock()]), require_tools=Mock(),
-                     ensure_dir=Mock(), print_plan_summary=Mock(), deploy_results=Mock(),
+                     ensure_dir=Mock(), print_plan_summary=Mock(),
+                     deploy_results=Mock(return_value=DeploymentResult()),
                      resultlist=Mock(), run_self_in_container=Mock(return_value=0),
                      run_jobs_parallel=Mock(side_effect=lambda **kwargs: events.append("jobs") or outcome))
         mocks["resultlist"].resultfiles_in_dir.return_value = []

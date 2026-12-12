@@ -8,6 +8,7 @@ This file is part of the 'ulsbs' package.
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 import json
 import re
 import shutil
@@ -56,6 +57,35 @@ from .util import ensure_dir, files_are_identical, sync_tree
 from .variants import VARIANTS
 
 
+@dataclass(frozen=True)
+class RejectedEdition:
+    """A strict rejection that may be retryable if its inventory is complete."""
+
+    name: str
+    reason: str
+    retryable: bool
+
+
+@dataclass
+class DeploymentResult:
+    """Strict edition outcomes, or a blocker that prevented even trying to deploy."""
+
+    installed: list[str] = field(default_factory=list)
+    unchanged: list[str] = field(default_factory=list)
+    excluded: list[str] = field(default_factory=list)
+    rejected: list[RejectedEdition] = field(default_factory=list)
+    blocked: bool = False
+
+    @property
+    def successful(self) -> bool:
+        """Intentional exclusions and byte-identical editions are not failures."""
+        return not self.blocked and not self.rejected
+
+
+class _IncompleteInventory(ValueError):
+    """A retry under the same requirements needs a new build inventory."""
+
+
 def _validate_package(name: str, result_dir: Path, records: set[str]) -> dict:
     """Validate an advertised multikey family and its exact canonical PDF."""
     from .multikey_ranges import validate_index
@@ -68,11 +98,11 @@ def _validate_package(name: str, result_dir: Path, records: set[str]) -> dict:
     data = json.loads(source.read_text(encoding="utf-8"))
     canonical_name = name.removesuffix("_MULTIKEY_RANGES.json") + ".pdf"
     if f"{RESULT_TYPE_MAIN_PDF}{RESULTLIST_SEPARATOR}{canonical_name}" not in records:
-        raise ValueError(f"MULTIKEY canonical PDF missing from inventory: {canonical_name}")
+        raise _IncompleteInventory(f"MULTIKEY canonical PDF missing from inventory: {canonical_name}")
     validate_index(data, source, result_dir / canonical_name)
     for entry in data["ranges"]:
         if f"{RESULT_TYPE_MULTIKEY_PDF}{RESULTLIST_SEPARATOR}{entry['file']}" not in records:
-            raise ValueError(f"MULTIKEY range missing from inventory: {entry['file']}")
+            raise _IncompleteInventory(f"MULTIKEY range missing from inventory: {entry['file']}")
     return data
 
 
@@ -80,7 +110,16 @@ _EDITION_ARTIFACTS = {RESULT_TYPE_MAIN_PDF, RESULT_TYPE_JSON, RESULT_TYPE_MULTIK
                       RESULT_TYPE_MULTIKEY_PDF}
 
 
-def _deploy_checked_editions(ui: UI, cfg: Config, lines: list[str]) -> None:
+def _verify_artifact(path: Path, digest: str | None) -> str:
+    """Return the verified digest, distinguishing invalid receipts from file errors."""
+    if not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None:
+        raise _IncompleteInventory(f"no valid fingerprint for {path.name} in this run's receipt")
+    if resultlist.file_sha256(path) != digest:
+        raise ValueError(f"{path.name} does not match this run's edition receipt")
+    return digest
+
+
+def _deploy_checked_editions(ui: UI, cfg: Config, lines: list[str]) -> DeploymentResult:
     """Deploy verified edition groups without borrowing artifacts from earlier runs."""
     from .multikey_publish import install_files, publish_package, remove_legacy_outputs
 
@@ -89,13 +128,21 @@ def _deploy_checked_editions(ui: UI, cfg: Config, lines: list[str]) -> None:
     records = set(lines)
     receipts = resultlist.edition_records(lines, RESULT_TYPE_EDITION)
     companions = resultlist.edition_records(lines, RESULT_TYPE_EDITION_MULTIKEY)
+    result = DeploymentResult()
+
+    def reject(name: str, error: Exception) -> None:
+        result.rejected.append(RejectedEdition(
+            name, str(error), retryable=not isinstance(error, _IncompleteInventory),
+        ))
+        ui.nodeploy_line(f"{name} not deployed: {error}")
+
     stems = set()
-    for line in lines:
+    for line in sorted(records):
         kind, _, name = line.partition(RESULTLIST_SEPARATOR)
         if kind not in _EDITION_ARTIFACTS:
             continue
         if Path(name).name != name or not name:
-            ui.nodeploy_line(f"{name!r} not deployed: invalid edition filename")
+            reject(repr(name), _IncompleteInventory("invalid edition filename"))
         elif kind == RESULT_TYPE_MAIN_PDF and name.endswith(".pdf"):
             stems.add(name.removesuffix(".pdf"))
         elif kind == RESULT_TYPE_JSON and name.endswith(".json"):
@@ -106,14 +153,16 @@ def _deploy_checked_editions(ui: UI, cfg: Config, lines: list[str]) -> None:
             match = re.fullmatch(r"(.+)_MULTIKEY_RANGE_[1-9]\d*-[1-9]\d*\.pdf", name)
             if match:
                 stems.add(match[1])
+            # Ignore legacy full layered PDFs, which have no deployable edition.
         else:
-            ui.nodeploy_line(f"{name} not deployed: invalid edition filename")
+            reject(name, _IncompleteInventory("invalid edition filename"))
 
     for stem in sorted(stems):
         pdf_name = stem + ".pdf"
         json_name = stem + ".json"
         index_name = stem + "_MULTIKEY_RANGES.json"
         if NODEPLOY_FNAMEPART in pdf_name:
+            result.excluded.append(pdf_name)
             ui.nodeploy_line(f"{pdf_name} not deployed due to filename")
             continue
         pdf = result_dir / pdf_name
@@ -121,22 +170,16 @@ def _deploy_checked_editions(ui: UI, cfg: Config, lines: list[str]) -> None:
         metadata = None
         has_json = f"{RESULT_TYPE_JSON}{RESULTLIST_SEPARATOR}{json_name}" in records
         has_multikey = f"{RESULT_TYPE_MULTIKEY_JSON}{RESULTLIST_SEPARATOR}{index_name}" in records
-        expected = {}
-
-        def verify(path: Path, digest: str | None) -> None:
-            if not digest or resultlist.file_sha256(path) != digest:
-                raise ValueError(f"{path.name} does not match this run's edition receipt")
-            expected[path] = digest
 
         try:
             if f"{RESULT_TYPE_MAIN_PDF}{RESULTLIST_SEPARATOR}{pdf_name}" not in records:
-                raise ValueError("ordinary PDF missing from this run's inventory")
+                raise _IncompleteInventory("ordinary PDF missing from this run's inventory")
             receipt = receipts.get(pdf_name)
             if receipt is None or "variant" not in receipt:
-                raise ValueError("no edition receipt in this run's inventory; rebuild before deploying")
+                raise _IncompleteInventory("no edition receipt in this run's inventory")
             variant = receipt["variant"]
             if variant is not None and (not isinstance(variant, str) or variant not in VARIANTS):
-                raise ValueError("unknown variant in this run's edition receipt")
+                raise _IncompleteInventory("unknown variant in this run's edition receipt")
             missing = []
             if cfg.require_json_for_pdf_deploy and variant is not None and not has_json:
                 missing.append("ordinary JSON")
@@ -144,78 +187,97 @@ def _deploy_checked_editions(ui: UI, cfg: Config, lines: list[str]) -> None:
                     and "multikey" in VARIANTS[variant].editions and not has_multikey):
                 missing.append("multikey package")
             if missing:
-                raise ValueError(f"required {' and '.join(missing)} missing from this run's inventory")
-            verify(pdf, receipt.get("pdf_sha256"))
+                raise _IncompleteInventory(f"required {' and '.join(missing)} missing from this run's inventory")
+            expected = {pdf: _verify_artifact(pdf, receipt.get("pdf_sha256"))}
             if has_multikey:
                 companion = companions.get(pdf_name, {})
-                verify(index, companion.get("index_sha256"))
+                expected[index] = _verify_artifact(index, companion.get("index_sha256"))
                 _validate_package(index_name, result_dir, records)
             if has_json:
                 source = result_dir / RESULT_JSON_SUBDIRNAME / json_name
-                verify(source, (companion if has_multikey else receipt).get("json_sha256"))
+                expected[source] = _verify_artifact(
+                    source, (companion if has_multikey else receipt).get("json_sha256"),
+                )
                 metadata = (source, deploy_dir / DEPLOY_JSON_SUBDIRNAME / json_name)
         except (OSError, ValueError, TypeError, KeyError) as error:
-            ui.nodeploy_line(f"{pdf_name} not deployed: {error}")
+            reject(pdf_name, error)
             continue
 
         if has_multikey:
-            publish_package(index, deploy_dir / DEPLOY_MULTIKEY_SUBDIRNAME, pdf,
-                            canonical_destination=deploy_dir / pdf_name, metadata=metadata,
-                            expected=expected)
-            remove_legacy_outputs(deploy_dir / DEPLOY_MULTIKEY_SUBDIRNAME,
-                                  deploy_dir / DEPLOY_JSON_SUBDIRNAME, stem)
-            ui.deploy_line(f"{DEPLOY_MULTIKEY_SUBDIRNAME}/{index_name}")
+            package = publish_package(index, deploy_dir / DEPLOY_MULTIKEY_SUBDIRNAME, pdf,
+                                      canonical_destination=deploy_dir / pdf_name, metadata=metadata,
+                                      expected=expected)
+            removed_legacy = remove_legacy_outputs(deploy_dir / DEPLOY_MULTIKEY_SUBDIRNAME,
+                                                   deploy_dir / DEPLOY_JSON_SUBDIRNAME, stem)
+            changed = package.changed or removed_legacy
+            display_name = f"{DEPLOY_MULTIKEY_SUBDIRNAME}/{index_name}"
         else:
             operations = [(pdf, deploy_dir / pdf_name)]
             if metadata is not None:
                 operations.append(metadata)
-            install_files(operations, expected=expected)
-            ui.deploy_line(pdf_name)
-        if metadata is not None:
-            ui.deploy_line(f"{DEPLOY_JSON_SUBDIRNAME}/{json_name}")
+            changed = install_files(operations, expected=expected)
+            display_name = pdf_name
+        if changed:
+            result.installed.append(pdf_name)
+            ui.deploy_line(display_name)
+            if metadata is not None:
+                ui.deploy_line(f"{DEPLOY_JSON_SUBDIRNAME}/{json_name}")
+        else:
+            result.unchanged.append(pdf_name)
+    return result
 
 
-def deploy_results(ui: UI, cfg: Config) -> None:
+def deploy_results(ui: UI, cfg: Config) -> DeploymentResult:
     """Deploy inventoried results under the selected PDF deployment requirements.
 
     Strict mode filters incomplete editions individually and installs each complete
-    group together. Otherwise retain the existing all-package preflight and copy
-    order. Neither mode gives concurrent readers multi-file atomic visibility.
+    group together. Keep the inventory on rejection so a retry can revalidate
+    the original receipts. Otherwise retain the existing all-package preflight
+    and copy order. Write errors still propagate without consuming the inventory.
+    Neither mode gives concurrent readers multi-file atomic visibility.
     """
     result_dir = cfg.runtime.project_paths.result_dir
     deploy_dir = cfg.deploy_dir
 
+    result = DeploymentResult()
     if cfg.runtime.in_container:
-        return
+        return result
 
-    if not resultlist.exists():
+    if not cfg.deploy_common and not resultlist.exists():
         ui.nodeploy_line("Nothing to deploy!")
-        return
+        return DeploymentResult(blocked=True)
 
-    if not deploy_dir.exists():
+    if not deploy_dir.is_dir():
         ui.nodeploy_line(
-            f"Results NOT copied to deploy directory. Directory not found: {str(deploy_dir)}"
+            f"Results NOT copied to deploy directory. Directory not found: {deploy_dir}"
         )
-        return
+        if not cfg.deploy_common:
+            ui.info_line("Run inventory kept. Restore the deploy directory, then run --deploy-last.")
+        return DeploymentResult(blocked=True)
 
-    # Append common files to the deploy list if not there already, with abs path
-    for icon in sorted(cfg.common_deploy_icons):
-        resultlist.append_line_if_missing(RESULT_TYPE_COMMONICON, icon)
-    for social in sorted(cfg.common_deploy_social_images):
-        resultlist.append_line_if_missing(RESULT_TYPE_COMMONSOCIAL, social)
-    for md in sorted(cfg.common_deploy_metadata):
-        resultlist.append_line_if_missing(RESULT_TYPE_COMMONMETADATA, md)
-    for oth in sorted(cfg.common_deploy_other):
-        resultlist.append_line_if_missing(RESULT_TYPE_COMMONOTHER, oth)
+    common_settings = (
+        (RESULT_TYPE_COMMONICON, cfg.common_deploy_icons),
+        (RESULT_TYPE_COMMONSOCIAL, cfg.common_deploy_social_images),
+        (RESULT_TYPE_COMMONMETADATA, cfg.common_deploy_metadata),
+        (RESULT_TYPE_COMMONOTHER, cfg.common_deploy_other),
+    )
+    common = [(kind, name) for kind, names in common_settings for name in sorted(names)]
+    if cfg.deploy_common:
+        # A common-only deploy must never become the "latest" compilation run,
+        # even if it is interrupted or cannot reach its deployment destination.
+        lines = [f"{kind}{RESULTLIST_SEPARATOR}{name}" for kind, name in common]
+    else:
+        for kind, name in common:
+            resultlist.append_line_if_missing(kind, name)
+        lines = resultlist.lines()
 
-    lines = resultlist.lines()
     records = set(lines)
     packages = {}
     package_canonicals = set()
     checked = not cfg.deploy_common and (cfg.require_multikey_for_pdf_deploy
                                          or cfg.require_json_for_pdf_deploy)
     if checked:
-        _deploy_checked_editions(ui, cfg, lines)
+        result = _deploy_checked_editions(ui, cfg, lines)
     elif not cfg.deploy_common:
         # With neither requirement enabled, preserve the existing all-package
         # preflight before changing any deployed output.
@@ -255,14 +317,6 @@ def deploy_results(ui: UI, cfg: Config) -> None:
 
         if NODEPLOY_FNAMEPART in fname:
             ui.nodeploy_line(f"{fname} not deployed due to filename")
-            continue
-
-        if cfg.deploy_common and ftype not in (
-            RESULT_TYPE_COMMONICON,
-            RESULT_TYPE_COMMONSOCIAL,
-            RESULT_TYPE_COMMONMETADATA,
-            RESULT_TYPE_COMMONOTHER,
-        ):
             continue
 
         if ftype == RESULT_TYPE_MAIN_PDF:
@@ -359,4 +413,20 @@ def deploy_results(ui: UI, cfg: Config) -> None:
             f"Skipped {skipped} existing identical file{'s' if skipped != 1 else ''} during deploy"
         )
 
-    resultlist.delete()
+    if checked and (result.installed or result.unchanged or result.excluded or result.rejected):
+        summary = (f"Edition deployment: {len(result.installed)} installed, "
+                   f"{len(result.unchanged)} unchanged, {len(result.excluded)} excluded, "
+                   f"{len(result.rejected)} rejected.")
+        if result.rejected:
+            ui.error_line(summary)
+            ui.info_line("Run inventory kept.")
+            if any(edition.retryable for edition in result.rejected):
+                ui.info_line("If you can restore the exact artifacts from this run, retry with --deploy-last. "
+                             "Otherwise, rebuild.")
+            if any(not edition.retryable for edition in result.rejected):
+                ui.info_line("Editions with missing or invalid inventory records require a rebuild.")
+        else:
+            ui.info_line(summary)
+    if result.successful and not cfg.deploy_common:
+        resultlist.delete()
+    return result

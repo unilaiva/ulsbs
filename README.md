@@ -380,8 +380,17 @@ These requirements also apply to `--deploy-last`. Deployment checks the files
 against the selected run's inventory, not older files still in `result/`.
 An incomplete edition prints `NODEPLOY` and leaves its previously deployed
 PDF, JSON, and multikey files untouched. Other editions and independent outputs
-such as printouts, covers, MIDI, and audio remain eligible. If an older inventory
-lacks the verification records, rebuild before deploying with these settings.
+such as printouts, covers, MIDI, and audio remain eligible. Both automatic
+deployment and `--deploy-last` exit with status `1` if any edition is rejected,
+even if compilation succeeded or other editions were deployed. Editions that
+are already identical or intentionally excluded with `_NODEPLOY` are not errors.
+
+A rejection keeps the newest run inventory. If you can restore the exact
+files from that build or fix access to them, rerun `--deploy-last` with the
+same deployment requirements (and profile, if applicable). Already-published
+editions are checked again and identical files are not recopied. If required
+records were never written, or the original files cannot be recovered, rebuild
+with the required outputs enabled. A newer build supersedes the retained run.
 
 ## Variants and editions
 

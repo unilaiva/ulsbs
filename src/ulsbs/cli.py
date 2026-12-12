@@ -222,27 +222,22 @@ def _run_cli(ui: UI, assets: EngineAssets, argv: List[str] | None) -> int:
     started = time.perf_counter()
     timings = Timings()
 
-    def post_compile():
-        """Run post-compile actions that need to happen on the host.
-
-        At the moment this only handles deployment. The function is
-        intentionally small so that callers can decide how to handle
-        KeyboardInterrupt around it.
-        """
+    def post_compile() -> int:
+        """Return the status of any host-side deployment after a successful build."""
         if cfg.runtime.in_container:
-            return
-        # Use resultlist in result location
-        resultlist.initialize(proj.result_dir, unique_id)
+            return 0
+        status = 0
         if cfg.deploy and not cfg.shell:
+            resultlist.initialize(proj.result_dir, unique_id)
             ui.plain("")
             ui.start_spinner(ui.colorize("", ui.C_DGRAY))
             try:
-                deploy_results(ui=ui, cfg=cfg)
+                status = int(not deploy_results(ui=ui, cfg=cfg).successful)
             finally:
-                # Always stop the spinner so the cursor is restored even
-                # if deployment is interrupted or fails.
+                # Restore the cursor even if deployment is interrupted or fails.
                 ui.stop_spinner()
         ui.plain("")
+        return status
 
     ns = build_arg_parser(ui=ui).parse_args(argv)
 
@@ -362,12 +357,10 @@ def _run_cli(ui: UI, assets: EngineAssets, argv: List[str] | None) -> int:
         ui.plain(f"  - Project root: {ui.colorize(cfg.runtime.project_paths.project_root, ui.C_LBLUE)}")
         ui.plain(f"  - Mode: {ui.colorize(mode_text, ui.C_LBLUE)}")
         ui.plain("")
-        ensure_dir(cfg.runtime.project_paths.result_dir)
+        status = 0
         if cfg.deploy_common:
-            resultlist.initialize(cfg.runtime.project_paths.result_dir)
-            resultlist.write_header()
-            deploy_results(ui=ui, cfg=cfg)
-        else: # deploy_last
+            status = int(not deploy_results(ui=ui, cfg=cfg).successful)
+        else:
             resultlist_files = resultlist.resultfiles_in_dir(proj.result_dir)
             if len(resultlist_files) > 0:
                 # An aborted run can leave older inventories alongside its own.
@@ -383,14 +376,16 @@ def _run_cli(ui: UI, assets: EngineAssets, argv: List[str] | None) -> int:
                 if incomplete:
                     ui.info_line("Explicit partial deployment: only inventoried successful jobs "
                                  "from this incomplete run will be deployed.")
-                deploy_results(ui=ui, cfg=cfg)
+                # Retire older lists before the newest can be consumed, so even
+                # an interrupted attempt cannot fall back to a superseded run.
                 for obsolete in resultlist_files:
                     if obsolete != reslist:
                         obsolete.unlink(missing_ok=True)
+                status = int(not deploy_results(ui=ui, cfg=cfg).successful)
             else:
                 ui.nodeploy_line("Nothing to deploy!")
         ui.plain("")
-        return 0
+        return status
 
     # Host-only git pull
     if cfg.pull and not cfg.runtime.in_container:
@@ -463,10 +458,7 @@ def _run_cli(ui: UI, assets: EngineAssets, argv: List[str] | None) -> int:
             return 1
 
         # Host-side post-actions (deploy) after container finishes
-        if rc == 0:
-            post_compile()
-
-        return rc
+        return post_compile() if rc == 0 else rc
 
     # Shell-only mode
     if cfg.shell:
@@ -561,10 +553,7 @@ def _run_cli(ui: UI, assets: EngineAssets, argv: List[str] | None) -> int:
         ui.plain("")
         return 1
 
-    if not cfg.runtime.in_container:
-         post_compile()
-
-    return 0
+    return post_compile()
 
 
 def main(argv: List[str] | None = None) -> int:

@@ -41,6 +41,7 @@ from ulsbs.diagnostics import Diagnostic
 from ulsbs.engine_assets import EngineAssets
 from ulsbs.jobs import Job, build_job_basename
 from ulsbs.lock import JobLock
+from ulsbs.multikey_publish import PublishedPackage
 
 
 class MultikeyPipelineTests(unittest.TestCase):
@@ -546,7 +547,7 @@ class MultikeyPipelineTests(unittest.TestCase):
         canonical.write_bytes(b"ordinary")
         resultlist.append_line(RESULT_TYPE_MAIN_PDF, canonical.name)
         with self.packaging() as (package, publish):
-            publish.return_value = []
+            publish.return_value = PublishedPackage([], False)
             for export_json in (False, True):
                 with self.subTest(json=export_json):
                     envelope = {"has_multikey_info": True,
@@ -664,7 +665,7 @@ class MultikeyPipelineTests(unittest.TestCase):
                             patch.object(pipeline, "step_lualatex_convergence", side_effect=lambda *args: args[-2:]), \
                             patch.object(pipeline, "step_pdf_fonts", return_value=7) as fonts, \
                             patch.object(pipeline, "analyze_warnings", return_value=0):
-                        publish.return_value = []
+                        publish.return_value = PublishedPackage([], False)
                         compilation = pipeline.compile_one_job(self.ui, Mock(), cfg, job)
                         self.assertEqual(compilation, pipeline.CompilationResult(0, 7))
                         package.assert_not_called()
@@ -834,7 +835,7 @@ class MultikeyPipelineTests(unittest.TestCase):
                     output.mkdir(exist_ok=True)
                     (output / index_name).write_text("{}")
                     (output / range_name).write_bytes(b"range")
-                    return [range_name, index_name]
+                    return PublishedPackage([range_name, index_name], True)
 
                 resultlist.initialize(self.result, f"parallel-{variant}-{enabled}")
                 try:
@@ -1175,7 +1176,7 @@ class MultikeyPipelineTests(unittest.TestCase):
         def publish(*args):
             self.assertFalse(unrelated_finished.is_set())
             published.set()
-            return []
+            return PublishedPackage([], False)
 
         with self.packaging() as (_, publisher), \
                 patch.object(pipeline, "compile_one_job", side_effect=compile_job):
@@ -1214,7 +1215,7 @@ class MultikeyPipelineTests(unittest.TestCase):
 
                     with self.packaging() as (_, publish), \
                             patch.object(pipeline, "compile_one_job", side_effect=compile_job):
-                        publish.return_value = []
+                        publish.return_value = PublishedPackage([], False)
                         outcome = pipeline.run_jobs_parallel(
                             self.ui, multikey + ordinary, Mock(), replace(self.cfg, max_parallel=1),
                         )
@@ -1299,7 +1300,7 @@ class MultikeyPipelineTests(unittest.TestCase):
 
         with self.packaging() as (package, publish), \
                 patch.object(pipeline, "compile_one_job", side_effect=compile_job):
-            publish.return_value = [build_job_basename(multikey) + "_RANGES.json"]
+            publish.return_value = PublishedPackage([build_job_basename(multikey) + "_RANGES.json"], True)
             outcome = pipeline.run_jobs_parallel(self.ui, [ordinary, multikey], Mock(), self.cfg)
         package.assert_called_once()
         publish.assert_called_once()

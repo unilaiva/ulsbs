@@ -62,11 +62,15 @@ class PackagePublicationTests(unittest.TestCase):
     def test_index_last_stale_inventory_cleanup_and_unchanged_files(self):
         first = self.package(1)
         output = self.root / "output"
-        names = publish_package(first, output, self.canonical)
+        published = publish_package(first, output, self.canonical)
+        self.assertTrue(published.changed)
+        names = published.names
         unrelated = output / "other_RANGE_1-1.pdf"
         unrelated.write_bytes(b"unrelated")
         times = {name: (output / name).stat().st_mtime_ns for name in names}
-        self.assertEqual(publish_package(first, output, self.canonical), names)
+        published = publish_package(first, output, self.canonical)
+        self.assertEqual(published.names, names)
+        self.assertFalse(published.changed)
         self.assertEqual(times, {name: (output / name).stat().st_mtime_ns for name in names})
         final = self.package(2, "second")
         events = []
@@ -78,7 +82,7 @@ class PackagePublicationTests(unittest.TestCase):
             return original(source, target)
 
         with patch("ulsbs.multikey_publish.os.replace", side_effect=record):
-            final_names = publish_package(final, output, self.canonical)
+            final_names = publish_package(final, output, self.canonical).names
         self.assertEqual(events[-1], final.name)
         self.assertEqual({path.name for path in output.iterdir()}, set(final_names) | {unrelated.name})
         self.assertEqual(unrelated.read_bytes(), b"unrelated")
@@ -86,7 +90,7 @@ class PackagePublicationTests(unittest.TestCase):
     def test_installation_failure_rolls_back_existing_family(self):
         first = self.package(1)
         output = self.root / "output"
-        names = publish_package(first, output, self.canonical)
+        names = publish_package(first, output, self.canonical).names
         original_bytes = {name: (output / name).read_bytes() for name in names}
         final = self.package(2, "second")
         import os
@@ -107,7 +111,7 @@ class PackagePublicationTests(unittest.TestCase):
     def test_missing_or_corrupt_range_never_replaces_index(self):
         index = self.package(2)
         output = self.root / "output"
-        names = publish_package(index, output, self.canonical)
+        names = publish_package(index, output, self.canonical).names
         original = (output / index.name).read_bytes()
         (index.parent / names[0]).write_bytes(b"broken")
         with self.assertRaises(ValueError):
@@ -157,7 +161,8 @@ class PackagePublicationTests(unittest.TestCase):
                 (metadata / f"{legacy}.json").write_bytes(b"legacy")
                 neighbor = multikey / f"{canonical}_OTHER.pdf"
                 neighbor.write_bytes(b"unrelated")
-                remove_legacy_outputs(multikey, metadata, canonical)
+                self.assertTrue(remove_legacy_outputs(multikey, metadata, canonical))
+                self.assertFalse(remove_legacy_outputs(multikey, metadata, canonical))
                 self.assertFalse((multikey / f"{legacy}.pdf").exists())
                 self.assertFalse((metadata / f"{legacy}.json").exists())
                 self.assertEqual(neighbor.read_bytes(), b"unrelated")
@@ -166,7 +171,7 @@ class PackagePublicationTests(unittest.TestCase):
         first = self.package(1)
         output, deployed_canonical = self.root / "output", self.root / "deployed.pdf"
         deployed_canonical.write_bytes(b"previous ordinary edition")
-        names = publish_package(first, output, self.canonical)
+        names = publish_package(first, output, self.canonical).names
         before = {name: (output / name).read_bytes() for name in names}
         second = self.package(2, "second")
         import os
@@ -190,7 +195,7 @@ class PackagePublicationTests(unittest.TestCase):
         deploy.mkdir()
         shutil.copy2(self.canonical, result / self.canonical.name)
         index = self.package(2)
-        names = publish_package(index, result / "multikey", self.canonical)
+        names = publish_package(index, result / "multikey", self.canonical).names
         cfg = replace(Config(), deploy_dir=deploy,
                       runtime=SimpleNamespace(in_container=False,
                                               project_paths=SimpleNamespace(result_dir=result)))
@@ -227,7 +232,7 @@ class PackagePublicationTests(unittest.TestCase):
         pdf_name = self.canonical.name
         result_pdf = result / pdf_name
         shutil.copy2(self.canonical, result_pdf)
-        names = publish_package(index, result / "multikey", result_pdf)
+        names = publish_package(index, result / "multikey", result_pdf).names
         metadata = result / "json/Book_A5.json"
         metadata.write_text(json.dumps({"book_info": {"multikey_json_file": f"multikey/{index.name}"}}))
         cfg = replace(Config(), deploy_dir=deploy, require_multikey_for_pdf_deploy=True,
@@ -246,6 +251,7 @@ class PackagePublicationTests(unittest.TestCase):
         resultlist.record_edition(RESULT_TYPE_EDITION_MULTIKEY, pdf_name,
                                   index_sha256=resultlist.file_sha256(result / "multikey" / index.name),
                                   json_sha256=resultlist.file_sha256(metadata))
+        inventory_records = resultlist.lines()
         (deploy / pdf_name).write_bytes(b"old PDF")
         replace_file = os.replace
 
@@ -260,13 +266,24 @@ class PackagePublicationTests(unittest.TestCase):
         self.assertEqual((deploy / pdf_name).read_bytes(), b"old PDF")
         self.assertEqual(list((deploy / "multikey").iterdir()), [])
         self.assertFalse((deploy / "json" / metadata.name).exists())
+        self.assertTrue(resultlist.exists())
 
         ui = Mock()
-        deploy_results(ui, cfg)
+        outcome = deploy_results(ui, cfg)
+        self.assertEqual(outcome.installed, [pdf_name])
         ui.nodeploy_line.assert_not_called()
         self.assertEqual((deploy / pdf_name).read_bytes(), result_pdf.read_bytes())
         self.assertEqual((deploy / "json" / metadata.name).read_bytes(), metadata.read_bytes())
         self.assertEqual({part.name for part in (deploy / "multikey").iterdir()}, set(names))
+
+        resultlist.initialize(result, "unchanged")
+        inventory = resultlist._resultlist_file
+        inventory.write_text("\n".join(inventory_records) + "\n", encoding="utf-8")
+        outcome = deploy_results(ui, cfg)
+        self.assertEqual(outcome.unchanged, [pdf_name])
+        self.assertEqual(outcome.installed, [])
+        self.assertTrue(outcome.successful)
+        self.assertFalse(inventory.exists())
 
 
 if __name__ == "__main__":
