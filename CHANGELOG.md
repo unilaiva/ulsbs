@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep distinct common deployment assets whose names share a prefix, including
+  when retrying a deployment.
 - Reject unknown TOML options (including misspelled negations), wrong types such
   as `deploy = "false"`, and conflicting aliases in the same table before running
   any compiler or deploy actions. Use unquoted booleans such as `deploy = false`.

@@ -14,7 +14,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from ulsbs import resultlist
-from ulsbs.constants import RESULTLIST_SEPARATOR, RESULT_TYPE_MAIN_PDF
+from ulsbs.constants import RESULTLIST_SEPARATOR, RESULT_TYPE_COMMONOTHER, RESULT_TYPE_MAIN_PDF
 
 
 class ResultlistTransactionTests(unittest.TestCase):
@@ -50,6 +50,19 @@ class ResultlistTransactionTests(unittest.TestCase):
         self.assertEqual(resultlist._resultlist_file.read_text().splitlines(), expected)
         resultlist.initialize_with_file(resultlist._resultlist_file)
         self.assertEqual(resultlist.lines(), expected)
+
+    def test_batch_keeps_shared_prefixes_in_either_order_and_skips_exact_repeats(self) -> None:
+        for names in (("theme.css.map", "theme.css"), ("theme.css", "theme.css.map")):
+            with self.subTest(names=names):
+                resultlist.write_header()
+                original = resultlist.lines()
+                candidates = [(RESULT_TYPE_COMMONOTHER, name) for name in names]
+                expected = original + [
+                    f"{kind}{RESULTLIST_SEPARATOR}{name}" for kind, name in candidates
+                ]
+                self.assertEqual(resultlist.append_lines_if_missing(candidates * 2), expected)
+                self.assertEqual(resultlist.append_lines_if_missing(candidates), expected)
+                self.assertEqual(resultlist.lines(), expected)
 
     def test_scope_sees_committed_and_only_its_own_pending(self) -> None:
         self.append("committed.pdf")

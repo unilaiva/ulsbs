@@ -8,6 +8,7 @@ This file is part of the 'ulsbs' package.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import wraps
@@ -218,16 +219,23 @@ def _append_committed(line: str) -> None:
         f.write(f"{line}\n")
 
 
-@_synchronized
-def append_line_if_missing(rtype, name) -> None:
-    """Append the line if it is not already present."""
-    if not _initialized:
-        raise RuntimeError("resultlist not initialized. Call initialize() first.")
+def append_line_if_missing(rtype: str, name: str) -> None:
+    """Append one result unless the exact record is already visible."""
+    append_lines_if_missing(((rtype, name),))
 
-    data = "\n".join(lines()) if exists() else ""
-    line = f"{rtype}{RESULTLIST_SEPARATOR}{name}"
-    if line not in data:
-        append_line(rtype, name)
+
+@_synchronized
+def append_lines_if_missing(candidates: Iterable[tuple[str, str]]) -> list[str]:
+    """Append unseen (type, name) pairs in order and return the visible records."""
+    records = lines() if exists() else []
+    seen = set(records)
+    for rtype, name in candidates:
+        line = f"{rtype}{RESULTLIST_SEPARATOR}{name}"
+        if line not in seen:
+            append_line(rtype, name)
+            records.append(line)
+            seen.add(line)
+    return records
 
 
 @_synchronized

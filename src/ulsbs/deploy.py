@@ -261,15 +261,13 @@ def deploy_results(ui: UI, cfg: Config) -> DeploymentResult:
         (RESULT_TYPE_COMMONMETADATA, cfg.common_deploy_metadata),
         (RESULT_TYPE_COMMONOTHER, cfg.common_deploy_other),
     )
-    common = [(kind, name) for kind, names in common_settings for name in sorted(names)]
+    common = [(kind, str(name)) for kind, names in common_settings for name in sorted(names)]
     if cfg.deploy_common:
         # A common-only deploy must never become the "latest" compilation run,
         # even if it is interrupted or cannot reach its deployment destination.
         lines = [f"{kind}{RESULTLIST_SEPARATOR}{name}" for kind, name in common]
     else:
-        for kind, name in common:
-            resultlist.append_line_if_missing(kind, name)
-        lines = resultlist.lines()
+        lines = resultlist.append_lines_if_missing(common)
 
     records = set(lines)
     packages = {}

@@ -21,9 +21,11 @@ from unittest.mock import Mock, patch
 from ulsbs import cli, pipeline, resultlist
 from ulsbs.config import Config
 from ulsbs.constants import (
+    DEPLOY_COMMONOTHER_SUBDIRNAME,
     RESULTLIST_SEPARATOR,
     RESULT_TYPE_EDITION,
     RESULT_TYPE_AUDIODIR,
+    RESULT_TYPE_COMMONOTHER,
     RESULT_TYPE_JSON,
     RESULT_TYPE_MAIN_PDF,
     RESULT_TYPE_MULTIKEY_JSON,
@@ -242,6 +244,27 @@ class PartialDeploymentTests(unittest.TestCase):
         self.assertEqual(resultlist.resultfiles_in_dir(self.result_dir), [inventory])
         self.assertEqual(self.run_deploy_cli("deploy_last"), 0)
         self.assertTrue((self.deploy_dir / "book.pdf").exists())
+
+    def test_common_assets_with_shared_prefixes_publish_from_retained_inventory(self):
+        pdf, _ = self.edition("book")
+        pdf.unlink()  # Keep the inventory on strict rejection.
+        longer, shorter = (self.root / name for name in ("theme.css.map", "theme.css"))
+        for asset in (longer, shorter):
+            asset.write_text(asset.name, encoding="utf-8")
+        strict = replace(self.cfg, require_json_for_pdf_deploy=True, common_deploy_other=(longer,))
+        self.assertFalse(deploy_results(self.ui, strict).successful)
+        original = resultlist.lines()
+
+        retry = replace(strict, common_deploy_other=(shorter, longer, shorter))
+        with patch.object(resultlist, "read_text", wraps=resultlist.read_text) as read:
+            outcome = deploy_results(self.ui, retry)
+        self.assertFalse(outcome.successful)
+        for asset in (longer, shorter):
+            target = self.deploy_dir / DEPLOY_COMMONOTHER_SUBDIRNAME / asset.name
+            self.assertTrue(target.is_file(), f"Common asset was not published: {asset.name}")
+            self.assertEqual(target.read_text(encoding="utf-8"), asset.name)
+        self.assertEqual(resultlist.lines(), original + [self.record(RESULT_TYPE_COMMONOTHER, str(shorter))])
+        read.assert_called_once()
 
     def test_automatic_host_deploy_checks_status_after_local_or_container_build(self):
         job = self.job("book")
