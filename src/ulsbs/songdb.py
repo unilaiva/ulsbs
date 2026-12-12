@@ -271,7 +271,7 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 import re
-from typing import Any, Dict, List, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Sequence, Tuple
 
 from .constants import TEX_SUFFIXES
 from .util import slugify
@@ -1276,23 +1276,22 @@ def _resolve_include(name: str, current_file: Path, search_paths: Sequence[Path]
         return None
 
     # Try the given name as-is in current dir first
-    rel_current = (current_file.parent / explicit).resolve()
-    candidates.append(rel_current)
+    # Keep the selected spelling so a source editor can reject symlink components.
+    candidates.append(current_file.parent / explicit)
 
     # Then try common TeX suffixes in current dir
     for suffix in TEX_SUFFIXES:
         if explicit.suffix != suffix:
-            candidates.append((current_file.parent / (name + suffix)).resolve())
+            candidates.append(current_file.parent / (name + suffix))
 
     # Then loop through given search paths
     for base in search_paths:
-        base = base.resolve()
         # First with the name as-is
-        candidates.append((base / explicit).resolve())
+        candidates.append(base / explicit)
         # And then with common TeX suffixes
         for suffix in TEX_SUFFIXES:
             if explicit.suffix != suffix:
-                candidates.append((base / (name + suffix)).resolve())
+                candidates.append(base / (name + suffix))
 
     for cand in candidates:
         if cand.is_file():
@@ -1319,14 +1318,14 @@ def _resolve_documentclass(
 
     if explicit.suffix:
         # Name already includes an extension (e.g. .cls)
-        candidates.append((current_file.parent / explicit).resolve())
+        candidates.append(current_file.parent / explicit)
         for base in search_paths:
-            candidates.append((base.resolve() / explicit).resolve())
+            candidates.append(base / explicit)
     else:
         explicit_cls = explicit.with_suffix(".cls")
-        candidates.append((current_file.parent / explicit_cls).resolve())
+        candidates.append(current_file.parent / explicit_cls)
         for base in search_paths:
-            candidates.append((base.resolve() / explicit_cls).resolve())
+            candidates.append(base / explicit_cls)
 
     for cand in candidates:
         if cand.is_file():
@@ -2095,6 +2094,8 @@ def build_song_database(
     variant: str = "unknown",
     plain_lowercase_lyrics: bool = False,
     ulsbs_psv_file: Path | None = None,
+    *,
+    source_reader: Callable[[Path, Path, Path | None], tuple[str, Path | None]] | None = None,
 ) -> SongbookData:
     """
     Parse processed_tex and all its inputs into a SongbookData class.
@@ -2115,16 +2116,20 @@ def build_song_database(
         Optional path to a .ulsbs.psv file containing ID/number/page overrides.
         When provided, it is parsed and matching SongInfo entries are updated
         based on their beginsong option 'id'.
+    - source_reader:
+        Optional source-edit reader. It receives the selected spelling, resolved
+        file, and inherited read-only route, and returns text and the route to
+        carry into nested includes. The default reader retains forgiving UTF-8.
 
     Returns SongbookData (Complete chapter + song information for this document).
     """
 
-    processed_tex = processed_tex.resolve()
+    processed_tex = processed_tex.resolve() if source_reader is None else processed_tex.absolute()
     if not processed_tex.is_file():
         raise FileNotFoundError(processed_tex)
 
     doc_root = processed_tex.parent
-    search_paths = [p.resolve() for p in include_search_paths]
+    search_paths = [p.resolve() if source_reader is None else p.absolute() for p in include_search_paths]
 
     psv_id_to_nr_page: Dict[str, Tuple[str, int, int | None]] | None = None
     if ulsbs_psv_file is not None:
@@ -2244,10 +2249,11 @@ def build_song_database(
         else:
             current_chapter.songs.append(song)
 
-    def process_file(path: Path, *, is_root: bool = False) -> None:  # noqa: C901
+    def process_file(path: Path, *, via_link: Path | None = None) -> None:  # noqa: C901
         """Collect metadata recursively from a TeX file, skipping cyclic include chains."""
         nonlocal current_chapter, current_songnum, current_song_in_progress, order_counter
 
+        selected = path
         path = path.resolve()
         if path in visiting:
             # Prevent infinite recursion on cyclic includes/documentclass chains,
@@ -2256,11 +2262,14 @@ def build_song_database(
             return
         visiting.add(path)
 
-        try:
-            src = path.read_text(encoding="utf-8")
-        except UnicodeDecodeError:
-            # Fallback with replacement to stay robust
-            src = path.read_text(encoding="utf-8", errors="replace")
+        if source_reader is None:
+            try:
+                src = path.read_text(encoding="utf-8")
+            except UnicodeDecodeError:
+                # Fallback with replacement to stay robust in read-only exports.
+                src = path.read_text(encoding="utf-8", errors="replace")
+        else:
+            src, via_link = source_reader(selected, path, via_link)
 
         i = 0
         n = len(src)
@@ -2334,7 +2343,7 @@ def build_song_database(
                     # that any \renewcommand definitions it contains are seen.
                     cls_path = _resolve_documentclass(classname, path, search_paths)
                     if cls_path is not None:
-                        process_file(cls_path)
+                        process_file(cls_path, via_link=via_link)
                 if opts_raw:
                     for opt_key, opt_val in _parse_keyval_options(opts_raw).items():
                         field_name = _BOOK_OPTION_TO_FIELD.get(opt_key)
@@ -2407,7 +2416,7 @@ def build_song_database(
                     continue
                 target_path = _resolve_include(target, path, search_paths)
                 if target_path is not None:
-                    process_file(target_path)
+                    process_file(target_path, via_link=via_link)
                 continue
 
             # Chapters
@@ -2534,7 +2543,7 @@ def build_song_database(
 
         visiting.remove(path)
 
-    process_file(processed_tex, is_root=True)
+    process_file(processed_tex)
 
     db_source_file_relative = _relative_to_doc_root(processed_tex, doc_root)
     creation_time = datetime.now(timezone.utc).isoformat()

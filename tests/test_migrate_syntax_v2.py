@@ -15,6 +15,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from ulsbs.tools import migrate_syntax_v2 as migration
+from ulsbs.tools.source_edit import SourceSnapshot
 
 
 COMMANDS = {"songcolumns": "ulSongColumns", "ifshowtags": "ifulShowTags", "old": "ulOld"}
@@ -622,11 +623,13 @@ class MigrateSyntaxV2Tests(unittest.TestCase):
     def test_atomic_replace_failure_preserves_original_and_removes_temp(self) -> None:
         with TemporaryDirectory() as directory:
             path = Path(directory) / "song.tex"
-            path.write_text("old", encoding="utf-8")
+            original = b"\\songcolumns{2}\r\n"
+            path.write_bytes(original)
             with patch.object(os, "replace", side_effect=OSError("failure")):
-                with self.assertRaises(OSError):
-                    migration._atomic_write(path, "new")
-            self.assertEqual(path.read_text(), "old")
+                with redirect_stderr(StringIO()) as errors:
+                    self.assertEqual(migration.main(["--write", str(path)]), 1)
+            self.assertIn(f"{path}: failure", errors.getvalue())
+            self.assertEqual(path.read_bytes(), original)
             self.assertEqual(list(Path(directory).iterdir()), [path])
 
     def test_directory_traversal_filters_generated_trees_and_accepts_explicit_sources(self) -> None:
@@ -2586,7 +2589,7 @@ lyricbooks = true
                     path.write_bytes(source)
                     path.chmod(0o440)
                     before = path.stat()
-                    with patch.object(migration, "_atomic_write") as write_source:
+                    with patch.object(SourceSnapshot, "replace") as write_source:
                         with patch.object(migration, "_write_tags") as write_tags:
                             result, output, errors = self.run_cli(mode, "--config-file", str(path))
                     self.assertEqual(result, status, errors)
@@ -2796,13 +2799,13 @@ lyricbooks = true
             safe.write_bytes(b'\\songcolumns{2}\r\n')
             open_file = os.open
 
-            def replace_leaf(path, flags):
+            def replace_leaf(path, flags, *args, **kwargs):
                 if Path(path) == config:
                     # Assert before the swap so the regression fails, rather than hangs.
                     self.assertTrue(flags & os.O_NONBLOCK)
                     config.rename(moved)
                     os.mkfifo(config)
-                return open_file(path, flags)
+                return open_file(path, flags, *args, **kwargs)
 
             with patch.object(os, "open", side_effect=replace_leaf):
                 status, output, errors = self.run_cli("--diff", "--config-file", str(config), str(safe))
@@ -2984,7 +2987,7 @@ class SourcePathSafetyTests(unittest.TestCase):
                 open_file = os.open
 
                 def replace_leaf(path, flags, *args, source=source, moved=moved, open_file=open_file, **kwargs):
-                    if Path(path) == source:
+                    if path == source.name and kwargs.get("dir_fd") is not None:
                         # Fail before opening if nonblocking protection is absent.
                         self.assertTrue(flags & os.O_NONBLOCK)
                         source.rename(moved)
@@ -3056,11 +3059,12 @@ class SourcePathSafetyTests(unittest.TestCase):
             source.write_text(r"\songcolumns{2}", encoding="utf-8")
             open_file = os.open
 
-            def replace_leaf(path, flags):
-                self.assertTrue(flags & os.O_NOFOLLOW)
-                source.rename(target)
-                source.symlink_to(target)
-                return open_file(path, flags)
+            def replace_leaf(path, flags, *args, **kwargs):
+                if path == source.name and kwargs.get("dir_fd") is not None:
+                    self.assertTrue(flags & os.O_NOFOLLOW)
+                    source.rename(target)
+                    source.symlink_to(target)
+                return open_file(path, flags, *args, **kwargs)
 
             with patch.object(os, "open", side_effect=replace_leaf):
                 with patch.object(migration, "migrate_text") as migrate:
@@ -3148,6 +3152,31 @@ class SourcePathSafetyTests(unittest.TestCase):
             self.assertEqual(target.read_text(), r"\songcolumns{2}")
             self.assertTrue(source.is_symlink())
             self.assertEqual(set(root.iterdir()), {source, target})
+
+    def test_save_during_staging_is_preserved_and_other_files_proceed(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            stale, safe = root / "a.tex", root / "z.tex"
+            original = b"\\songcolumns{2}\r\n"
+            saved = b"\\songcolumns{3}\r\n"
+            stale.write_bytes(original)
+            safe.write_bytes(original)
+            fsync = os.fsync
+
+            def save_source(fd):
+                fsync(fd)
+                if stale.read_bytes() == original:
+                    stale.write_bytes(saved)
+
+            with patch.object(os, "fsync", side_effect=save_source):
+                status, output, errors = self.run_cli("--write", directory)
+            self.assertEqual(status, 1, errors)
+            self.assertEqual(output, "")
+            self.assertIn("source changed", errors)
+            self.assertIn("2 would change; 1 need review.", errors)
+            self.assertEqual(stale.read_bytes(), saved)
+            self.assertEqual(safe.read_bytes(), b"\\ulSongColumns{2}\r\n")
+            self.assertEqual(set(root.iterdir()), {stale, safe})
 
 
 class OriginalSourceEditPlanTests(unittest.TestCase):

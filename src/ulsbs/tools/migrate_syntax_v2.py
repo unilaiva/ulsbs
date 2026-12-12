@@ -17,6 +17,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Sequence
 
+from .source_edit import read_source
+
 
 @dataclass
 class Diagnostic:
@@ -1685,26 +1687,6 @@ def _paths(values: Sequence[str], *, errors: list[OSError] | None = None) -> lis
     return sorted(paths)
 
 
-def _atomic_write(path: Path, text: str) -> None:
-    if _has_symlink_component(path):
-        raise ValueError("symlink source requires an explicit resolved path")
-    temporary: str | None = None
-    try:
-        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", newline="", dir=path.parent,
-                                         prefix="." + path.name + "-", delete=False) as stream:
-            temporary = stream.name
-            stream.write(text)
-            stream.flush()
-            os.fsync(stream.fileno())
-        if _has_symlink_component(path):
-            raise ValueError("symlink source requires an explicit resolved path")
-        os.chmod(temporary, stat.S_IMODE(path.stat().st_mode))
-        os.replace(temporary, path)
-    finally:
-        if temporary is not None and os.path.exists(temporary):
-            os.unlink(temporary)
-
-
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_mutually_exclusive_group(required=True)
@@ -1793,27 +1775,22 @@ def main(argv: Sequence[str] | None = None) -> int:
                 raise ValueError("source must be a regular file")
             if config_input(path):
                 raise ValueError("config review input cannot also be a source migration input")
-            # A checked regular leaf may have become a FIFO before open.
-            with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK),
-                           encoding="utf-8", newline="") as stream:
-                if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-                    raise ValueError("source must be a regular file")
-                source = stream.read()
-            result = migrate_text(source, at_letter=path.suffix in {".cls", ".sty"})
+            source = read_source(path)
+            result = migrate_text(source.text, at_letter=path.suffix in {".cls", ".sty"})
             total.update(result.converted)
             for diagnostic in result.diagnostics:
                 print(f"{path}:{diagnostic.line}:{diagnostic.column}: {diagnostic.message}", file=sys.stderr)
             if not result.safe:
                 review += 1
                 continue
-            if result.text != source:
+            if result.text != source.text:
                 changed += 1
                 if args.diff:
                     sys.stdout.writelines(difflib.unified_diff(
-                        source.splitlines(True), result.text.splitlines(True),
+                        source.text.splitlines(True), result.text.splitlines(True),
                         fromfile=str(path), tofile=str(path)))
                 elif args.write:
-                    _atomic_write(path, result.text)
+                    source.replace(result.text)
         except (OSError, UnicodeError, ValueError, ImportError) as exc:
             print(f"{path}: {exc}", file=sys.stderr)
             review += 1

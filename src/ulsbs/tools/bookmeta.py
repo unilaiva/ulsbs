@@ -14,11 +14,11 @@ CLI helper to:
 from __future__ import annotations
 
 import argparse
+from bisect import bisect_right
 from dataclasses import dataclass
 import os
 import re
 import secrets
-import signal
 import string
 import sys
 from pathlib import Path
@@ -35,10 +35,11 @@ if sys.version_info < REQUIRED:
     raise SystemExit(1)
 
 
-from ..constants import CONTENT_DIRNAME, INCLUDE_DIRNAME  # noqa: E402 (must test Python version first)
+from ..constants import CONFIG_FILENAME, CONTENT_DIRNAME, INCLUDE_DIRNAME  # noqa: E402
 from ..songdb import SongInfo, SongbookData, build_song_database  # noqa: E402 (must test Python version first)
 from ..ui import UI  # noqa: E402 (must test Python version first)
 from ..util import slugify  # noqa: E402 (must test Python version first)
+from .source_edit import SourceSnapshot, SymlinkSourceError, read_source  # noqa: E402
 
 
 _ID_RE = re.compile(r"^[a-z0-9-]+$")
@@ -70,9 +71,9 @@ def _song_location_key(song: SongInfo) -> tuple[str, int, int] | None:
     ):
         return None
 
-    # Use resolved path string for stable dict keys
+    # The scanner has already given each source a stable absolute path.
     return (
-        str(song.source_file_absolute.expanduser().resolve()),
+        str(song.source_file_absolute),
         int(song.beginsong_start),
         int(song.beginsong_header_end),
     )
@@ -109,28 +110,30 @@ def _parse_texinputs_env() -> List[Path]:
             continue
         if part.endswith("//"):
             part = part[:-2] or "."
-        dirs.append(Path(part).expanduser().resolve())
+        dirs.append(Path(part).expanduser())
     return dirs
 
 
-def _normalise_include_dirs(main_tex: Path, include_dirs: Iterable[str] | None) -> List[Path]:
+def _normalise_include_dirs(
+    main_tex: Path, include_dirs: Iterable[str] | None, *, editing: bool = False,
+) -> List[Path]:
     """Build the include search path list."""
 
-    main_dir = main_tex.parent.resolve()
-    cwd = Path.cwd().resolve()
+    main_dir = main_tex.parent
+    cwd = Path.cwd()
     dirs: List[Path] = [main_dir]
 
     cli_dirs: List[Path] = []
     if include_dirs:
         for d in include_dirs:
             if d:
-                cli_dirs.append(Path(d).expanduser().resolve())
+                cli_dirs.append(Path(d).expanduser())
 
     auto_dirs: List[Path] = [
-        (main_dir / CONTENT_DIRNAME).resolve(),
-        (main_dir / INCLUDE_DIRNAME).resolve(),
-        (cwd / CONTENT_DIRNAME).resolve(),
-        (cwd / INCLUDE_DIRNAME).resolve(),
+        main_dir / CONTENT_DIRNAME,
+        main_dir / INCLUDE_DIRNAME,
+        cwd / CONTENT_DIRNAME,
+        cwd / INCLUDE_DIRNAME,
     ]
 
     env_dirs = _parse_texinputs_env()
@@ -138,11 +141,27 @@ def _normalise_include_dirs(main_tex: Path, include_dirs: Iterable[str] | None) 
     seen = {main_dir}
     for group in (cli_dirs, auto_dirs, env_dirs):
         for p in group:
+            p = p.absolute() if editing else p.resolve()
             if p not in seen:
                 dirs.append(p)
                 seen.add(p)
 
     return dirs
+
+
+def _edit_project_root(main_tex: Path) -> Path:
+    """Use the enclosing project of the selected path, not of a symlink target."""
+    fallback = None
+    for parent in main_tex.parents:
+        resolved = parent.resolve()
+        if resolved != Path(os.path.normpath(parent)):
+            continue  # Do not adopt a linked directory's project as the owner.
+        if fallback is None:
+            fallback = resolved
+        if (resolved / CONFIG_FILENAME).is_file():
+            return resolved
+    assert fallback is not None  # An absolute file path has at least the root ancestor.
+    return fallback
 
 
 def _build_arg_parser() -> argparse.ArgumentParser:
@@ -295,18 +314,9 @@ def _parse_optional_bracket_argument(src: str, start: int) -> tuple[str | None, 
     raise ValueError("Unterminated '['")
 
 
-def _parse_keyval_options_ordered(raw: str) -> list[tuple[str, str | None]]:
-    """Parse a beginsong key=val option string, preserving order.
-
-    Important: distinguish between
-
-    - `key` (no explicit value)  -> (key, None)
-    - `key={}` (explicit empty) -> (key, "")
-
-    so that rewriting does not accidentally drop `{}`.
-    """
-
-    items: list[tuple[str, str | None]] = []
+def _id_option_spans(raw: str) -> list[tuple[int, int]]:
+    """Locate ID options without reformatting the other options or their newlines."""
+    spans: list[tuple[int, int]] = []
     i = 0
     n = len(raw)
     while i < n:
@@ -324,12 +334,14 @@ def _parse_keyval_options_ordered(raw: str) -> list[tuple[str, str | None]]:
                 i += 1
             continue
 
+        key_end = i
         while i < n and raw[i].isspace():
             i += 1
 
         # No '=' means a bare key, e.g. "ititle"
         if i >= n or raw[i] != "=":
-            items.append((key, None))
+            if key == "id":
+                spans.append((key_start, key_end))
             continue
         i += 1
 
@@ -337,31 +349,20 @@ def _parse_keyval_options_ordered(raw: str) -> list[tuple[str, str | None]]:
             i += 1
 
         if i < n and raw[i] == "{":
-            val, i = _parse_braced_argument(raw, i)
+            _, i = _parse_braced_argument(raw, i)
+            end = i
         else:
             val_start = i
             while i < n and raw[i] != ",":
                 i += 1
-            val = raw[val_start:i].strip()
-
-        # Note: val may be "" (from key={} or key=,). Preserve that.
-        items.append((key, val))
-
-    return items
-
-
-def _format_keyval_options(items: list[tuple[str, str | None]]) -> str:
-    parts: list[str] = []
-    for key, val in items:
-        if val is None:
-            parts.append(key)
-        else:
-            parts.append(f"{key}={{{val}}}")
-    return ",".join(parts)
+            end = val_start + len(raw[val_start:i].rstrip())
+        if key == "id":
+            spans.append((key_start, end))
+    return spans
 
 
 def _rewrite_beginsong_header(old_header: str, *, new_id: str) -> str:
-    """Rewrite a '\\beginsong{..}[..]' header to ensure id={new_id} is first."""
+    """Insert a missing ID or replace a malformed one, preserving unrelated text."""
 
     if not old_header.startswith("\\beginsong"):
         raise ValueError("Expected header to start with \\\\beginsong")
@@ -379,25 +380,25 @@ def _rewrite_beginsong_header(old_header: str, *, new_id: str) -> str:
     while j < len(old_header) and old_header[j].isspace():
         j += 1
 
-    opts_raw: str | None = None
-    opts_start = j
-    opts_end = j
+    new_option = f"id={{{new_id}}}"
+    opts_raw, opts_end = _parse_optional_bracket_argument(old_header, j)
+    if opts_raw is None:
+        return old_header[:i_after_title] + f"[{new_option}]" + old_header[i_after_title:]
 
-    if j < len(old_header) and old_header[j] == "[":
-        opts_raw, opts_end = _parse_optional_bracket_argument(old_header, j)
-
-    prefix = old_header[:i_after_title]
-    between = old_header[i_after_title:opts_start]
-    after = old_header[opts_end:]
-
-    opts_items: list[tuple[str, str | None]] = []
-    if opts_raw is not None:
-        opts_items = _parse_keyval_options_ordered(opts_raw)
-        opts_items = [(k, v) for (k, v) in opts_items if k != "id"]
-
-    new_items = [("id", new_id), *opts_items]
-    new_opts = _format_keyval_options(new_items)
-    return prefix + between + f"[{new_opts}]" + after
+    spans = _id_option_spans(opts_raw)
+    if spans:
+        for start, end in reversed(spans[1:]):
+            # Remove duplicate ID options, leaving unrelated whitespace in place.
+            comma = end + len(opts_raw[end:]) - len(opts_raw[end:].lstrip())
+            if opts_raw[comma:comma + 1] == ",":
+                opts_raw = opts_raw[:comma] + opts_raw[comma + 1:]
+            opts_raw = opts_raw[:start] + opts_raw[end:]
+        start, end = spans[0]
+        opts_raw = opts_raw[:start] + new_option + opts_raw[end:]
+    else:
+        comma = "," if opts_raw.strip() else ""
+        opts_raw = new_option + comma + opts_raw
+    return old_header[:j + 1] + opts_raw + old_header[opts_end - 1:]
 
 
 @dataclass(frozen=True)
@@ -410,43 +411,41 @@ class _PlannedChange:
     new_header: str
 
 
-def _plan_id_fixes(songs: list[SongInfo]) -> list[_PlannedChange]:
+def _plan_id_fixes(songs: list[SongInfo], sources: dict[Path, SourceSnapshot]) -> list[_PlannedChange]:
+    """Plan edits for the selected, writable songs that need an ID."""
     changes: list[_PlannedChange] = []
-
-    # If the same song definition is encountered multiple times (same file and
-    # same beginsong span), only plan a single change for it.
-    planned_locations: set[tuple[str, int, int]] = set()
+    crlf_offsets: dict[Path, list[int]] = {}
 
     for song in songs:
-        missing = song.id is None
-        malformed = song.id is not None and not _is_valid_song_id(song.id)
-        if not (missing or malformed):
-            continue
-
         loc_key = _song_location_key(song)
         if loc_key is None:
             raise RuntimeError(
                 f"Song '{song.title}' is missing internal source location info; rebuild db with updated ulsbs"
             )
-        if loc_key in planned_locations:
-            continue
-        planned_locations.add(loc_key)
-
         # Create new id
         title_for_slug = song.title if song.title else ""
         base = slugify(title_for_slug, default="unknown")
         new_id = f"{base}-{_random_id_suffix(6)}"
 
-        src = song.source_file_absolute.read_text(encoding="utf-8", errors="replace")
-        old_header = src[song.beginsong_start : song.beginsong_header_end]
+        path = Path(loc_key[0])
+        src = sources[path].text
+        if path not in crlf_offsets:
+            # The scanner used universal newlines. Each CRLF shifts positions
+            # after that newline by one character in the raw snapshot.
+            crlf_offsets[path] = [match.end() - i - 1 for i, match in enumerate(re.finditer(r"\r\n", src))]
+        _, start, end = loc_key
+        offsets = crlf_offsets[path]
+        start += bisect_right(offsets, start)
+        end += bisect_right(offsets, end)
+        old_header = src[start:end]
         new_header = _rewrite_beginsong_header(old_header, new_id=new_id)
 
         changes.append(
             _PlannedChange(
-                path=song.source_file_absolute,
+                path=path,
                 line=song.beginsong_line,
-                start=song.beginsong_start,
-                end=song.beginsong_header_end,
+                start=start,
+                end=end,
                 old_header=old_header,
                 new_header=new_header,
             )
@@ -455,27 +454,25 @@ def _plan_id_fixes(songs: list[SongInfo]) -> list[_PlannedChange]:
     return changes
 
 
-def _apply_changes(changes: list[_PlannedChange]) -> None:
-    """Apply changes transactionally (best-effort).
-
-    If interrupted (Ctrl-C / KeyboardInterrupt) while writing, attempts to
-    restore any files already written back to their original contents.
-    """
-
+def _prepare_changes(
+    changes: list[_PlannedChange], sources: dict[Path, SourceSnapshot], aliases: dict[Path, set[Path]],
+) -> list[tuple[SourceSnapshot, str]]:
+    """Validate the reviewed batch before any replacements, then compose per-file edits."""
     by_file: dict[Path, list[_PlannedChange]] = {}
     for ch in changes:
         by_file.setdefault(ch.path, []).append(ch)
 
-    # Pre-compute new contents for all files first.
-    original_by_file: dict[Path, str] = {}
-    new_by_file: dict[Path, str] = {}
-
-    for path, items in by_file.items():
-        original = path.read_text(encoding="utf-8", errors="replace")
-        txt = original
+    edits: list[tuple[SourceSnapshot, str]] = []
+    for path in sorted(by_file):
+        source = sources[path]
+        for alias in sorted(aliases.get(path, ())):
+            if alias.resolve(strict=True) != path:
+                raise ValueError(f"{alias}: symlink target changed; review the edit again")
+        source.check_current()
+        txt = source.text
 
         # Apply from bottom to top so indices remain valid
-        items_sorted = sorted(items, key=lambda c: c.start, reverse=True)
+        items_sorted = sorted(by_file[path], key=lambda c: c.start, reverse=True)
         for ch in items_sorted:
             if txt[ch.start : ch.end] != ch.old_header:
                 raise RuntimeError(
@@ -483,36 +480,8 @@ def _apply_changes(changes: list[_PlannedChange]) -> None:
                 )
             txt = txt[: ch.start] + ch.new_header + txt[ch.end :]
 
-        original_by_file[path] = original
-        new_by_file[path] = txt
-
-    written: list[Path] = []
-    try:
-        for path in sorted(new_by_file.keys(), key=lambda p: str(p)):
-            path.write_text(new_by_file[path], encoding="utf-8")
-            written.append(path)
-    except KeyboardInterrupt:
-        # Prevent nested Ctrl-C while restoring.
-        old_handler = signal.getsignal(signal.SIGINT)
-        try:
-            signal.signal(signal.SIGINT, signal.SIG_IGN)
-        except Exception:
-            old_handler = None
-
-        try:
-            for path in reversed(written):
-                try:
-                    path.write_text(original_by_file[path], encoding="utf-8")
-                except Exception:
-                    # Best-effort rollback.
-                    pass
-        finally:
-            if old_handler is not None:
-                try:
-                    signal.signal(signal.SIGINT, old_handler)
-                except Exception:
-                    pass
-        raise
+        edits.append((source, txt))
+    return edits
 
 
 def _run_json_mode(ns, db: SongbookData) -> int:
@@ -574,11 +543,34 @@ def _run_check_mode(ui: UI, db) -> int:
     return 1 if (missing or bad) else 0
 
 
-def _run_create_mode(ui: UI, db) -> int:
+def _run_create_mode(
+    ui: UI, db: SongbookData, sources: dict[Path, SourceSnapshot],
+    external_links: dict[Path, Path], aliases: dict[Path, set[Path]],
+) -> int:
     songs = _deduplicate_songs_by_location(_flatten_songs_in_order(db))
-    changes = _plan_id_fixes(songs)
+    editable = []
+    skipped = 0
+    for song in songs:
+        if song.id is not None and _is_valid_song_id(song.id):
+            continue
+        path = song.source_file_absolute
+        if path is not None and path in external_links:
+            problem = "missing ID" if song.id is None else f"malformed ID {song.id!r}"
+            ui.warning_line(f"{path}:{song.beginsong_line or '?'}: {problem} for {song.title!r}; "
+                            "read-only because it was reached through an external symlink.", stderr=True)
+            ui.see_line(f"Symlink path: {external_links[path]}", stderr=True)
+            skipped += 1
+        else:
+            editable.append(song)
+
+    if skipped:
+        ui.info_line("Fix IDs in shared sources from the project that owns them.", stderr=True)
+    changes = _plan_id_fixes(editable, sources)
 
     if not changes:
+        if skipped:
+            ui.info_line("No writable ID changes to apply.")
+            return 1
         ui.info_line("No missing/malformed ids found; nothing to do.")
         return 0
 
@@ -610,12 +602,25 @@ def _run_create_mode(ui: UI, db) -> int:
     if resp not in ("y", "Y", "yes"):
         ui.plain("")
         ui.abort_line("Aborted; no files were modified.")
-        return 0
+        return int(bool(skipped))
 
-    _apply_changes(changes)
+    edits = _prepare_changes(changes, sources, aliases)
+    updated = 0
+    try:
+        for source, text in edits:
+            source.replace(text)
+            updated += 1
+    except KeyboardInterrupt:
+        ui.plain("")
+        ui.abort_line("Aborted during apply; completed replacements were kept. Review the source diff.")
+        return 130
+    except (OSError, ValueError) as exc:
+        ui.error_line(f"Could not update {source.path}: {exc}")
+        ui.error_line(f"Stopped after updating {updated} of {len(edits)} files; completed edits were kept.")
+        return 1
     ui.plain("")
     ui.success_line(f"Applied {len(changes)} change(s).")
-    return 0
+    return int(bool(skipped))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -625,7 +630,8 @@ def main(argv: list[str] | None = None) -> int:
     ui = UI(use_colors=True)
 
     try:
-        main_tex = Path(ns.main_tex).expanduser().resolve()
+        main_tex = Path(ns.main_tex).expanduser()
+        main_tex = main_tex.absolute() if ns.create_song_ids else main_tex.resolve()
         if not main_tex.exists():
             raise FileNotFoundError(f"File not found: {ns.main_tex}")
         if not main_tex.is_file():
@@ -634,7 +640,38 @@ def main(argv: list[str] | None = None) -> int:
         if ns.output and (ns.check_song_ids or ns.create_song_ids):
             raise RuntimeError("--output is only valid in --json/--plain/--markdown modes")
 
-        include_dirs = _normalise_include_dirs(main_tex, ns.include_dirs)
+        include_dirs = _normalise_include_dirs(main_tex, ns.include_dirs, editing=ns.create_song_ids)
+
+        project_root = _edit_project_root(main_tex) if ns.create_song_ids else None
+        sources: dict[Path, SourceSnapshot] = {}
+        external_links: dict[Path, Path] = {}
+        aliases: dict[Path, set[Path]] = {}
+
+        def source_reader(selected: Path, path: Path, via_link: Path | None) -> tuple[str, Path | None]:
+            assert project_root is not None  # This reader is only installed for editing.
+            try:
+                source = None
+                if via_link is None and path == Path(os.path.normpath(selected)):
+                    # Check actual components as well: 'link/../file' can resolve
+                    # to the same spelling as lexical normalization.
+                    try:
+                        source = read_source(selected)
+                    except SymlinkSourceError:
+                        pass
+                if source is None:
+                    if via_link is not None or not path.is_relative_to(project_root):
+                        via_link = via_link or selected
+                        external_links.setdefault(path, via_link)
+                    else:
+                        aliases.setdefault(path, set()).add(selected)
+                    if path not in sources:
+                        sources[path] = read_source(path)
+                else:
+                    sources.setdefault(path, source)
+            except OSError as exc:
+                raise OSError(f"{selected}: {exc}") from exc
+            # Keep repeated includes on the same snapshot used for review and offsets.
+            return sources[path].text.replace("\r\n", "\n").replace("\r", "\n"), via_link
 
         # Decide which (optional) .ulsbs.psv file to use.
         # PSV is only applied in --json mode.
@@ -657,6 +694,7 @@ def main(argv: list[str] | None = None) -> int:
                 include_search_paths=include_dirs,
                 plain_lowercase_lyrics=(ns.include_plain_lowercase_lyrics if ns.json else False),
                 ulsbs_psv_file=psv_file,
+                source_reader=source_reader if ns.create_song_ids else None,
             )
         except Exception as e:
             extra = f" (psv: {psv_file})" if psv_file is not None else ""
@@ -682,7 +720,7 @@ def main(argv: list[str] | None = None) -> int:
         if ns.check_song_ids:
             return _run_check_mode(ui, db)
         if ns.create_song_ids:
-            return _run_create_mode(ui, db)
+            return _run_create_mode(ui, db, sources, external_links, aliases)
 
         raise RuntimeError("No mode selected")
 

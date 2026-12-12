@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Replace sources atomically in syntax-v1 migration and interactive song-ID
+  creation, preserving line endings and permissions. Refuse invalid UTF-8 and
+  stale edits. V1 refuses symlinks; ID creation allows in-project links and
+  reports ID issues in externally linked sources without editing them.
+- Refuse to overwrite source files that change while syntax-v2 migration is running.
 - Report FluidSynth and FFmpeg failures during MIDI rendering without replacing
   completed audio. Two-pass dry runs show both pipelines without rendering or
   parsing loudness measurements.

@@ -15,8 +15,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable, Sequence
 
+from .source_edit import read_source
+
 
 PITCH = re.compile(r"(?:[A-G](?:[#&])?|/)\Z")
+_LINE_END = re.compile(r"\r\n|[\r\n]")
 VERBATIM_ENVS = {"verbatim", "Verbatim", "lstlisting", "minted"}
 COMMANDS: dict[str, tuple[str, int]] = {
     "mn": ("primary", 1), "mnc": ("primary", 1), "mncadj": ("primary-adjusted", 2),
@@ -50,7 +53,11 @@ class Result:
 
 
 def _location(text: str, index: int) -> tuple[int, int]:
-    return text.count("\n", 0, index) + 1, index - text.rfind("\n", 0, index)
+    line, line_start = 1, 0
+    for ending in _LINE_END.finditer(text, 0, index):
+        line += 1
+        line_start = ending.end()
+    return line, index - line_start + 1
 
 
 def _skip_space_comments(text: str, pos: int) -> int:
@@ -58,8 +65,8 @@ def _skip_space_comments(text: str, pos: int) -> int:
         if text[pos].isspace():
             pos += 1
         elif text[pos] == "%" and (pos == 0 or text[pos - 1] != "\\"):
-            end = text.find("\n", pos)
-            pos = len(text) if end == -1 else end + 1
+            end = _LINE_END.search(text, pos)
+            pos = end.end() if end else len(text)
         else:
             break
     return pos
@@ -77,8 +84,8 @@ def _balanced(text: str, pos: int, opening: str = "{", closing: str = "}") -> tu
             pos += 2
             continue
         if char == "%":
-            newline = text.find("\n", pos)
-            pos = len(text) if newline == -1 else newline + 1
+            newline = _LINE_END.search(text, pos)
+            pos = newline.end() if newline else len(text)
             continue
         if char == opening:
             depth += 1
@@ -96,9 +103,9 @@ def _protected_ranges(text: str) -> list[tuple[int, int]]:
     pos = 0
     while pos < len(text):
         if text[pos] == "%" and (pos == 0 or text[pos - 1] != "\\"):
-            end = text.find("\n", pos)
-            ranges.append((pos, len(text) if end == -1 else end))
-            pos = len(text) if end == -1 else end + 1
+            end = _LINE_END.search(text, pos)
+            ranges.append((pos, end.start() if end else len(text)))
+            pos = end.end() if end else len(text)
             continue
         if text.startswith("\\verb", pos):
             start = pos
@@ -201,8 +208,8 @@ def _keyval_value_spans(
         if pos >= end:
             break
         if text[pos] == "%" and (pos == 0 or text[pos - 1] != "\\"):
-            newline = text.find("\n", pos, end)
-            pos = end if newline == -1 else newline + 1
+            newline = _LINE_END.search(text, pos, end)
+            pos = newline.end() if newline else end
             continue
         key_match = re.match(r"[A-Za-z0-9_*]+", text[pos:end])
         if key_match is None:
@@ -586,7 +593,9 @@ def migrate_text(text: str, *, normalize_low: bool = False) -> Result:
             line, column = _location(text, start)
             diagnostics.append(Diagnostic(line, column, "mixed secondary placement has no safe verse scope"))
             continue
-        insertion = (scope_start, f"\n\\melodySecondaryPosition{{{policy}}}")
+        ending = _LINE_END.search(text, scope_start, scope_end) or _LINE_END.search(text)
+        newline = ending.group() if ending else "\n"
+        insertion = (scope_start, f"{newline}\\melodySecondaryPosition{{{policy}}}")
         if insertion not in insertions:
             insertions.append(insertion)
     if diagnostics:
@@ -607,13 +616,17 @@ def migrate_text(text: str, *, normalize_low: bool = False) -> Result:
 
 
 def _paths(values: Iterable[str]) -> list[Path]:
+    """Keep explicit sources and recursive .tex selection, without traversing links."""
     paths: list[Path] = []
     for value in values:
         path = Path(value)
-        if path.is_file():
+        if any(part.is_symlink() for part in reversed((path, *path.absolute().parents))):
+            paths.append(path)  # Report unsafe explicit sources without traversing them.
+        elif path.is_file():
             paths.append(path)
         elif path.is_dir():
-            paths.extend(candidate for candidate in path.rglob("*.tex") if candidate.is_file())
+            paths.extend(candidate for candidate in path.rglob("*.tex")
+                         if candidate.is_symlink() or candidate.is_file())
         else:
             raise FileNotFoundError(path)
     return sorted(set(paths))
@@ -642,7 +655,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--check", action="store_true", help="scan without changing files")
     mode.add_argument("--diff", action="store_true", help="show validated unified diffs")
-    mode.add_argument("--write", action="store_true", help="write validated conversions")
+    mode.add_argument("--write", action="store_true", help="atomically write each validated conversion")
     parser.add_argument("--normalize-low", action="store_true", help="permit normalizing low mnd/mad forms")
     parser.add_argument("paths", nargs="+", metavar="PATH")
     args = parser.parse_args(argv)
@@ -656,22 +669,33 @@ def main(argv: Sequence[str] | None = None) -> int:
     changed = 0
     unsafe_files = 0
     for path in paths:
-        source = path.read_text(encoding="utf-8")
-        result = migrate_text(source, normalize_low=args.normalize_low)
-        total.update(result.converted)
-        for issue in result.diagnostics:
-            print(f"{path}:{issue.line}:{issue.column}: {issue.message}", file=sys.stderr)
-            review[_diagnostic_category(issue.message)] += 1
-        if result.diagnostics:
+        try:
+            source = read_source(path)
+            result = migrate_text(source.text, normalize_low=args.normalize_low)
+            total.update(result.converted)
+            for issue in result.diagnostics:
+                print(f"{path}:{issue.line}:{issue.column}: {issue.message}", file=sys.stderr)
+                review[_diagnostic_category(issue.message)] += 1
+            if result.diagnostics:
+                failures = True
+                unsafe_files += 1
+                continue
+            if source.text != result.text:
+                changed += 1
+                if args.diff:
+                    sys.stdout.writelines(difflib.unified_diff(
+                        source.text.splitlines(True), result.text.splitlines(True),
+                        fromfile=str(path), tofile=str(path)))
+                elif args.write:
+                    source.replace(result.text)
+        except OSError as exc:
+            print(f"{path}: {exc}", file=sys.stderr)
             failures = True
             unsafe_files += 1
-            continue
-        if source != result.text:
-            changed += 1
-            if args.diff:
-                sys.stdout.writelines(difflib.unified_diff(source.splitlines(True), result.text.splitlines(True), fromfile=str(path), tofile=str(path)))
-            elif args.write:
-                path.write_text(result.text, encoding="utf-8")
+        except ValueError as exc:
+            print(exc, file=sys.stderr)
+            failures = True
+            unsafe_files += 1
     print(f"Scanned {len(paths)} files; {changed} would change; {unsafe_files} need review.", file=sys.stderr)
     for name, count in sorted(total.items()):
         print(f"  \\{name}: {count}", file=sys.stderr)

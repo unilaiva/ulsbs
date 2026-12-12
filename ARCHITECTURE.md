@@ -33,6 +33,7 @@ customization, use [Writing Songbooks](WRITING_SONGBOOKS.md).
   - [Key spelling](#key-spelling)
   - [Viewer compatibility](#viewer-compatibility)
   - [Validation and performance](#validation-and-performance)
+- [Song-ID Editing](#song-id-editing)
 - [Syntax Migration](#syntax-migration)
   - [V1 melody syntax](#v1-melody-syntax)
   - [V2 naming and semantics](#v2-naming-and-semantics)
@@ -2628,6 +2629,25 @@ The maintained toolchain supplies `ocgx2` through `texlive-latex-extra`. Layer
 creation remains TeX/LilyPond OCG output; qpdf packages and validates
 page ranges without re-engraving, flattening, rasterizing or print-to-PDF.
 
+## Song-ID Editing
+
+`ulsbs-bookmeta --create-song-ids` scans strict UTF-8 and previews edits before
+asking for confirmation. In-project symlinks are editable with the usual
+confirmation: the command updates the real file and leaves the link intact.
+The project is the nearest directory enclosing the selected main file with
+`ulsbs-config.toml`, or the main file's directory if no config is found. A
+directory reached through an external symlink does not become the project root.
+External links and the includes reached through them are read-only. Missing or
+malformed IDs there are reported with both paths and cause a nonzero exit
+without blocking confirmed local edits. Fix shared IDs in the owning project.
+
+The command rechecks the planned files and in-project link targets after
+confirmation. `source_edit.py` preserves line endings and file mode, stages
+beside the source, and rechecks its snapshot before atomic replacement. An error
+or interruption during apply stops the batch without rolling back completed
+files. Inspect the diff and rerun to review the remaining edits. These editing
+rules do not change read-only metadata commands or normal compilation.
+
 ## Syntax Migration
 
 The destination-syntax version is part of each migration command's name. The
@@ -2639,8 +2659,11 @@ V1 deliberately retains its original destination names, including
 ### V1 melody syntax
 
 `--diff` and `--write` process only files with no diagnostics. Writes are
-file-atomic, not directory-atomic: other safe files in a directory may change
-even when one file is rejected. Comments and verbatim-like regions are ignored.
+atomic per file, not per directory: other safe files may change even when one
+is rejected. V1 refuses invalid UTF-8 and symlink sources and does not traverse
+linked directories. The shared `source_edit.py` helper preserves line endings
+and file mode and rechecks the source snapshot before replacement. Comments
+and verbatim-like regions are ignored.
 Accidental macros are rewritten only inside standalone `\altchords`,
 `\beginsong`'s `key`/`gk` values, and `\audio`'s `key` value; explicit macros
 elsewhere remain intact.
@@ -2779,11 +2802,14 @@ Check fails for pending edits or review/I/O failures; diff/write fail for review
 failures. Traversal failures are reported rather than silently skipped. Directory
 scans prune generated/VCS paths and structurally recognized nested engine roots;
 explicit files/subdirectories are intentional scopes. Source/tag writes preserve
-permissions and newlines and use per-file atomic replacement, not a project
-transaction. Symlink components and nonregular leaves are refused; nonblocking
-opens plus descriptor regularity checks reject substituted FIFOs. These checks
-are not a descriptor-anchored filesystem sandbox: hostile concurrent ancestor
-replacement remains outside the bounded contract.
+permissions and newlines and are atomic per file, not per project. Ordinary
+sources use `source_edit.py` to stage beside the source and verify its original
+bytes and identity before replacement. Directory descriptors prevent a symlink
+substitution from redirecting the rename; the final check and rename are not a
+single filesystem operation. Tag renames publish without overwriting an existing
+destination. Tag and config path checks are not descriptor-anchored against
+concurrent ancestor replacement. All modes refuse symlink components and
+nonregular leaves; nonblocking opens and descriptor checks reject substituted FIFOs.
 
 ## Testing
 
