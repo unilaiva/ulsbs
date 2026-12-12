@@ -271,24 +271,6 @@ def _normalize_keys(d: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
-def _apply_negations(d: Dict[str, Any]) -> Dict[str, Any]:
-    """
-    Support 'no_*' boolean negations (e.g. no_deploy = true -> deploy = false).
-    Values must be truthy booleans; we don't support 'no_* = false' (ambiguous).
-    """
-    out = dict(d)
-    for k in list(d.keys()):
-        if isinstance(k, str) and k.startswith("no_"):
-            base = k[3:]
-            val = d[k]
-            if not isinstance(val, bool):
-                raise ValueError(f"Expected boolean for {k}, got {type(val).__name__}")
-            if val:
-                out[base] = False
-            out.pop(k, None)
-    return out
-
-
 def _ensure_known_keys(scope: str, data: Dict[str, Any], allowed: Set[str]) -> None:
     """Raise if data contains keys not in allowed."""
     unknown = sorted(k for k in data.keys() if k not in allowed)
@@ -514,13 +496,16 @@ def _parse_modified_cover_png_rules(raw: Any) -> Tuple[ModifiedCoverPngRule, ...
         if not isinstance(item, dict):
             raise ValueError("Each modified-cover-png entry must be a table/object")
         data = _normalize_keys(item)
+        _ensure_known_keys("modified-cover-png entry", data, {
+            "width_multiplier", "songbook_filenames", "color", "paint_area_rect", "paint_area_rects",
+        })
 
         if "width_multiplier" not in data:
             raise ValueError("modified-cover-png entry is missing required 'width-multiplier'")
-        try:
-            width_multiplier = float(data["width_multiplier"])
-        except Exception:
-            raise ValueError("width-multiplier must be a number") from None
+        width = data["width_multiplier"]
+        if type(width) not in (int, float):
+            raise ValueError("width-multiplier must be a number")
+        width_multiplier = float(width)
         if width_multiplier < 0:
             raise ValueError("width-multiplier must be >= 0")
 
@@ -541,23 +526,20 @@ def _parse_modified_cover_png_rules(raw: Any) -> Tuple[ModifiedCoverPngRule, ...
             raise ValueError("Use either 'paint-area-rect' or 'paint-area-rects', not both")
         if "paint_area_rects" in data:
             rects_raw = data["paint_area_rects"]
+            if not isinstance(rects_raw, list):
+                raise ValueError("paint-area-rects must be an array of rectangles")
         elif "paint_area_rect" in data:
             rects_raw = [data["paint_area_rect"]]
 
         rects: list[ModifiedCoverPaintRect] = []
-        for r in rects_raw or []:
-            if not isinstance(r, (list, tuple)) or len(r) != 4:
+        for r in rects_raw:
+            if not isinstance(r, list) or len(r) != 4:
                 raise ValueError(
                     "paint-area-rect(s) must be arrays of four numbers: [x1, y1, x2, y2]"
                 )
-            x1, y1, x2, y2 = r
-            try:
-                fx1 = float(x1)
-                fy1 = float(y1)
-                fx2 = float(x2)
-                fy2 = float(y2)
-            except Exception:
-                raise ValueError("paint-area-rect coordinates must be numbers") from None
+            if any(type(value) not in (int, float) for value in r):
+                raise ValueError("paint-area-rect coordinates must be numbers")
+            fx1, fy1, fx2, fy2 = map(float, r)
             for val in (fx1, fy1, fx2, fy2):
                 if not (0.0 <= val <= 1.0):
                     raise ValueError("paint-area-rect coordinates must be between 0.0 and 1.0")
@@ -580,14 +562,12 @@ def _parse_modified_cover_png_rules(raw: Any) -> Tuple[ModifiedCoverPngRule, ...
 # TOML loading and profiles
 # =========================
 
-_ALLOWED_FILE_KEYS: Set[str] = {
-    # Execution
+_FILE_BOOLEAN_KEYS = {
     "sequential",
     "clean_temp",
     "keep_temp",
     "shell",
     "pull",
-    # Deploy modes and features (and their negations via _apply_negations)
     "deploy",
     "deploy_last",
     "deploy_common",
@@ -602,34 +582,87 @@ _ALLOWED_FILE_KEYS: Set[str] = {
     "fast_audio_encode",
     "midifiles_allow_for_optional_variants",
     "audiofiles_allow_for_optional_variants",
-    "variants",
     "multikey_books",
-    "multikey_max_pages_per_range",
-    "multikey_target_max_range_bytes",
-    "multikey_layer_ui",
     "multikey_require_song_ids",
-    "multikey_min_chordname_scale",
     "multikey_lilypond_scores",
-    # Files
+    "verbose",
+}
+_FILE_PATH_ARRAY_KEYS = {
     "songbooks",
     "common_deploy_icons",
     "common_deploy_social_images",
     "common_deploy_metadata",
     "common_deploy_other",
-    "deploy_dir",
-    # Single-file settings
-    "mididir_readme_file",
-    "audiodir_readme_file",
-    # Cover image tuning
-    "cover_image_height",
-    "modified_cover_png",
-    # Miscellaneous:
-    "max_log_lines",
-    "verbose",
-    # Profile mechanics
-    "inherit_from",
-    "merge_keys",
 }
+_FILE_VALUE_TYPES = {
+    **dict.fromkeys(_FILE_BOOLEAN_KEYS | {f"no_{key}" for key in _FILE_BOOLEAN_KEYS}, ((bool,), "a boolean")),
+    **dict.fromkeys(_FILE_PATH_ARRAY_KEYS, ((list,), "an array of strings")),
+    **dict.fromkeys(("deploy_dir", "mididir_readme_file", "audiodir_readme_file"), ((str,), "a string path")),
+    **dict.fromkeys(("max_log_lines", "cover_image_height"), ((int,), "an integer")),
+    **dict.fromkeys(
+        ("multikey_max_pages_per_range", "multikey_target_max_range_bytes"), ((int,), "a positive integer")
+    ),
+    "multikey_layer_ui": ((str,), "'native' or 'hidden'"),
+    "multikey_min_chordname_scale": ((int, float), "a number between 0.5 and 1 (inclusive)"),
+    "variants": ((str, list), "'all' or a nonempty array of literal variant names"),
+    "modified_cover_png": ((list,), "an array of tables"),
+}
+_PROFILE_VALUE_TYPES = {
+    "inherit_from": ((str,), "a string"),
+    "merge_keys": ((list,), "an array of strings"),
+}
+
+
+def _validate_file_table(scope: str, data: Dict[str, Any], *, is_profile: bool = False) -> Dict[str, Any]:
+    """Validate one TOML table, then return a copy with negations resolved."""
+    types = _FILE_VALUE_TYPES | _PROFILE_VALUE_TYPES if is_profile else _FILE_VALUE_TYPES
+    _ensure_known_keys(scope, data, set(types))
+    for key, value in data.items():
+        allowed_types, expected = types[key]
+        # Exact types matter here: TOML booleans are not integers.
+        valid = type(value) in allowed_types
+        if not valid:
+            raise ValueError(f"{key.replace('_', '-')} must be {expected} in {scope}")
+        if key in _FILE_PATH_ARRAY_KEYS or key == "merge_keys":
+            valid = all(isinstance(item, str) for item in value)
+        elif key in ("multikey_max_pages_per_range", "multikey_target_max_range_bytes"):
+            valid = value > 0
+        elif key == "multikey_layer_ui":
+            valid = value in ("native", "hidden")
+        elif key == "multikey_min_chordname_scale":
+            valid = 0.5 <= value <= 1
+        elif key == "variants":
+            if value == "all":
+                continue
+            valid = isinstance(value, list) and bool(value) and all(
+                isinstance(name, str) and name and name.strip() == name and "," not in name
+                for name in value
+            )
+            if valid:
+                validate_variant_names(",".join(value))
+        elif key == "modified_cover_png":
+            # Validate now, but keep raw rules for array merging.
+            try:
+                _parse_modified_cover_png_rules(value)
+            except ValueError as exc:
+                raise ValueError(f"In {scope}: {exc}") from exc
+        if not valid:
+            raise ValueError(f"{key.replace('_', '-')} must be {expected} in {scope}")
+
+    out = dict(data)
+    for alias in (key for key in data if key.startswith("no_")):
+        if not out.pop(alias):
+            continue  # A false negation says nothing about the inherited value.
+        base = alias[3:]
+        if out.get(base) is True:
+            raise ValueError(
+                f"Conflicting settings {base.replace('_', '-')} and {alias.replace('_', '-')} in {scope}"
+            )
+        out[base] = False
+
+    if "keep_temp" in out and "clean_temp" in out and out["keep_temp"] == out["clean_temp"]:
+        raise ValueError(f"Conflicting settings for clean-temp and keep-temp in {scope}")
+    return out
 
 
 def _load_toml(path: Path) -> Dict[str, Any]:
@@ -695,24 +728,11 @@ def _resolve_profile_data(
             # Only 'default' is implicitly allowed/created; all others must exist
             raise ValueError(f"Profile '{name}' not found in configuration")
         seen.add(name)
-        # Resolve aliases at each level so an inherited no-* cannot override
-        # an explicit positive setting in a descendant profile.
-        data = _apply_negations(dict(profiles[name]))
+        data = dict(profiles[name])
         parent = data.pop("inherit_from", None)
         # Per-profile merge policy: a list of keys whose array values should be merged
-        merge_keys_raw = data.pop("merge_keys", None)
-        merge_keys_set: Set[str] = set()
-        if merge_keys_raw is not None:
-            if not isinstance(merge_keys_raw, (list, tuple)):
-                raise ValueError(f"merge-keys must be an array of strings in profile '{name}'")
-            for mk in merge_keys_raw:
-                if not isinstance(mk, str):
-                    raise ValueError(f"merge-keys must be an array of strings in profile '{name}'")
-                # Allow authors to use dashed names; normalize to snake_case for matching
-                merge_keys_set.add(mk.replace("-", "_"))
+        merge_keys_set = {key.replace("-", "_") for key in data.pop("merge_keys", [])}
         if parent:
-            if not isinstance(parent, str):
-                raise ValueError(f"inherit-from must be a string in profile '{name}'")
             base = rec(parent)
         else:
             base = dict(flat)
@@ -770,60 +790,14 @@ def build_config(
     raw = _load_toml(cfg_path)
     flat_raw, profiles_raw = _split_flat_and_profiles(raw)
 
-    # Validate selector declarations before inheritance or CLI overrides can hide
-    # malformed file settings. Array entries are single literal registered names.
-    for scope, data in [("flat config", flat_raw), *profiles_raw.items()]:
-        removed = {"lyricbooks", "extrainstrumentbooks", "no_lyricbooks", "no_extrainstrumentbooks"}
-        if removed.intersection(data):
-            raise ValueError(f"Unknown keys in {scope}: {sorted(removed.intersection(data))}")
-        if "variants" in data:
-            value = data["variants"]
-            if isinstance(value, str) and value == "all":
-                continue
-            if not isinstance(value, list) or not value or any(
-                not isinstance(name, str) or not name or name.strip() != name or "," in name
-                for name in value
-            ):
-                raise ValueError("variants must be 'all' or a nonempty array of literal variant names")
-            validate_variant_names(",".join(value))
-
-    # Apply negations and validate keys scope-by-scope
-    flat = _apply_negations(flat_raw)
-    _ensure_known_keys("flat config", flat, _ALLOWED_FILE_KEYS)
-
-    prof_eff = _resolve_profile_data(profile=profile, flat=flat, profiles=profiles_raw)
-    prof_eff = _apply_negations(prof_eff)
-    _ensure_known_keys(f"profile '{profile}'", prof_eff, _ALLOWED_FILE_KEYS)
-
-    for data in (flat, prof_eff):
-        for name in ("synctex", "require_multikey_for_pdf_deploy", "require_json_for_pdf_deploy"):
-            if name in data and not isinstance(data[name], bool):
-                raise ValueError(f"{name.replace('_', '-')} must be a boolean")
-        # Reject booleans as well as numeric coercions: bool is an int subclass.
-        # Validate flat defaults even when the selected profile overrides them.
-        for name in ("multikey_max_pages_per_range", "multikey_target_max_range_bytes"):
-            if name in data and (type(data[name]) is not int or data[name] < 1):
-                raise ValueError(f"{name.replace('_', '-')} must be a positive integer")
-        if "multikey_books" in data and not isinstance(
-            data["multikey_books"], bool
-        ):
-            raise ValueError("multikey-books must be a boolean")
-        if "multikey_require_song_ids" in data and not isinstance(
-            data["multikey_require_song_ids"], bool
-        ):
-            raise ValueError("multikey-require-song-ids must be a boolean")
-        if "multikey_lilypond_scores" in data and not isinstance(
-            data["multikey_lilypond_scores"], bool
-        ):
-            raise ValueError("multikey-lilypond-scores must be a boolean")
-        if "multikey_min_chordname_scale" in data:
-            value = data["multikey_min_chordname_scale"]
-            if type(value) not in (int, float) or not 0.5 <= value <= 1:
-                raise ValueError("multikey-min-chordname-scale must be a number between 0.5 and 1 (inclusive)")
-        if "multikey_layer_ui" in data and data["multikey_layer_ui"] not in (
-            "native", "hidden"
-        ):
-            raise ValueError("multikey-layer-ui must be 'native' or 'hidden'")
+    # Validate declarations (even in unused profiles), then resolve aliases
+    # per table so a descendant's positive setting can override a negation.
+    flat = _validate_file_table("flat config", flat_raw)
+    profiles = {
+        name: _validate_file_table(f"profile '{name}'", data, is_profile=True)
+        for name, data in profiles_raw.items()
+    }
+    prof_eff = _resolve_profile_data(profile=profile, flat=flat, profiles=profiles)
     project_root = Path(runtime_project_paths.project_root)
 
     # Start from defaults
@@ -845,18 +819,12 @@ def build_config(
             file_over["modified_cover_png"]
         )
 
-    # Normalize special booleans/aliases from file
-    if "keep_temp" in file_over and "clean_temp" not in file_over:
-        val = file_over.pop("keep_temp")
-        if not isinstance(val, bool):
-            raise ValueError("keep-temp must be a boolean")
-        file_over["clean_temp"] = not val
+    # Keep the existing TOML fallback: an explicit clean-temp wins across tables.
+    if "keep_temp" in file_over:
+        file_over.setdefault("clean_temp", not file_over.pop("keep_temp"))
     if "sequential" in file_over:
-        val = file_over.pop("sequential")
-        if not isinstance(val, bool):
-            raise ValueError("sequential must be a boolean")
         # Apply after we know max_parallel, but record intent here
-        file_over["_sequential_flag"] = val
+        file_over["_sequential_flag"] = file_over.pop("sequential")
 
     # Environment overrides (simple scalars only; concurrency/memory handled separately below)
     env_max_parallel = _to_int_env(env.get("ULSBS_MAX_PARALLEL"))

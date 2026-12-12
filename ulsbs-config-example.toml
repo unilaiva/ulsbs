@@ -20,7 +20,9 @@
 # Setting names may use dashes or underscores: create-printouts and
 # create_printouts are equivalent. Boolean settings use true or false, without
 # quotes. A negation such as no-deploy = true is an alternative to deploy = false;
-# no-deploy = false has no effect. Do not set both forms in the same table.
+# no-deploy = false has no effect. Negations are only valid for boolean settings.
+# Prefer one spelling per setting: conflicting values in the same table are
+# errors. All tables are checked, even if a profile is not selected.
 #
 # Precedence, from lowest to highest:
 # built-in defaults < project settings < selected profile < environment < CLI
@@ -67,7 +69,7 @@ songbooks = [
 # =========
 sequential = false           # true runs one compilation job at a time
 clean-temp = true            # remove each job's temp after success; retain failed, blocked and interrupted jobs
-# keep-temp = true          # alternative to clean-temp = false; do not set both
+# keep-temp = true          # alternative to clean-temp = false if no clean-temp is inherited or set
 
 # Special actions: normally leave these false.
 shell = false                # open a compiler-container shell instead of compiling

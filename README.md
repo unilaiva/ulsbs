@@ -665,6 +665,10 @@ inheritance, array merging, and deployment options.
 Dashed and snake_case setting names are equivalent. File patterns in the config
 are resolved relative to its directory. Precedence, from lowest to highest, is:
 built-ins, flat configuration, selected profile, environment variables, CLI flags.
+Unknown settings and wrong TOML types are errors in any profile, even if it is
+not selected. Write `deploy = false` without quotes. `no-deploy = true` means the
+same thing; `no-deploy = false` leaves the setting unchanged. Conflicting forms
+in one table are errors; a child profile may still override an inherited value.
 
 For example, keep normal outputs for releases and use a smaller development profile:
 

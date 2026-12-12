@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Reject unknown TOML options (including misspelled negations), wrong types such
+  as `deploy = "false"`, and conflicting aliases in the same table before running
+  any compiler or deploy actions. Use unquoted booleans such as `deploy = false`.
 - Size automatic compiler parallelism against container memory and visible Linux
   cgroup limits, including CPU quotas. Keep explicit worker counts and warn when
   they may exceed resources.

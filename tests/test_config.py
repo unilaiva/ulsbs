@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2016-2026 Lari Natri <lari.natri@iki.fi>
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Multikey edition configuration and pre-load pipeline integration."""
+"""Compiler configuration and pre-load pipeline integration."""
 
 from __future__ import annotations
 
@@ -29,7 +29,8 @@ class MultikeyConfigTests(unittest.TestCase):
         self.root = Path(self.temp.name)
 
     def build(
-        self, text: str, profile: str = "default", args_ns: Namespace | None = None
+        self, text: str, profile: str = "default", args_ns: Namespace | None = None,
+        *, env: dict[str, str] | None = None,
     ) -> Config:
         path = self.root / "ulsbs-config.toml"
         path.write_text(text, encoding="utf-8")
@@ -37,7 +38,7 @@ class MultikeyConfigTests(unittest.TestCase):
             args_ns=args_ns,
             config_path=path,
             profile=profile,
-            env={},
+            env=env or {},
             runtime_project_paths=SimpleNamespace(project_root=self.root),
             runtime_in_container=False,
             runtime_unique_id="test",
@@ -61,6 +62,118 @@ class MultikeyConfigTests(unittest.TestCase):
         self.assertFalse(Config().multikey_lilypond_scores)
         self.assertEqual(cfg.multikey_min_chordname_scale, 0.85)
         self.assertEqual(Config().multikey_min_chordname_scale, 0.85)
+
+    def test_bad_options_are_rejected_in_each_table_before_overrides(self) -> None:
+        args = build_arg_parser(UI(use_colors=False)).parse_args(["--no-deploy", "--verbose"])
+        for setting, message in (
+            ('deploy = "false"', "deploy must be a boolean"),
+            ('deploy-last = "false"', "deploy-last must be a boolean"),
+            ('deploy-common = "false"', "deploy-common must be a boolean"),
+            ('no_deploy = "false"', "no-deploy must be a boolean"),
+            ('verbose = 0', "verbose must be a boolean"),
+            ('max-log-lines = "20"', "max-log-lines must be an integer"),
+            ('cover-image-height = true', "cover-image-height must be an integer"),
+            ('songbooks = [false]', "songbooks must be an array of strings"),
+            ('deploy-dir = []', "deploy-dir must be a string path"),
+            ('modified-cover-png = [{width-multiplier = "1"}]', "width-multiplier must be a number"),
+        ):
+            for template, scope in (("{}\n[profiles.base]\n", "flat config"),
+                                    ("[profiles.base]\n{}\n", "profile 'base'")):
+                with self.subTest(setting=setting, scope=scope):
+                    text = (
+                        template.format(setting) + '[profiles.default]\ninherit-from = "base"\n'
+                        'deploy = false\nverbose = true\nmax-log-lines = 10\ncover-image-height = 1024\n'
+                        'songbooks = []\nmodified-cover-png = []\n'
+                    )
+                    with self.assertRaisesRegex(ValueError, f"{message}.*{scope}|{scope}.*{message}"):
+                        self.build(text, args_ns=args, env={"ULSBS_VERBOSE": "true"})
+
+    def test_unknown_negations_are_rejected_regardless_of_value(self) -> None:
+        for name in ("no-deply", "no_deply", "no-max-log-lines", "no-variants"):
+            for value in ("false", "true"):
+                for prefix in ("", "[profiles.default]\n", "[profiles.unused]\n"):
+                    with self.subTest(name=name, value=value, prefix=prefix):
+                        with self.assertRaisesRegex(ValueError, f"Unknown keys.*{name.replace('-', '_')}"):
+                            self.build(f"{prefix}{name} = {value}\n")
+
+    def test_conflicting_aliases_are_rejected_in_either_order(self) -> None:
+        for first, second in (
+            ("deploy = true", "no_deploy = true"),
+            ("clean-temp = true", "keep-temp = true"),
+            ("no-clean-temp = true", "keep-temp = false"),
+        ):
+            for prefix in ("", "[profiles.default]\n"):
+                for a, b in ((first, second), (second, first)):
+                    with self.subTest(a=a, b=b, prefix=prefix):
+                        with self.assertRaisesRegex(ValueError, "Conflicting settings"):
+                            self.build(f"{prefix}{a}\n{b}\n")
+        self.assertFalse(self.build("deploy = false\nno-deploy = true\n").deploy)
+        self.assertTrue(self.build("deploy = true\nno-deploy = false\n").deploy)
+        self.assertFalse(self.build("clean-temp = false\nkeep-temp = true\n").clean_temp)
+
+    def test_false_negation_leaves_defaults_and_inherited_values_alone(self) -> None:
+        self.assertTrue(self.build("no-deploy = false\n").deploy)
+        self.assertFalse(self.build(
+            'deploy = false\n[profiles.default]\nno-deploy = false\n'
+        ).deploy)
+        text = (
+            'deploy = true\n[profiles.base]\nno-deploy = true\n'
+            '[profiles.inherited]\ninherit-from = "base"\nno_deploy = false\n'
+            '[profiles.override]\ninherit-from = "inherited"\ndeploy = true\n'
+        )
+        self.assertFalse(self.build(text, "inherited").deploy)
+        self.assertTrue(self.build(text, "override").deploy)
+        args = build_arg_parser(UI(use_colors=False)).parse_args(["--no-deploy"])
+        self.assertFalse(self.build(text, "override", args).deploy)
+
+    def test_keep_temp_retains_existing_fallback_and_cli_override(self) -> None:
+        self.assertFalse(self.build('[profiles.default]\nkeep-temp = true\n').clean_temp)
+        text = 'clean-temp = true\n[profiles.default]\nkeep-temp = true\n'
+        self.assertTrue(self.build(text).clean_temp)
+        args = build_arg_parser(UI(use_colors=False)).parse_args(["--keep-temp"])
+        self.assertFalse(self.build(text, args_ns=args).clean_temp)
+
+    def test_profile_controls_and_environment_cli_precedence(self) -> None:
+        for setting, message in (
+            ('inherit-from = false', "inherit-from must be a string"),
+            ('merge-keys = [1]', "merge-keys must be an array of strings"),
+        ):
+            with self.subTest(setting=setting):
+                with self.assertRaisesRegex(ValueError, message):
+                    self.build(f"[profiles.default]\n{setting}\n")
+        text = (
+            'verbose = false\nvariants = ["default", "lyric"]\n'
+            '[profiles.base]\nverbose = true\n'
+            '[profiles.default]\ninherit-from = "base"\nmerge-keys = ["variants"]\n'
+            'variants = ["lyric", "charango"]\n'
+        )
+        args = build_arg_parser(UI(use_colors=False)).parse_args(["--verbose"])
+        self.assertTrue(self.build(text).verbose)
+        self.assertFalse(self.build(text, env={"ULSBS_VERBOSE": "false"}).verbose)
+        cfg = self.build(text, args_ns=args, env={"ULSBS_VERBOSE": "false"})
+        self.assertTrue(cfg.verbose)
+        self.assertEqual(cfg.variants, ("default", "lyric", "charango"))
+
+    def test_bad_publication_options_fail_before_running_project(self) -> None:
+        path = self.root / "ulsbs-config.toml"
+        for text, message in (
+            ('deploy = "false"\n', "deploy must be a boolean"),
+            ('[profiles.base]\nno-deply = false\n[profiles.dev]\ninherit-from = "base"\n',
+             "Unknown keys in profile 'base': ['no_deply']"),
+        ):
+            with self.subTest(text=text), ExitStack() as stack:
+                path.write_text(text, encoding="utf-8")
+                stack.enter_context(redirect_stdout(io.StringIO()))
+                errors = stack.enter_context(redirect_stderr(io.StringIO()))
+                stack.enter_context(patch.dict("os.environ", {}, clear=True))
+                run_project = stack.enter_context(patch("ulsbs.cli._run_project"))
+                rc = _run_cli(UI(use_colors=False), SimpleNamespace(),
+                              ["--plain-output", "--profile", "dev", "--no-deploy", str(self.root)])
+                self.assertEqual(rc, 1)
+                self.assertIn("Configuration error!", errors.getvalue())
+                self.assertIn(message, errors.getvalue())
+                run_project.assert_not_called()
+        self.assertEqual(list(self.root.iterdir()), [path])
 
     def test_range_sizes_accept_positive_integers_and_normalized_keys(self) -> None:
         """Range tuning accepts either key spelling without enabling the edition."""
