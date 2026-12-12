@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 """
-Simple file-based per-job lock handling for temp directories.
+File-based locking for projects and individual temp job directories.
 This file is part of the 'ulsbs' package.
 """
 
@@ -14,6 +14,7 @@ import os
 import tempfile
 import time
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, List
@@ -21,6 +22,65 @@ from typing import Iterable, List
 from .util import ensure_dir
 
 LOCK_FILENAME = ".ulsbs.lock"
+
+
+class ProjectLockError(RuntimeError):
+    """The invocation cannot safely take ownership of the project outputs."""
+
+
+@contextmanager
+def _project_lease(path: Path):
+    """Lock a persistent inode; never unlink it on release."""
+    try:
+        stream = path.open("a+b")
+    except OSError as error:
+        raise ProjectLockError(f"Cannot open {path}: {error}") from error
+    with stream:
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ProjectLockError(
+                f"Another ULSBS build or deployment is active in {path.parent}. Retry after it finishes."
+            ) from None
+        except OSError as error:
+            raise ProjectLockError(f"Cannot lock {path}: {error}") from error
+        yield stream
+
+
+@contextmanager
+def project_run_lock(root: Path, *, delegate: str = "", worker: str = ""):
+    """Guard shared outputs from temp setup through host deployment.
+
+    A delegated compiler holds a second lease on the same bind-mounted project,
+    so an orphaned container cannot race a new host invocation. The host checks
+    that lease before touching temp and replaces the ticket under it, invalidating
+    delayed containers from prior invocations. Neither file belongs in temp.
+    """
+    host_path = root / ".ulsbs-run.lock"
+    worker_path = root / ".ulsbs-container.lock"
+    if worker:
+        with _project_lease(worker_path) as lease:
+            try:
+                lease.seek(0)
+                valid = lease.read(128) == worker.encode("ascii")
+                if valid:
+                    # Admit exactly one child per handoff, even during host deploy.
+                    lease.truncate(0)
+            except (OSError, UnicodeError) as error:
+                raise ProjectLockError(f"Cannot accept compiler handoff at {worker_path}: {error}") from error
+            if not valid:
+                raise ProjectLockError(f"Compiler handoff expired for {root}; restart the build from the host.")
+            yield
+    else:
+        with _project_lease(host_path):
+            with _project_lease(worker_path) as lease:
+                try:
+                    lease.truncate(0)
+                    lease.write(delegate.encode("ascii"))
+                    lease.flush()
+                except OSError as error:
+                    raise ProjectLockError(f"Cannot record compiler handoff at {worker_path}: {error}") from error
+            yield
 
 
 @dataclass

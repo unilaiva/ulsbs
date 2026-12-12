@@ -11,6 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Barrier
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from ulsbs import resultlist
 from ulsbs.constants import RESULTLIST_SEPARATOR, RESULT_TYPE_MAIN_PDF
@@ -243,6 +244,51 @@ class ResultlistTransactionTests(unittest.TestCase):
         self.assertTrue(resultlist._finalized)
         self.assertTrue(resultlist._moved)
         self.assertFalse(any("Jobs blocked:" in line for line in resultlist.lines()))
+
+    def test_inventory_stage_and_replace_failures_leave_previous_list_intact(self) -> None:
+        target = self.root / "result"
+        target.mkdir()
+        name = resultlist._resultlist_filename
+        older = target / f"{Path(name).stem}_old.txt"
+        older.write_text("previous inventory\n")
+
+        def partial_copy(source, staged):
+            staged.write_text("incomplete inventory")
+            raise OSError("short write")
+
+        self.append("success.pdf")
+        for operation, action, error in (("shutil.copyfile", resultlist.finalize, OSError),
+                                         ("os.replace", resultlist.abort, KeyboardInterrupt)):
+            with self.subTest(operation=operation), patch(
+                f"ulsbs.resultlist.{operation}",
+                side_effect=partial_copy if error is OSError else KeyboardInterrupt(),
+            ), self.assertRaises(error):
+                if action is resultlist.finalize:
+                    action(target, delete_existing_resultlists_in_dst=True)
+                else:
+                    action(target)
+            self.assertEqual(list(target.iterdir()), [older])
+            self.assertEqual(older.read_text(), "previous inventory\n")
+
+    def test_interrupted_retirement_leaves_new_complete_inventory_visible(self) -> None:
+        self.append("success.pdf")
+        target = self.root / "result"
+        target.mkdir()
+        newest = target / resultlist._resultlist_filename
+        older = target / f"{newest.stem}_old.txt"
+        older.write_text("previous inventory\n")
+        unlink = Path.unlink
+
+        def interrupt(path, *args, **kwargs):
+            if path == older:
+                self.assertIn("Compilation ended at:", newest.read_text())
+                raise KeyboardInterrupt()
+            return unlink(path, *args, **kwargs)
+
+        with patch.object(Path, "unlink", interrupt), self.assertRaises(KeyboardInterrupt):
+            resultlist.finalize(target, delete_existing_resultlists_in_dst=True)
+        self.assertIn(self.record("success.pdf"), newest.read_text())
+        self.assertTrue(older.exists())
 
     def test_initialize_resets_transactions_and_completion_flags_not_file(self) -> None:
         self.append("persisted.pdf")

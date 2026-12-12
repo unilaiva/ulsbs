@@ -811,9 +811,11 @@ class ScoreCacheCliTests(unittest.TestCase):
         from ulsbs.pipeline import JobSuccess, ParallelRunResult
 
         ui = Mock()
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
         project = SimpleNamespace(config_file=Path("ulsbs-config.toml"),
-                                  project_root=Path("/project"), temp_dir=Path("/project/temp"),
-                                  result_dir=Path("/project/result"))
+                                  project_root=root, temp_dir=root / "temp", result_dir=root / "result")
         cfg = replace(Config(), use_container=delegate, clean_temp=False, deploy=False,
                       shell=special == "shell", deploy_last=special == "deploy-last",
                       deploy_common=special == "deploy-common",

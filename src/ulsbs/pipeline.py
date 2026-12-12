@@ -1585,10 +1585,11 @@ def step_multikey_ranges(
 ) -> tuple[Path | None, int]:
     """Stage, validate, and publish one ready MULTIKEY edition.
 
-    The caller holds this job's lock and has finished both matching compilations.
+    The CLI holds the project run lease; the caller holds this job's lock and
+    has finished both matching compilations.
     ``basename`` identifies the private, font-deduplicated master and final-pass
     sidecar in ``job.compile_dir``. The ordinary source/variant and this run's
-    output inventory are checked before using the canonical PDF or book JSON.
+    receipts are checked before using the canonical PDF or book JSON.
 
     Extract fresh candidates under ``compile_dir/ranges``, publish ranges and
     then their index under ``result/multikey``, retire exact owned legacy names,
@@ -1638,6 +1639,23 @@ def step_multikey_ranges(
         records = set(lines)
         if f"{RESULT_TYPE_MAIN_PDF}{RESULTLIST_SEPARATOR}{canonical.name}" not in records:
             raise ValueError("Ordinary PDF is not in this run's output inventory")
+        receipt = resultlist.edition_records(lines, RESULT_TYPE_EDITION).get(canonical.name)
+        if receipt is None:
+            raise ValueError("No unambiguous ordinary edition receipt in this run's output inventory")
+        pdf_sha256 = receipt.get("pdf_sha256")
+        if resultlist.file_sha256(canonical) != pdf_sha256:
+            raise ValueError("Ordinary PDF no longer matches this run's output inventory")
+
+        source_name = f"{canonical.stem}.json"
+        metadata_path = None
+        if cfg.json and f"{RESULT_TYPE_JSON}{RESULTLIST_SEPARATOR}{source_name}" in records:
+            metadata_path = result_dir / RESULT_JSON_SUBDIRNAME / source_name
+            original = metadata_path.read_bytes()
+            if hashlib.sha256(original).hexdigest() != receipt.get("json_sha256"):
+                raise ValueError("Ordinary JSON no longer matches this run's output inventory")
+            data = json.loads(original)
+            data["book_info"].pop("multikey_file", None)
+            data["book_info"]["multikey_json_file"] = f"{RESULT_MULTIKEY_SUBDIRNAME}/{output_name}"
 
         # Retained debug builds may contain old staged ranges; never reuse them.
         safe_rm_tree(job.compile_dir / "ranges")
@@ -1650,6 +1668,8 @@ def step_multikey_ranges(
             job.compile_dir / "ranges", max_pages=cfg.multikey_max_pages_per_range,
             target_bytes=cfg.multikey_target_max_range_bytes, warn=range_warning,
         )
+        if resultlist.file_sha256(canonical) != pdf_sha256:
+            raise ValueError("Ordinary PDF no longer matches this run's output inventory")
         names = publish_package(staged_index, output_dir, canonical).names
         published = True
         for name in names:
@@ -1663,21 +1683,12 @@ def step_multikey_ranges(
         # JSON export, so it cannot overwrite this completed-package reference.
         # Replace its metadata last: a failed packaging step must not leave a
         # successful ordinary job advertising an uncommitted companion.
-        source_name = f"{build_job_basename(ordinary_job)}.json"
         json_sha256 = None
-        if cfg.json and f"{RESULT_TYPE_JSON}{RESULTLIST_SEPARATOR}{source_name}" in records:
-            json_dir = result_dir / RESULT_JSON_SUBDIRNAME
-            original = (json_dir / source_name).read_bytes()
-            receipt = resultlist.edition_records(lines, RESULT_TYPE_EDITION).get(canonical.name)
-            if receipt is not None and hashlib.sha256(original).hexdigest() != receipt.get("json_sha256"):
-                raise ValueError("Ordinary JSON no longer matches this run's output inventory")
-            data = json.loads(original)
-            data["book_info"].pop("multikey_file", None)
-            data["book_info"]["multikey_json_file"] = f"{RESULT_MULTIKEY_SUBDIRNAME}/{output_name}"
-            temporary = json_dir / f".{source_name}.tmp"
+        if metadata_path is not None:
+            temporary = metadata_path.with_name(f".{source_name}.tmp")
             write_text(temporary, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
             json_sha256 = resultlist.file_sha256(temporary)
-            os.replace(temporary, json_dir / source_name)
+            os.replace(temporary, metadata_path)
         resultlist.record_edition(RESULT_TYPE_EDITION_MULTIKEY, canonical.name,
                                   index_sha256=resultlist.file_sha256(staged_index),
                                   json_sha256=json_sha256)

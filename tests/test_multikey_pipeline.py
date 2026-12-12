@@ -105,6 +105,13 @@ class MultikeyPipelineTests(unittest.TestCase):
         basename = build_job_basename(job)
         return pipeline.step_multikey_ranges(ui, cfg, job, basename, ordinary_job, 5)
 
+    @staticmethod
+    def ordinary_receipt(pdf, metadata=None):
+        """Record the exact artifacts that a synthetic ordinary job produced."""
+        resultlist.record_edition(RESULT_TYPE_EDITION, pdf.name,
+                                  pdf_sha256=resultlist.file_sha256(pdf),
+                                  json_sha256=resultlist.file_sha256(metadata) if metadata else None)
+
     def write_manifest(self, job, payload=None):
         """Write compiler status; schema/content validation is mocked where needed."""
         basename = build_job_basename(job)
@@ -546,6 +553,7 @@ class MultikeyPipelineTests(unittest.TestCase):
         canonical = self.result / (build_job_basename(ordinary) + ".pdf")
         canonical.write_bytes(b"ordinary")
         resultlist.append_line(RESULT_TYPE_MAIN_PDF, canonical.name)
+        self.ordinary_receipt(canonical)
         with self.packaging() as (package, publish):
             publish.return_value = PublishedPackage([], False)
             for export_json in (False, True):
@@ -655,6 +663,7 @@ class MultikeyPipelineTests(unittest.TestCase):
                 canonical = self.result / (build_job_basename(ordinary) + ".pdf")
                 canonical.write_bytes(b"ordinary")
                 resultlist.append_line(RESULT_TYPE_MAIN_PDF, canonical.name)
+                self.ordinary_receipt(canonical)
                 self.ui.reset_mock()
                 try:
                     with self.packaging() as (package, publish), \
@@ -700,7 +709,8 @@ class MultikeyPipelineTests(unittest.TestCase):
                             package.assert_not_called()
                         fonts.assert_called_once()
                         lines = resultlist.lines()
-                        self.assertEqual([line for line in lines if not line.startswith(RESULT_TYPE_EDITION_MULTIKEY)],
+                        self.assertEqual([line for line in lines if not line.startswith(
+                            (RESULT_TYPE_EDITION, RESULT_TYPE_EDITION_MULTIKEY))],
                                          [f"{RESULT_TYPE_MAIN_PDF}\t{canonical.name}"])
                         self.assertEqual(canonical.name in resultlist.edition_records(lines, RESULT_TYPE_EDITION_MULTIKEY),
                                          status == statuses[0])
@@ -800,12 +810,15 @@ class MultikeyPipelineTests(unittest.TestCase):
                         return pipeline.CompilationResult(1, 11)
                     canonical.write_bytes(b"ordinary PDF")
                     resultlist.append_line(RESULT_TYPE_MAIN_PDF, canonical.name)
+                    metadata_path = None
                     if cfg.json:
                         directory = self.result / "json"
                         directory.mkdir(exist_ok=True)
                         name = build_job_basename(job) + ".json"
-                        (directory / name).write_text(json.dumps(metadata), encoding="utf-8")
+                        metadata_path = directory / name
+                        metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
                         resultlist.append_line(RESULT_TYPE_JSON, name)
+                    self.ordinary_receipt(canonical, metadata_path)
                     ordinary_finished.set()
                     return pipeline.CompilationResult(2, 9)
 
@@ -1171,6 +1184,7 @@ class MultikeyPipelineTests(unittest.TestCase):
             canonical = self.result / (build_job_basename(job) + ".pdf")
             canonical.write_bytes(b"ordinary")
             resultlist.append_line(RESULT_TYPE_MAIN_PDF, canonical.name)
+            self.ordinary_receipt(canonical)
             return pipeline.CompilationResult(0, 5)
 
         def publish(*args):
@@ -1210,6 +1224,7 @@ class MultikeyPipelineTests(unittest.TestCase):
                             canonical = self.result / (build_job_basename(job) + ".pdf")
                             canonical.write_bytes(b"ordinary")
                             resultlist.append_line(RESULT_TYPE_MAIN_PDF, canonical.name)
+                            self.ordinary_receipt(canonical)
                             finished.add(job)
                         return pipeline.CompilationResult(0, 5)
 
@@ -1296,6 +1311,7 @@ class MultikeyPipelineTests(unittest.TestCase):
             else:
                 canonical.write_bytes(b"ordinary")
                 resultlist.append_line(RESULT_TYPE_MAIN_PDF, canonical.name)
+                self.ordinary_receipt(canonical)
             return pipeline.CompilationResult(3, 5)
 
         with self.packaging() as (package, publish), \
@@ -1331,6 +1347,7 @@ class MultikeyPipelineTests(unittest.TestCase):
                         ordinary_json.write_text(original)
                         resultlist.append_line(RESULT_TYPE_MAIN_PDF, canonical.name)
                         resultlist.append_line(RESULT_TYPE_JSON, ordinary_json.name)
+                        self.ordinary_receipt(canonical, ordinary_json)
                     return pipeline.CompilationResult(3, 5, (
                         Diagnostic("TeX", "fonts", "Compiler font warning", occurrences=3),))
 
@@ -1375,6 +1392,8 @@ class MultikeyPipelineTests(unittest.TestCase):
         canonical = self.result / (build_job_basename(ordinary) + ".pdf")
         canonical.write_bytes(b"ordinary")
         resultlist.append_line(RESULT_TYPE_MAIN_PDF, canonical.name)
+        self.ordinary_receipt(canonical)
+        ordinary_records = resultlist.lines()
 
         def latex(*args, **kwargs):
             manifest.write_text('{"has_multikey_info": true, "multikey_info": {"songs": []}}')
@@ -1420,7 +1439,7 @@ class MultikeyPipelineTests(unittest.TestCase):
         self.assertEqual(error.exception.log_path, multikey.compile_dir / "07_multikey-ranges.log")
         self.assertIn("invalid range package", error.exception.log_path.read_text())
         self.assertEqual(error.exception.diagnostics, diagnostics)
-        self.assertEqual(resultlist.lines(), [f"{RESULT_TYPE_MAIN_PDF}\t{canonical.name}"])
+        self.assertEqual(resultlist.lines(), ordinary_records)
         lock = JobLock(multikey.compile_dir)
         lock.acquire()
         lock.release()

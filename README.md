@@ -294,6 +294,10 @@ You can also supply a single project directory or a single existing
 arguments override the configured book selection. Run
 `./ulsbs/ulsbs-compile --help` for all flags.
 
+Run only one build or deployment at a time per project, including builds with
+`--no-deploy`. If another invocation is active, wait for it to finish and retry.
+You can still compile multiple books and variants in parallel in one invocation.
+
 ### Main document filename conventions
 
 - `_NODEPLOY`: outputs from a main document containing this marker are never deployed.

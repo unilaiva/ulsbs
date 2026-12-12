@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Reject overlapping builds and deployments in the same project so ordinary
+  PDFs, MULTIKEY packages, and metadata cannot be mixed across invocations.
 - Report rejected editions as a failed deployment even when independent outputs
   publish, and keep the latest run inventory so `--deploy-last` can retry it.
 - Release temp space as each job succeeds, including in partial builds. Failed,

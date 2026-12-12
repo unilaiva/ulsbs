@@ -28,6 +28,8 @@ deploy
 # result directory (also symlink)
 result/
 result
+.ulsbs-run.lock
+.ulsbs-container.lock
 
 # result documents
 *.pdf

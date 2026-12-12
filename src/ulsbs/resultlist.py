@@ -13,7 +13,10 @@ from contextvars import ContextVar
 from functools import wraps
 import hashlib
 import json
+import os
 from pathlib import Path
+import shutil
+import tempfile
 from threading import RLock
 from typing import TYPE_CHECKING
 
@@ -241,6 +244,26 @@ def write_header(remove_existing_file: bool = True) -> None:
     append_line(RESULT_TYPE_INFO, f"Compilation started at: {started}")
 
 
+def _publish_inventory(dst_dir: Path, *, retire_previous: bool = False) -> None:
+    """Expose a complete inventory before retiring any predecessors."""
+    global _dir, _resultlist_file, _moved
+
+    ensure_dir(dst_dir)
+    destination = dst_dir.resolve() / _resultlist_filename
+    if destination != _resultlist_file:
+        with tempfile.TemporaryDirectory(prefix=".ulsbs-inventory-", dir=dst_dir) as stage:
+            staged = Path(stage) / destination.name
+            shutil.copyfile(_resultlist_file, staged)
+            os.replace(staged, destination)
+    _dir = dst_dir
+    _resultlist_file = destination
+    _moved = True
+    if retire_previous:
+        for file in resultfiles_in_dir(dst_dir):
+            if file.resolve() != destination:
+                file.unlink()
+
+
 @_synchronized
 def finalize(
     dst_dir: Path | None = None,
@@ -252,8 +275,6 @@ def finalize(
     """
 
     global _finalized
-    global _moved
-    global _dir, _resultlist_file
 
     if not _initialized:
         raise RuntimeError("resultlist not initialized. Call initialize() first.")
@@ -277,26 +298,14 @@ def finalize(
     _finalized = True
 
     if dst_dir is not None:
-        ensure_dir(dst_dir)
-        if delete_existing_resultlists_in_dst:
-            for file in resultfiles_in_dir(dst_dir):
-                if file.resolve() != _resultlist_file:
-                    file.unlink()
-        (dst_dir / _resultlist_filename).write_text(
-            _resultlist_file.read_text(encoding="utf-8"),
-            encoding="utf-8",
-        )
-        _dir = dst_dir
-        _resultlist_file = (dst_dir / _resultlist_filename).resolve()
-        _moved = True
+        _publish_inventory(dst_dir, retire_previous=delete_existing_resultlists_in_dst)
 
 
 @_synchronized
 def abort(dst_dir: Path | None = None) -> None:
     """Write the compilation abort message to the result file."""
 
-    global _finalized, _moved
-    global _dir, _resultlist_file
+    global _finalized
 
     if not _initialized:
         raise RuntimeError("resultlist not initialized. Call initialize() first.")
@@ -307,14 +316,7 @@ def abort(dst_dir: Path | None = None) -> None:
     _finalized = True
 
     if dst_dir is not None:
-        ensure_dir(dst_dir)
-        (dst_dir / _resultlist_filename).write_text(
-            _resultlist_file.read_text(encoding="utf-8"),
-            encoding="utf-8",
-        )
-        _dir = dst_dir
-        _resultlist_file = (dst_dir / _resultlist_filename).resolve()
-        _moved = True
+        _publish_inventory(dst_dir)
 
 
 @_synchronized

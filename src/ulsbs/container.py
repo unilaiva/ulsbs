@@ -201,10 +201,10 @@ def run_self_in_container(
     cfg: Config,
     passthrough_args: List[str],
     script_file: Path,
+    compiler_ticket: str = "",
 ) -> int:
     """Run the current CLI inside a container and return its exit code."""
 
-    unique_id = cfg.runtime.unique_id
     proj = cfg.runtime.project_paths
     container_rebuild = cfg.container_rebuild
     container_memory_gb = cfg.container_memory_gb
@@ -280,12 +280,13 @@ def run_self_in_container(
             "-e",
             "ULSBS_INTERNAL_RUNNING_IN_CONTAINER=true",
             "-e",
-            f"ULSBS_INTERNAL_UNIQUE_ID={unique_id}",
-            "-e",
             f"ULSBS_INTERNAL_PROJECT_ROOT_ON_HOST={proj.project_root}",
             "-e",
             f"ULSBS_INTERNAL_DEPLOY_DIR_ON_HOST={cfg.deploy_dir}",
         ]
+        if not shell_only:
+            env_args.extend(["-e", f"ULSBS_INTERNAL_UNIQUE_ID={cfg.runtime.unique_id}",
+                             "-e", f"ULSBS_INTERNAL_COMPILER_TICKET={compiler_ticket}"])
         if no_color_env is not None:
             env_args.extend(["-e", f"NO_COLOR={no_color_env}"])
         # VS Code forwards these pipes to an ANSI terminal. Preserve that

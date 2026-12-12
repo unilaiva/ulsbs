@@ -12,8 +12,10 @@ import argparse
 import os
 import re
 import time
+from contextlib import ExitStack
 from pathlib import Path
 from typing import List
+from uuid import uuid4
 
 import ulsbs.resultlist as resultlist
 
@@ -23,6 +25,7 @@ from .deploy import deploy_results
 from .container import run_self_in_container
 from .engine_assets import EngineAssets
 from .jobs import Job, build_job_queue, build_job_basename
+from .lock import ProjectLockError, project_run_lock
 from .oom import OOMBaseline, report_oom
 from .paths import ProjectPaths
 from .pipeline import require_tools, run_jobs_parallel
@@ -220,24 +223,6 @@ def print_run_summary(ui, cfg, result, jobs_count, elapsed_seconds):
 def _run_cli(ui: UI, assets: EngineAssets, argv: List[str] | None) -> int:
     """Inner implementation for main(); may raise KeyboardInterrupt."""
     started = time.perf_counter()
-    timings = Timings()
-
-    def post_compile() -> int:
-        """Return the status of any host-side deployment after a successful build."""
-        if cfg.runtime.in_container:
-            return 0
-        status = 0
-        if cfg.deploy and not cfg.shell:
-            resultlist.initialize(proj.result_dir, unique_id)
-            ui.plain("")
-            ui.start_spinner(ui.colorize("", ui.C_DGRAY))
-            try:
-                status = int(not deploy_results(ui=ui, cfg=cfg).successful)
-            finally:
-                # Restore the cursor even if deployment is interrupted or fails.
-                ui.stop_spinner()
-        ui.plain("")
-        return status
 
     ns = build_arg_parser(ui=ui).parse_args(argv)
 
@@ -348,8 +333,51 @@ def _run_cli(ui: UI, assets: EngineAssets, argv: List[str] | None) -> int:
         ui.plain("")
         return 1
 
+    try:
+        with ExitStack() as lease:
+            return _run_project(ui, assets, cfg, ns, argv, root_override_arg,
+                                explicit_doc_args, started, lease)
+    except ProjectLockError as error:
+        ui.error_line(str(error))
+        return 1
+
+
+def _run_project(ui: UI, assets: EngineAssets, cfg: Config, ns: argparse.Namespace,
+                 argv: List[str] | None, root_override_arg: str | None,
+                 explicit_doc_args: list[str], started: float, lease: ExitStack) -> int:
+    """Execute a configured invocation, acquiring ownership before its first mutation."""
+    proj = cfg.runtime.project_paths
+    unique_id = cfg.runtime.unique_id
+    timings = Timings()
+    pulling = cfg.pull and not cfg.runtime.in_container
+    delegating = cfg.use_container and not cfg.runtime.in_container
+    deploy_only = cfg.deploy_last or cfg.deploy_common
+    ticket = uuid4().hex if delegating and not cfg.shell and not deploy_only else ""
+    worker = os.environ.get("ULSBS_INTERNAL_COMPILER_TICKET", "") if cfg.runtime.in_container else ""
+
+    def acquire() -> None:
+        lease.enter_context(project_run_lock(proj.project_root, delegate=ticket, worker=worker))
+
+    def post_compile() -> int:
+        """Return the status of any host-side deployment after a successful build."""
+        if cfg.runtime.in_container:
+            return 0
+        status = 0
+        if cfg.deploy and not cfg.shell:
+            resultlist.initialize(proj.result_dir, unique_id)
+            ui.plain("")
+            ui.start_spinner(ui.colorize("", ui.C_DGRAY))
+            try:
+                status = int(not deploy_results(ui=ui, cfg=cfg).successful)
+            finally:
+                # Restore the cursor even if deployment is interrupted or fails.
+                ui.stop_spinner()
+        ui.plain("")
+        return status
+
     # Deploy-only modes use CWD as project root and are run outside container
-    if cfg.deploy_last or cfg.deploy_common:
+    if deploy_only:
+        acquire()
         mode_text = "Common files only" if cfg.deploy_common else "Latest results"
         ui.plain("")
         ui.plain(ui.colorize("Deploying existing files:", ui.C_WHITE))
@@ -388,7 +416,8 @@ def _run_cli(ui: UI, assets: EngineAssets, argv: List[str] | None) -> int:
         return status
 
     # Host-only git pull
-    if cfg.pull and not cfg.runtime.in_container:
+    if pulling:
+        acquire()
         if which("git") is None:
             raise SystemExit("'git' binary not found in PATH, but pull requested!")
         ui.git_line("Pulling remote changes (with rebase)...")
@@ -422,12 +451,20 @@ def _run_cli(ui: UI, assets: EngineAssets, argv: List[str] | None) -> int:
                 ui.warning_line("JSON export is disabled, but require-json-for-pdf-deploy is enabled. "
                                 "Songbook editions will not be deployed.")
 
+    if not pulling:
+        acquire()
+
     # Host-only temp dir setup
     if not cfg.runtime.in_container:
         setup_temp_dir(ui, cfg)
 
+    # An idle interactive shell is not a compiler. Commands launched from it
+    # acquire their own lease, just like commands launched from a host shell.
+    if cfg.shell:
+        lease.close()
+
     # Container (default) unless --no-container
-    if cfg.use_container and not cfg.runtime.in_container:
+    if delegating:
         passthrough = (argv if argv is not None else os.sys.argv[1:])
 
         # If a single directory or config file was used to select the project
@@ -452,6 +489,7 @@ def _run_cli(ui: UI, assets: EngineAssets, argv: List[str] | None) -> int:
                 cfg=cfg,
                 passthrough_args=list(passthrough),
                 script_file=Path(__file__),
+                compiler_ticket=ticket,
             )
         except Exception as ex:
             ui.error_line(f"Error: {ex}")

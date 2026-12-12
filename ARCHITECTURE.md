@@ -1442,8 +1442,29 @@ edition fails its companion without starting it.
 There is no global end-of-build packaging barrier: ready pairs can publish while
 unrelated compilations continue. Pool capacity still bounds active work, and
 workers never wait on other jobs, including with a single worker. Each phase
-uses the existing per-job lock; packaging reacquires it after compilation. No
-shared manifest-payload sink or additional locking mechanism is required.
+uses the existing per-job lock; packaging reacquires it after compilation.
+Before extraction, packaging checks the ordinary PDF and any inventoried JSON
+against the matching edition receipt. Page geometry alone cannot establish
+that the ordinary book and layered master came from the same run.
+
+One CLI invocation owns a project from before temp setup (or `--pull`) through
+result inventory publication and any host deployment. Deploy-only modes take
+the same lease; contention fails immediately. The host keeps `.ulsbs-run.lock`
+across container exit and deployment; a delegated compiler takes
+`.ulsbs-container.lock` in the same bind-mounted root and consumes a one-use
+ticket. An orphaned compiler still holding that lease blocks the next host
+before temp setup; the next host invalidates delayed starts with older tickets.
+Do not unlink these persistent lock files: the locks live on their inodes and
+the OS releases them when their owners exit. Opening a shell locks only its
+setup; CLI builds started from a shell take their own lease. Direct tool writes
+are not covered. The leases serialize a single project, not different projects
+that might share a system-temp root or a deployment destination.
+
+Completed and aborted inventories are staged on the result filesystem and
+renamed into place. Finalization retires predecessors only after the rename;
+`--deploy-last` still selects the newest visible inventory and retires older
+ones before attempting deployment. This is not a transaction for all result
+files: a hard stop can leave uninventoried artifacts.
 
 At the supplemental-score boundary, compilation returns a private resumable
 handoff and releases its executor worker. The suspended generator retains its

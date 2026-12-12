@@ -22,13 +22,15 @@ from unittest.mock import Mock, patch
 
 import pikepdf
 
-from ulsbs import resultlist
+from ulsbs import pipeline, resultlist
 from ulsbs.config import Config
 from ulsbs.constants import (
     RESULT_TYPE_EDITION, RESULT_TYPE_EDITION_MULTIKEY, RESULT_TYPE_JSON,
     RESULT_TYPE_MAIN_PDF, RESULT_TYPE_MULTIKEY_JSON, RESULT_TYPE_MULTIKEY_PDF,
 )
 from ulsbs.deploy import deploy_results
+from ulsbs.jobs import Job
+from ulsbs.lock import JobLock
 from ulsbs.multikey_publish import owned_ranges, publish_package, remove_legacy_outputs, remove_package
 
 
@@ -58,6 +60,71 @@ class PackagePublicationTests(unittest.TestCase):
 
         return package_ranges(self.master, self.canonical, self.manifest,
                               self.root / directory, max_pages=pages)
+
+    def test_companion_rejects_another_runs_canonical_with_identical_geometry(self):
+        result_dir = self.root / "result"
+        json_dir = result_dir / "json"
+        json_dir.mkdir(parents=True)
+        document = self.root / "Book_A5.tex"
+        ordinary = Job(document, document.stem, "default", self.root / "ordinary")
+        companion = Job(document, document.stem, "default", self.root, multikey=True)
+        manifest = self.root / f"{self.master.stem}.ulsbs-multikey.json"
+        manifest.write_text(json.dumps(self.manifest))
+        canonical = result_dir / self.canonical.name
+        metadata = json_dir / f"{canonical.stem}.json"
+        metadata.write_text('{"book_info": {"title": "Run A"}}')
+        original_metadata = metadata.read_bytes()
+        shutil.copyfile(self.canonical, canonical)
+        resultlist.initialize(result_dir, "run-a")
+        self.addCleanup(resultlist.delete)
+        resultlist.append_line(RESULT_TYPE_MAIN_PDF, canonical.name)
+        resultlist.append_line(RESULT_TYPE_JSON, metadata.name)
+        resultlist.record_edition(RESULT_TYPE_EDITION, canonical.name, variant="default",
+                                  pdf_sha256=resultlist.file_sha256(canonical),
+                                  json_sha256=resultlist.file_sha256(metadata))
+        ordinary_records = resultlist.lines()
+
+        # A is paused after its ordinary job committed and released its lock.
+        # B can take that lock and publish its PDF before exporting its JSON.
+        lock = JobLock(ordinary.compile_dir)
+        lock.acquire(owner="run-b")
+        try:
+            with pikepdf.open(self.canonical) as pdf:
+                pdf.pages[0].Contents = pdf.make_stream(b"0 0 10 10 re f\n")
+                pdf.save(canonical, deterministic_id=True)
+        finally:
+            lock.release()
+        with pikepdf.open(self.canonical) as a, pikepdf.open(canonical) as b:
+            self.assertEqual([list(page.MediaBox) for page in a.pages],
+                             [list(page.MediaBox) for page in b.pages])
+        self.assertNotEqual(resultlist.file_sha256(self.canonical), resultlist.file_sha256(canonical))
+
+        cfg = replace(Config(), json=True,
+                      runtime=SimpleNamespace(project_paths=SimpleNamespace(result_dir=result_dir)))
+        with self.assertRaisesRegex(pipeline.CompileError, "Ordinary PDF no longer matches"):
+            pipeline.step_multikey_ranges(Mock(), cfg, companion, self.master.stem, ordinary, 1)
+        self.assertFalse(list((result_dir / "multikey").glob("*")))
+        self.assertEqual(metadata.read_bytes(), original_metadata)
+        self.assertEqual(resultlist.lines(), ordinary_records)
+
+        # Restoring A's canonical is not enough if B also overwrote the JSON.
+        shutil.copyfile(self.canonical, canonical)
+        metadata.write_text('{"book_info": {"title": "Run B"}}')
+        with self.assertRaisesRegex(pipeline.CompileError, "Ordinary JSON no longer matches"):
+            pipeline.step_multikey_ranges(Mock(), cfg, companion, self.master.stem, ordinary, 1)
+        self.assertFalse(list((result_dir / "multikey").glob("*")))
+        self.assertEqual(resultlist.lines(), ordinary_records)
+
+        metadata.write_bytes(original_metadata)
+        index, _ = pipeline.step_multikey_ranges(Mock(), cfg, companion, self.master.stem, ordinary, 1)
+        self.assertEqual(json.loads(index.read_text())["canonical"]["sha256"],
+                         resultlist.file_sha256(self.canonical))
+        book = json.loads(metadata.read_text())["book_info"]
+        self.assertEqual(book["title"], "Run A")
+        self.assertEqual(book["multikey_json_file"], f"multikey/{index.name}")
+        receipt = resultlist.edition_records(resultlist.lines(), RESULT_TYPE_EDITION_MULTIKEY)[canonical.name]
+        self.assertEqual(receipt["index_sha256"], resultlist.file_sha256(index))
+        self.assertEqual(receipt["json_sha256"], resultlist.file_sha256(metadata))
 
     def test_index_last_stale_inventory_cleanup_and_unchanged_files(self):
         first = self.package(1)
