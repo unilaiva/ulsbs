@@ -1,15 +1,21 @@
 # SPDX-FileCopyrightText: 2016-2026 Lari Natri <lari.natri@iki.fi>
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Focused song lyric extraction tests."""
+"""Focused song metadata export and lyric extraction tests."""
 
 from __future__ import annotations
 
-import unittest
 import json
+import unittest
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
-from ulsbs.songdb import BookInfo, SongbookData, _extract_lyrics_from_song_block
+from ulsbs.songdb import (
+    BookInfo,
+    SongbookData,
+    _extract_lyrics_from_song_block,
+    build_song_database,
+)
 
 
 class SongbookJsonTests(unittest.TestCase):
@@ -19,6 +25,59 @@ class SongbookJsonTests(unittest.TestCase):
         self.assertIs(data["has_multikey_info"], False)
         self.assertIsNone(data["multikey_info"])
         self.assertEqual(data["book_info"]["maintitle"], "Book")
+
+    def test_only_exact_uncommented_endsong_terminates_metadata(self) -> None:
+        false_ends = {
+            "comment": r"% \endsong",
+            "longer command": r"\endsongExtra",
+            "escaped backslash": r"\\endsong",
+            "comment after a line break": r"\\% \endsong",
+            "comment and longer command": "% \\endsong\n\\endsongExtra",
+        }
+        header = r"\beginsong{Boundary}[id={boundary}]"
+        next_header = r"\beginsong{Next}[id={next}]"
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "book.tex"
+            for case, false_end in false_ends.items():
+                with self.subTest(case=case):
+                    source = (
+                        f"% \\beginsong{{Commented out}}\n{header}\n"
+                        f"\\beginverse\nFirst\n\\endverse\n{false_end}\n"
+                        "\\beginverse\nSecond\n\\endverse\n"
+                        "\\begintranslation[EN]\nLater translation\n\\endtranslation\n"
+                        "\\audio{https://example.test/song.mp3}\n"
+                        # Escaped percent does not hide the real terminator.
+                        "\\% \\endsong% trailing comment\n"
+                        "\\audio{https://example.test/book.mp3}\n"
+                        f"{next_header}\n\\beginverse\nNext song\n\\endverse\n\\endsong"
+                    )
+                    path.write_text(source, encoding="utf-8")
+                    database = build_song_database(path, [], plain_lowercase_lyrics=True)
+                    data = json.loads(database.to_json())
+                    song, following = data["songs_without_chapter"]
+                    self.assertEqual(song["lyrics"], [["First"], ["Second"]])
+                    self.assertEqual(song["lyrics_plain_lowercase"], "first\n\nsecond")
+                    self.assertEqual(song["translations"], [
+                        {
+                            "language": "en",
+                            "lyrics": [["Later translation"]],
+                            "lyrics_plain_lowercase": "later translation",
+                        },
+                    ])
+                    self.assertEqual(
+                        [link["url"] for link in song["audio_links"]],
+                        ["https://example.test/song.mp3"],
+                    )
+                    self.assertEqual(
+                        [link["url"] for link in data["book_info"]["audio_links"]],
+                        ["https://example.test/book.mp3"],
+                    )
+                    self.assertEqual(following["lyrics"], [["Next song"]])
+                    for entry, expected in zip(database.songs_without_chapter, (header, next_header)):
+                        start = source.index(expected)
+                        self.assertEqual(entry.beginsong_start, start)
+                        self.assertEqual(entry.beginsong_header_end, start + len(expected))
+                        self.assertEqual(entry.beginsong_line, source.count("\n", 0, start) + 1)
 
 
 class VerseExtractionTests(unittest.TestCase):

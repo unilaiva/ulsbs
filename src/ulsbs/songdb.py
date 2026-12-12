@@ -960,6 +960,10 @@ class SongbookData:
 _INPUT_MACROS = ("\\input", "\\include")
 _CHAPTER_MACROS = ("\\ulMainChapter", "\\chapter", "\\ulSongChapter")
 
+# Consume comments and the two control symbols that could otherwise start a
+# false match: \% (literal percent) and \\ (line break).
+_SONG_END_TOKENS = re.compile(r"\\(?:[%\\]|(?P<terminator>endsong))|%[^\r\n]*")
+
 # Macros whose braced argument should be preserved in lyrics (name without
 # leading backslash). For these, the macro name and braces are stripped but
 # the inner text is kept.
@@ -2516,10 +2520,13 @@ def build_song_database(
                     i += len("\\beginsong")
                     continue
 
-                # Find matching \endsong from after the header
-                end_idx = src.find("\\endsong", i_after_header)
-                if end_idx == -1:
-                    end_idx = n
+                # The outer scanner skips comments, but this search jumps over
+                # the body. Scan its tokens without rewriting source offsets.
+                end_idx = i_after_end = n
+                for token in _SONG_END_TOKENS.finditer(src, i_after_header):
+                    if token["terminator"] and (token.end() == n or not src[token.end()].isalpha()):
+                        end_idx, i_after_end = token.span()
+                        break
                 raw_block = src[song_start:end_idx]
 
                 current_song_in_progress = True
@@ -2535,7 +2542,7 @@ def build_song_database(
                 )
                 current_song_in_progress = None
 
-                i = end_idx + len("\\endsong") if end_idx < n else n
+                i = i_after_end
                 continue
 
             # Default: skip this backslash and continue

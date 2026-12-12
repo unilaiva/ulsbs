@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep later verses, translations and audio links in metadata exports when a
+  song contains a commented `\endsong` or a longer command with that prefix.
 - Replace sources atomically in syntax-v1 migration and interactive song-ID
   creation, preserving line endings and permissions. Refuse invalid UTF-8 and
   stale edits. V1 refuses symlinks; ID creation allows in-project links and
