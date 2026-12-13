@@ -48,6 +48,7 @@ The main entry points for extending or debugging the engine are:
 | Document class and author-overridable styles | `src/ulsbs/assets/tex/ulsbs-songbook.cls`, `src/ulsbs/assets/tex/ulsbs.sty` |
 | Variant presets and lifecycle | `src/ulsbs/assets/tex/ulsbs-variant-*.code.tex`, `ulsbs-variants.code.tex` |
 | CLI and public configuration | `src/ulsbs/cli.py`, `src/ulsbs/config.py`, `ulsbs-config-example.toml` |
+| Resource policy and container launch | `src/ulsbs/runtime.py`, `src/ulsbs/container.py` |
 | Build orchestration and jobs | `src/ulsbs/pipeline.py`, `src/ulsbs/jobs.py` |
 | Warning parsing and reporting | `src/ulsbs/diagnostics.py`, `src/ulsbs/pipeline.py` |
 | Range extraction and validation | `src/ulsbs/multikey_ranges.py` |
@@ -72,6 +73,38 @@ host redirection. Without the flag, `NO_COLOR` remains color-only. The VS Code
 extension forwards build output directly to an ANSI terminal, so it sets
 `ULSBS_INTERNAL_TERMINAL_OUTPUT=1` and `TERM` for the compiler. Container
 delegation forwards both without requesting a container TTY for those pipes.
+
+### Compiler configuration and invocation
+
+`cli.py` classifies parsed positionals as a project selector or explicit source
+documents. `config.py` parses TOML, environment overrides and parsed CLI choices
+separately. Every TOML table is validated before precedence can hide errors.
+`merge_config` applies defaults, flat TOML, selected ancestors and profile,
+environment, CLI, then quick-mode derivations. `MergedConfig.sources` records
+the winning layer per key, or the contributing layers for a merged array.
+Neither parsing nor merging globs files or probes system resources.
+
+`resolve_config_paths` checks the effective inputs for the selected mode. A
+compile uses explicit documents instead of configured source patterns when
+provided; otherwise patterns are relative to the config directory. Deploy-only
+modes still validate TOML and host publication paths, but do not require the
+original sources or media READMEs. They skip compiler planning, resource probes,
+tool checks and temp setup. Common deploy inputs belong to the host.
+`jobs.py` plans and checks collisions from the selected sources, variants, output
+switches and temp path, without consulting runtime state or writing output.
+`runtime.py` derives worker and container limits from the resource observations
+of the process that uses them; the CLI orchestrates setup under the project lease.
+
+The host serializes parsed options (not the original argument text), followed
+by the exact selected documents relative to the project root. The delegated
+worker uses the mounted root and validates that document list rather than
+re-expanding host globs or discovering a nested project. The caller's spelling
+of a project selector never reaches the worker as a positional argument.
+Keep the lexical source path when it is a symlink: a relative in-tree target
+is reachable through the project bind, and an external source target gets a
+file-level bind at the selected source's container path. The resolved temp bind
+is separate. See [build jobs and publication](#build-jobs-and-publication) for
+the locking, delegation and temp ownership contract.
 
 ## Song Engine
 

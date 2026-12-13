@@ -1506,7 +1506,7 @@ def review_config_text(text: str) -> Result:
     paths and creates runtime state). This is not general config validation and
     never infers selection from songbooks or converts removed category settings.
     """
-    from ..config import _resolve_profile_data
+    from ..config import merge_profile_layers
     from ..variants import validate_variant_names
 
     plan = _EditPlan(text)
@@ -1576,7 +1576,7 @@ def review_config_text(text: str) -> Result:
     if not plan.diagnostics:
         for name in profiles:
             try:
-                _resolve_profile_data(profile=name, flat=config, profiles=profiles)
+                merge_profile_layers(config, profiles, profile=name)
             except (TypeError, ValueError, RecursionError) as exc:
                 path = ("profiles", name)
                 anchor = path + ("merge_keys",) if "merge_keys" in profiles[name] else path + ("inherit_from",)

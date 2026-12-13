@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 """
-Load, merge, and validate configuration.
+Parse and merge compiler settings, then resolve paths for the selected mode.
 This file is part of the 'ulsbs' package.
 """
 
@@ -11,33 +11,17 @@ from __future__ import annotations
 import os
 import re
 import glob
-import math
 import tomllib
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Dict, Iterable, Mapping, Tuple, Set
 
-from .constants import CONFIG_FILENAME, COVERIMAGE_HEIGHT, ASSUMED_OS_MEM_GB, ASSUMED_JOB_MEM_GB, DEPLOY_DIRNAME
+from .constants import CONFIG_FILENAME, COVERIMAGE_HEIGHT, DEPLOY_DIRNAME
+from .paths import ProjectPaths
+from .runtime import Runtime, derive_runtime_policy
 from .ui import UI
-from .util import SystemInfo, system_info
+from .util import system_info
 from .variants import validate_variant_names
-
-
-# NOTE: We only import the type to avoid runtime dependency cycles
-try:
-    from .paths import ProjectPaths  # type: ignore
-except Exception:  # pragma: no cover
-    ProjectPaths = Any  # fallback for type checking in isolation
-
-
-@dataclass(frozen=True)
-class Runtime:
-    """Runtime-only values detected/created by the CLI."""
-
-    project_paths: ProjectPaths
-    in_container: bool
-    unique_id: str
-    system_info: SystemInfo
 
 
 @dataclass(frozen=True)
@@ -72,7 +56,7 @@ class Config:
     # General
     profile: str = "default"
     config_path: Path = Path(CONFIG_FILENAME)
-    config_dir: Path = Path(".").resolve()
+    config_dir: Path = field(default_factory=Path.cwd)
 
     # Execution
     use_container: bool = True
@@ -152,6 +136,11 @@ class Config:
     # Runtime-only section
     runtime: Runtime | None = None
 
+    @property
+    def deploy_only(self) -> bool:
+        """Whether the invocation publishes without running the compiler."""
+        return self.deploy_last or self.deploy_common
+
 
 # Global config retrieving
 # ========================
@@ -175,7 +164,7 @@ _WILDCARD_RE = re.compile(r"[*?\[]")  # simple check for any glob meta
 
 
 def _to_bool_env(v: str | None) -> bool | None:
-    """Convert env var string to bool, or None if unset/invalid."""
+    """Convert env var string to bool, or None if unset."""
     if v is None:
         return None
     return v.strip().lower() in _BOOL_TRUE
@@ -186,12 +175,10 @@ def _to_int_env(v: str | None) -> int | None:
     if v is None:
         return None
     try:
-        i = int(v.strip())
-        if i < 1:
-            raise ValueError
-        return i
-    except Exception:
+        i = int(v)
+    except ValueError:
         return None
+    return i if i > 0 else None
 
 
 def _clamp(v: Any, lo: int, hi: int, name: str | None = None) -> int:
@@ -209,53 +196,6 @@ def _clamp(v: Any, lo: int, hi: int, name: str | None = None) -> int:
     if i > hi:
         return hi
     return i
-
-
-def _deep_merge(a: Dict[str, Any], b: Dict[str, Any]) -> Dict[str, Any]:
-    """Recursively merge dicts; values in b override/extend those in a."""
-    out = dict(a)
-    for k, v in b.items():
-        if k in out and isinstance(out[k], dict) and isinstance(v, dict):
-            out[k] = _deep_merge(out[k], v)
-        else:
-            out[k] = v
-    return out
-
-
-def _deep_merge_with_array_concat(
-    a: Dict[str, Any], b: Dict[str, Any], merge_keys: Set[str]
-) -> Dict[str, Any]:
-    """
-    Like _deep_merge, but for keys in merge_keys, merge arrays by
-    concatenation, preserving order and adding only new items.
-
-    - Non-dicts and keys not in merge_keys are replaced.
-    - For merge_keys, both parent and child must be arrays; otherwise error.
-    """
-    out = dict(a)
-    for k, v in b.items():
-        if k in out and isinstance(out[k], dict) and isinstance(v, dict):
-            out[k] = _deep_merge_with_array_concat(out[k], v, merge_keys)
-        else:
-            if k in merge_keys:
-                if not isinstance(v, (list, tuple)):
-                    raise ValueError(f"merge-keys includes {k!r} but its value is not an array")
-                base_val = out.get(k)
-                if base_val is None:
-                    out[k] = list(v)
-                else:
-                    if not isinstance(base_val, (list, tuple)):
-                        raise ValueError(
-                            f"merge-keys includes {k!r} but the inherited value is not an array"
-                        )
-                    merged_list = list(base_val)
-                    for item in v:
-                        if item not in merged_list:
-                            merged_list.append(item)
-                    out[k] = merged_list
-            else:
-                out[k] = v
-    return out
 
 
 def _normalize_keys(d: Dict[str, Any]) -> Dict[str, Any]:
@@ -278,9 +218,7 @@ def _ensure_known_keys(scope: str, data: Dict[str, Any], allowed: Set[str]) -> N
         raise ValueError(f"Unknown keys in {scope}: {unknown}")
 
 
-def _expand_patterns(
-    patterns: Iterable[str], base_dir: Path, must_exist: bool = True
-) -> Tuple[Path, ...]:
+def _expand_patterns(patterns: Iterable[str], base_dir: Path) -> Tuple[Path, ...]:
     """
     Expand ?, * and normal paths relative to base_dir (unless absolute).
     Return absolute, deduplicated, sorted paths. Raise if a pattern
@@ -304,18 +242,18 @@ def _expand_patterns(
 
         if _WILDCARD_RE.search(raw):
             matches = glob.glob(pattern_str, recursive=True)
-            if must_exist and not matches:
+            if not matches:
                 raise FileNotFoundError(
                     f"Pattern matched no files: {raw!r} (resolved from {pattern_str})"
                 )
             for m in matches:
                 p = Path(m).resolve()
-                if must_exist and not p.is_file():
+                if not p.is_file():
                     raise FileNotFoundError(f"Pattern includes non-file: {m!r}")
                 results.add(p)
         else:
             p = pattern_path.resolve()
-            if must_exist and not p.is_file():
+            if not p.is_file():
                 raise FileNotFoundError(f"File not found: {raw!r} (resolved to {p})")
             results.add(p)
 
@@ -408,68 +346,47 @@ def _expand_songbook_patterns(
     return tuple(sorted(results))
 
 
-def _resolve_single_file_setting(
-    raw: Any,
-    *,
-    base_dir: Path,
-    must_exist: bool = True,
-    allow_absolute: bool = False,
-) -> Path:
-    """
-    Resolve a single file setting relative to base_dir.
-
-    - raw must be a non-empty string
-    - absolute paths are disallowed by default (allow_absolute=False)
-    - wildcards are not allowed
-    - returns an absolute Path
-    - validates existence if must_exist=True
-    """
-    if not isinstance(raw, str):
-        raise ValueError("Expected a string for single-file setting")
+def _readme_path(raw: str) -> Path:
+    """Parse the relative, literal path of a media README without touching disk."""
     s = raw.strip()
     if not s:
         raise ValueError("Single-file setting cannot be empty")
-    if os.path.isabs(s) and not allow_absolute:
+    if os.path.isabs(s):
         raise ValueError("Absolute paths are not allowed for this setting")
     if _WILDCARD_RE.search(s):
         raise ValueError("Wildcards are not allowed for this setting")
-    p = (base_dir / s) if not os.path.isabs(s) else Path(s)
-    p = p.resolve()
-    if must_exist and not p.is_file():
+    return Path(s)
+
+
+def _resolve_single_file_setting(raw: str, *, base_dir: Path) -> Path:
+    """Resolve a configured README and require it to exist in this environment."""
+    p = (base_dir / _readme_path(raw)).resolve()
+    if not p.is_file():
         raise FileNotFoundError(f"File not found: {raw!r} (resolved to {p})")
     return p
 
 
-def _resolve_dir_setting(
-    raw: Any,
-    *,
-    base_dir: Path,
-    must_exist: bool = True,
-    name: str = "directory",
-) -> Path:
-    """Resolve a directory path relative to base_dir.
-
-    - raw must be a non-empty string
-    - wildcards are not allowed
-    - relative paths are resolved against base_dir
-    - when must_exist=True, the path must exist and be a directory
-    """
+def _deploy_path(raw: Any) -> Path:
+    """Parse a literal deploy directory path without requiring it to exist."""
     if not isinstance(raw, str):
-        raise ValueError(f"Expected a string for {name} path")
+        raise ValueError("Expected a string for deploy_dir path")
     s = raw.strip()
     if not s:
-        raise ValueError(f"{name} path cannot be empty")
+        raise ValueError("deploy_dir path cannot be empty")
     if _WILDCARD_RE.search(s):
-        raise ValueError(f"Wildcards are not allowed for {name}")
-    p = Path(s)
-    if not p.is_absolute():
-        p = base_dir / p
-    p = p.resolve()
-    if must_exist:
+        raise ValueError("Wildcards are not allowed for deploy_dir")
+    return Path(s)
+
+
+def _resolve_deploy_dir(raw: str, *, project_root: Path, in_container: bool) -> Path:
+    """Require explicit destinations on the publishing host, not in the worker."""
+    p = project_root / _deploy_path(raw)
+    if not in_container:
+        p = p.resolve()
         if not p.exists():
-            raise FileNotFoundError(f"{name} directory not found: {p}")
+            raise FileNotFoundError(f"deploy_dir directory not found: {p}")
         if not p.is_dir():
-            raise NotADirectoryError(f"{name} path is not a directory: {p}")
+            raise NotADirectoryError(f"deploy_dir path is not a directory: {p}")
     return p
 
 
@@ -587,17 +504,18 @@ _FILE_BOOLEAN_KEYS = {
     "multikey_lilypond_scores",
     "verbose",
 }
-_FILE_PATH_ARRAY_KEYS = {
-    "songbooks",
+_COMMON_DEPLOY_KEYS = (
     "common_deploy_icons",
     "common_deploy_social_images",
     "common_deploy_metadata",
     "common_deploy_other",
-}
+)
+_README_KEYS = ("mididir_readme_file", "audiodir_readme_file")
+_FILE_PATH_ARRAY_KEYS = {"songbooks", *_COMMON_DEPLOY_KEYS}
 _FILE_VALUE_TYPES = {
     **dict.fromkeys(_FILE_BOOLEAN_KEYS | {f"no_{key}" for key in _FILE_BOOLEAN_KEYS}, ((bool,), "a boolean")),
     **dict.fromkeys(_FILE_PATH_ARRAY_KEYS, ((list,), "an array of strings")),
-    **dict.fromkeys(("deploy_dir", "mididir_readme_file", "audiodir_readme_file"), ((str,), "a string path")),
+    **dict.fromkeys(("deploy_dir", *_README_KEYS), ((str,), "a string path")),
     **dict.fromkeys(("max_log_lines", "cover_image_height"), ((int,), "an integer")),
     **dict.fromkeys(
         ("multikey_max_pages_per_range", "multikey_target_max_range_bytes"), ((int,), "a positive integer")
@@ -648,6 +566,15 @@ def _validate_file_table(scope: str, data: Dict[str, Any], *, is_profile: bool =
                 raise ValueError(f"In {scope}: {exc}") from exc
         if not valid:
             raise ValueError(f"{key.replace('_', '-')} must be {expected} in {scope}")
+        try:
+            if key in _FILE_PATH_ARRAY_KEYS and any(not item.strip() for item in value):
+                raise ValueError("Empty file pattern in configuration")
+            if key in _README_KEYS:
+                _readme_path(value)
+            elif key == "deploy_dir":
+                _deploy_path(value)
+        except ValueError as exc:
+            raise ValueError(f"In {scope}, {key.replace('_', '-')}: {exc}") from exc
 
     out = dict(data)
     for alias in (key for key in data if key.startswith("no_")):
@@ -696,480 +623,263 @@ def _split_flat_and_profiles(
     return flat, profs
 
 
-def _resolve_profile_data(
+def parse_toml_layer(path: Path) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
+    """Read TOML and validate declarations in every table before any override."""
+    flat, profiles = _split_flat_and_profiles(_load_toml(path))
+    return _validate_file_table("flat config", flat), {
+        name: _validate_file_table(f"profile '{name}'", data, is_profile=True)
+        for name, data in profiles.items()
+    }
+
+
+def _profile_layers(
     *,
     profile: str,
-    flat: Dict[str, Any],
     profiles: Dict[str, Dict[str, Any]],
-) -> Dict[str, Any]:
-    """
-    Build the effective per-profile dict, treating 'flat' as the root/base of
-    the inheritance tree:
-      flat -> ancestor profiles (if any) -> this profile
-
-    Array merge semantics are controlled by each child profile's merge-keys.
-    """
-    if not profiles:
-        # If no profiles at all, pretend there's an empty 'default'
-        profiles = {"default": {}}
-
-    if "default" not in profiles:
-        # Create a default profile (empty)
-        profiles = dict(profiles)
-        profiles["default"] = {}
-
-    seen: Set[str] = set()
-
-    def rec(name: str) -> Dict[str, Any]:
-        """Resolve a profile's inheritance and merge policy, rejecting cycles."""
+) -> Iterable[tuple[str, dict[str, Any], set[str]]]:
+    """Yield the selected profile's ancestors first, followed by the profile."""
+    profiles = {"default": {}, **profiles}
+    seen: set[str] = set()
+    layers = []
+    while True:
+        if not isinstance(profile, str):
+            raise ValueError("inherit-from must be a string")
+        name = profile.replace("-", "_")
         if name in seen:
-            raise ValueError(f"Inheritance cycle detected at profile '{name}'")
+            raise ValueError(f"Inheritance cycle detected at profile '{profile}'")
         if name not in profiles:
-            # Only 'default' is implicitly allowed/created; all others must exist
-            raise ValueError(f"Profile '{name}' not found in configuration")
+            raise ValueError(f"Profile '{profile}' not found in configuration")
         seen.add(name)
         data = dict(profiles[name])
+        merge_keys = {key.replace("-", "_") for key in data.pop("merge_keys", [])}
         parent = data.pop("inherit_from", None)
-        # Per-profile merge policy: a list of keys whose array values should be merged
-        merge_keys_set = {key.replace("-", "_") for key in data.pop("merge_keys", [])}
-        if parent:
-            base = rec(parent)
-        else:
-            base = dict(flat)
-        return _deep_merge_with_array_concat(base, data, merge_keys_set)
-
-    eff = rec(profile)
-    return eff
+        layers.append((f"profile '{name}'", data, merge_keys))
+        if not parent:
+            break
+        profile = parent
+    return reversed(layers)
 
 
-# Build config
-# ============
+# CLI and environment layers
+# ==========================
+
+# argparse destinations mapped to their configuration meaning when present.
+# The forwarding boundary also uses these names; help and grammar stay in cli.py.
+CLI_SWITCHES = {
+    **{key: (key, True) for key in (
+        "container_rebuild", "shell", "pull", "sequential", "quick", "verbose",
+        "midifiles_allow_for_optional_variants", "audiofiles_allow_for_optional_variants",
+        "fast_audio_encode", "deploy_last", "deploy_common",
+    )},
+    "require_song_ids": ("multikey_require_song_ids", True),
+    "keep_temp": ("clean_temp", False),
+    "no_container": ("use_container", False),
+    "no_deploy": ("deploy", False),
+    "no_printouts": ("create_printouts", False),
+    "no_coverimage": ("coverimage", False),
+    "no_json": ("json", False),
+    "no_midi": ("midifiles", False),
+    "no_audio": ("audiofiles", False),
+    "no_multikey": ("multikey_books", False),
+}
+CLI_VALUE_OPTIONS = ("container_engine", "max_parallel", "max_log_lines", "variants", "deploy_dir")
 
 
-def _worker_budget(
-    info: SystemInfo, memory_available: float, container_cap_gb: int | None
-) -> tuple[float, float | None, int]:
-    """Return effective GiB, usable CPUs (possibly fractional), and auto workers."""
-    caps = [memory_available]
-    if info.memory_limit_bytes is not None:
-        caps.append(info.memory_limit_bytes / (1024**3))
-    if container_cap_gb is not None:
-        caps.append(container_cap_gb)
-    memory_budget = min(caps)
-
-    cpu_capacity = min(
-        (value for value in (info.cpu_threads, info.cpu_quota) if value is not None),
-        default=None,
-    )
-    # Leave one CPU slot free as before, but always allow one worker. Unknown
-    # capacity keeps the historical 32-worker ceiling; one CPU is not unknown.
-    cpu_workers = 32 if cpu_capacity is None else max(1, math.ceil(cpu_capacity) - 1)
-    memory_workers = max(1, int(memory_budget / ASSUMED_JOB_MEM_GB))
-    return memory_budget, cpu_capacity, min(cpu_workers, memory_workers)
-
-
-def build_config(
-    *,
-    args_ns: Any | None,
-    config_path: str | Path,
-    profile: str = "default",
-    env: Mapping[str, str] = os.environ,
-    runtime_project_paths: ProjectPaths,
-    runtime_in_container: bool,
-    runtime_unique_id: str,
-    ui: UI | None = None,
-) -> Config:
-    """
-    Build a validated Config by merging defaults, file, profiles, env, and
-    CLI args (in that order). Applies quick-mode tweaks last.
-
-    - Resolves file patterns relative to config_dir; validates existence.
-    - CLI files, if given, override selection and must exist.
-    """
-    cfg_path = Path(config_path).resolve()
-    raw = _load_toml(cfg_path)
-    flat_raw, profiles_raw = _split_flat_and_profiles(raw)
-
-    # Validate declarations (even in unused profiles), then resolve aliases
-    # per table so a descendant's positive setting can override a negation.
-    flat = _validate_file_table("flat config", flat_raw)
-    profiles = {
-        name: _validate_file_table(f"profile '{name}'", data, is_profile=True)
-        for name, data in profiles_raw.items()
-    }
-    prof_eff = _resolve_profile_data(profile=profile, flat=flat, profiles=profiles)
-    project_root = Path(runtime_project_paths.project_root)
-
-    # Start from defaults
-    conf = Config(
-        profile=profile,
-        config_path=cfg_path,
-        config_dir=cfg_path.parent,
-        deploy_dir=project_root / DEPLOY_DIRNAME,
-    )
-
-    # Merge: defaults -> file (effective profile already includes flat and parents)
-    file_over: Dict[str, Any] = dict(prof_eff)
-    if "variants" in file_over and file_over["variants"] != "all":
-        file_over["variants"] = validate_variant_names(",".join(file_over["variants"]))
-
-    # Complex/structured settings that exist only in the config file
-    if "modified_cover_png" in file_over:
-        file_over["modified_cover_png"] = _parse_modified_cover_png_rules(
-            file_over["modified_cover_png"]
-        )
-
-    # Keep the existing TOML fallback: an explicit clean-temp wins across tables.
-    if "keep_temp" in file_over:
-        file_over.setdefault("clean_temp", not file_over.pop("keep_temp"))
-    if "sequential" in file_over:
-        # Apply after we know max_parallel, but record intent here
-        file_over["_sequential_flag"] = file_over.pop("sequential")
-
-    # Environment overrides (simple scalars only; concurrency/memory handled separately below)
-    env_max_parallel = _to_int_env(env.get("ULSBS_MAX_PARALLEL"))
-
-    env_container_mem_raw = env.get("ULSBS_MAX_CONTAINER_MEM_GB")
-    env_container_mem_gb = _to_int_env(env_container_mem_raw)
-
-    # A nonpositive value skips the engine memory flags, but any detected
-    # cgroup limit still applies to automatic workers.
-    env_container_mem_unlimited = False
-    if env_container_mem_raw is not None:
-        try:
-            env_container_mem_unlimited = int(env_container_mem_raw.strip()) <= 0
-        except Exception:
-            env_container_mem_unlimited = False
-
-    env_over = {
+def parse_env_layer(env: Mapping[str, str]) -> dict[str, Any]:
+    """Parse optional overrides; unusable numeric requests retain automatic sizing."""
+    try:
+        cap = int(env.get("ULSBS_MAX_CONTAINER_MEM_GB", ""))
+    except ValueError:
+        cap = None
+    values = {
         "use_system_tmp": _to_bool_env(env.get("ULSBS_USE_SYSTEM_TMP_FOR_TEMP")),
         "container_engine": env.get("ULSBS_CONTAINER_ENGINE"),
         "verbose": _to_bool_env(env.get("ULSBS_VERBOSE")),
-        "container_memory_unlimited": True if env_container_mem_unlimited else None,
+        "max_parallel": _to_int_env(env.get("ULSBS_MAX_PARALLEL")),
+        "container_memory_gb": cap if cap is not None and cap > 0 else None,
+        "container_memory_unlimited": True if cap is not None and cap <= 0 else None,
     }
-    env_over = {k: v for k, v in env_over.items() if v is not None}
+    return {key: value for key, value in values.items() if value is not None}
 
-    # CLI overrides (if provided)
-    cli_over: Dict[str, Any] = {}
-    cli_files: Iterable[str] = ()
-    cli_max_parallel: int | None = None
-    if args_ns is not None:
-        # Execution/runtime
-        if getattr(args_ns, "no_container", False):
-            cli_over["use_container"] = False
-        if engine := getattr(args_ns, "container_engine", None):
-            cli_over["container_engine"] = engine
-        if getattr(args_ns, "container_rebuild", False):
-            cli_over["container_rebuild"] = True
-        if getattr(args_ns, "shell", False):
-            cli_over["shell"] = True
-        if getattr(args_ns, "pull", False):
-            cli_over["pull"] = True
-        if getattr(args_ns, "keep_temp", False):
-            cli_over["clean_temp"] = False
-        if getattr(args_ns, "sequential", False):
-            cli_over["_sequential_flag"] = True  # internal flag; applied later
 
-        # Explicit max_parallel from CLI (0 means "auto")
-        mp_val = int(getattr(args_ns, "max_parallel", 0) or 0)
-        if mp_val > 0:
-            cli_max_parallel = mp_val
-
-        # Modes/features
-        if getattr(args_ns, "no_deploy", False):
-            cli_over["deploy"] = False
-        if getattr(args_ns, "no_printouts", False):
-            cli_over["create_printouts"] = False
-        if getattr(args_ns, "no_coverimage", False):
-            cli_over["coverimage"] = False
-        if getattr(args_ns, "no_json", False):
-            cli_over["json"] = False
-        if getattr(args_ns, "no_midi", False):
-            cli_over["midifiles"] = False
-        if getattr(args_ns, "no_audio", False):
-            cli_over["audiofiles"] = False
-        if getattr(args_ns, "midifiles_allow_for_optional_variants", False):
-            cli_over["midifiles_allow_for_optional_variants"] = True
-        if getattr(args_ns, "audiofiles_allow_for_optional_variants", False):
-            cli_over["audiofiles_allow_for_optional_variants"] = True
-        variants_cli = getattr(args_ns, "variants", None)
-        if variants_cli is not None:
-            if not isinstance(variants_cli, str):
-                raise ValueError("--variants must be 'all' or a comma-separated list")
-            cli_over["variants"] = (
-                "all" if variants_cli == "all" else validate_variant_names(variants_cli)
-            )
-        if getattr(args_ns, "no_multikey", False):
-            cli_over["multikey_books"] = False
-        if getattr(args_ns, "require_song_ids", False):
-            cli_over["multikey_require_song_ids"] = True
-        if getattr(args_ns, "quick", False):
-            cli_over["quick"] = True
-        if (synctex_cli := getattr(args_ns, "synctex", None)) is not None:
-            cli_over["synctex"] = synctex_cli
-        if getattr(args_ns, "fast_audio_encode", False):
-            cli_over["fast_audio_encode"] = True
-        if getattr(args_ns, "verbose", False):
-            cli_over["verbose"] = True
-
-        # Deploy modes
-        if getattr(args_ns, "deploy_last", False):
-            cli_over["deploy_last"] = True
-        if getattr(args_ns, "deploy_common", False):
-            cli_over["deploy_common"] = True
-        deploy_dir_cli = getattr(args_ns, "deploy_dir", None)
-        if deploy_dir_cli is not None:
-            cli_over["deploy_dir"] = deploy_dir_cli
-
-        # Misc numeric overrides
-        max_log_lines_cli = getattr(args_ns, "max_log_lines", None)
-        if max_log_lines_cli is not None:
-            try:
-                cli_over["max_log_lines"] = int(max_log_lines_cli)
-            except Exception:
-                raise ValueError("--max-log-lines must be an integer") from None
-
-        # Files from CLI (explicit docs)
-        cli_files = list(getattr(args_ns, "files", []) or ())
-
-    # Combine scalar options first (we'll handle files after)
-    combined = {**conf.__dict__, **file_over, **env_over, **cli_over}
-
-    # Remove dataclass-only and runtime keys, keep field names only
-    combined = {
-        k: v
-        for k, v in combined.items()
-        if hasattr(conf, k)
-        or k
-        in {
-            "_sequential_flag",
-            "songbooks",
-            "common_deploy_icons",
-            "common_deploy_social_images",
-            "common_deploy_metadata",
-            "common_deploy_other",
-        }
-    }
-    conf = replace(conf, **{k: v for k, v in combined.items() if k != "_sequential_flag"})
-
-    # Apply sequential flag (processed after concurrency/memory heuristics below)
-    sequential_flag = bool(combined.get("_sequential_flag", False))
-
-    # Clamp integer ranges for non-concurrency fields
-    conf = replace(
-        conf,
-        max_log_lines=_clamp(conf.max_log_lines, 0, 1000, "max_log_lines"),
-        cover_image_height=_clamp(conf.cover_image_height, 1, 10000, "cover_image_height"),
-    )
-
-    # Derive container memory + max_parallel from system info, env, and CLI
-
-    sys_info = system_info()
-
-    # Determine available memory in GiB
-    if sys_info.free_mem_gb is not None:
-        memory_available = float(sys_info.free_mem_gb)
-    elif sys_info.total_mem_gb is not None:
-        memory_available = float(sys_info.total_mem_gb) - float(ASSUMED_OS_MEM_GB)
+def parse_cli_layer(args_ns: Any | None) -> dict[str, Any]:
+    """Translate parsed CLI choices to overrides, preserving unspecified settings."""
+    values = {key: value for dest, (key, value) in CLI_SWITCHES.items()
+              if getattr(args_ns, dest, False)}
+    for key in (*CLI_VALUE_OPTIONS, "synctex"):
+        if (value := getattr(args_ns, key, None)) is not None:
+            values[key] = value
+    if not values.get("container_engine"):
+        values.pop("container_engine", None)
+    if int(values.get("max_parallel") or 0) <= 0:
+        values.pop("max_parallel", None)
     else:
-        memory_available = 6.0
-    if memory_available <= 0:
-        memory_available = 6.0
+        values["max_parallel"] = int(values["max_parallel"])
+    if "max_log_lines" in values:
+        values["max_log_lines"] = _clamp(values["max_log_lines"], 0, 1000, "--max-log-lines")
+    if "deploy_dir" in values:
+        _deploy_path(values["deploy_dir"])
+    if (variants := values.get("variants")) is not None and variants != "all":
+        if not isinstance(variants, str):
+            raise ValueError("--variants must be 'all' or a comma-separated list")
+        values["variants"] = validate_variant_names(variants)
+    if files := getattr(args_ns, "files", ()):
+        if any(not isinstance(path, str) or not path.strip() for path in files):
+            raise ValueError("CLI file entries must be non-empty strings")
+        values["songbooks"] = tuple(path.strip() for path in files)
+    return values
 
-    explicit_parallel = cli_max_parallel if cli_max_parallel is not None else env_max_parallel
-    if env_container_mem_gb is not None:
-        container_mem_val = env_container_mem_gb
-    elif explicit_parallel is not None:
-        container_mem_val = explicit_parallel * ASSUMED_JOB_MEM_GB
-    else:
-        container_mem_val = memory_available
-    container_mem_gb_int = max(2, math.ceil(container_mem_val))
 
-    # Keep launch arguments separate: a Docker/Podman daemon need not share the
-    # launcher's cgroup. The inner compiler runs this policy again with its own
-    # probes. Honor an explicit container cap even if the kernel data is hidden.
-    container_cap_gb = (
-        container_mem_gb_int
-        if env_container_mem_gb is not None and (conf.use_container or runtime_in_container)
-        else None
-    )
-    memory_budget, cpu_capacity, auto_workers = _worker_budget(sys_info, memory_available, container_cap_gb)
-    wanted_workers = auto_workers if explicit_parallel is None else explicit_parallel
-    max_parallel_val = _clamp(1 if sequential_flag else wanted_workers, 1, 128, "max_parallel")
+@dataclass(frozen=True)
+class MergedConfig:
+    """Effective settings before path/runtime resolution, with per-key layer origins."""
 
-    if ui is not None:
-        if conf.use_container and not runtime_in_container:
-            if (not conf.container_memory_unlimited
-                    and (env_container_mem_gb is not None or explicit_parallel is not None)
-                    and container_mem_gb_int >= memory_available):
-                ui.warning_line(
-                    f"Container memory ({container_mem_gb_int} GiB) is at or above estimated host "
-                    f"memory available ({memory_available:.1f} GiB); swapping or OOM kills are possible."
-                )
-        elif explicit_parallel is not None and not sequential_flag:
-            if max_parallel_val * ASSUMED_JOB_MEM_GB > memory_budget:
-                ui.warning_line(
-                    f"Configured max_parallel ({max_parallel_val}) may exceed the effective memory "
-                    f"budget ({memory_budget:.2f} GiB); reduce parallelism if jobs run out of memory."
-                )
-            if cpu_capacity is not None and max_parallel_val > 1 and max_parallel_val >= cpu_capacity:
-                ui.warning_line(
-                    f"Configured max_parallel ({max_parallel_val}) may saturate the available "
-                    f"CPU capacity ({cpu_capacity:g} CPUs)."
-                )
+    values: Mapping[str, Any]
+    sources: Mapping[str, tuple[str, ...]]
 
-    conf = replace(
-        conf,
-        max_parallel=max_parallel_val,
-        container_memory_gb=container_mem_gb_int,
-        container_memory_plus_swap_gb=container_mem_gb_int,
-    )
 
-    # Resolve and validate file patterns from config (relative to config_dir)
-    cfg_dir = conf.config_dir
+def _merge_profile_table(
+    values: dict[str, Any], sources: dict[str, tuple[str, ...]], *,
+    layer: dict[str, Any], source: str, merge_keys: set[str],
+) -> None:
+    """Overlay one profile, recording contribution only when an array gains items."""
+    for key, child in layer.items():
+        inherited = values.get(key)
+        if isinstance(inherited, dict) and isinstance(child, dict):
+            # The migration reviewer also uses this function on legacy tables.
+            nested = dict(inherited)
+            _merge_profile_table(nested, {}, layer=child, source=source, merge_keys=merge_keys)
+            values[key], sources[key] = nested, (*sources.get(key, ()), source)
+        elif key not in merge_keys:
+            values[key], sources[key] = child, (source,)
+        elif not isinstance(child, list):
+            raise ValueError(f"merge-keys includes {key!r} but its value is not an array")
+        elif key not in values:
+            values[key], sources[key] = child, (source,)
+        elif not isinstance(inherited, list):
+            raise ValueError(f"merge-keys includes {key!r} but the inherited value is not an array")
+        else:
+            merged = list(inherited)
+            for item in child:
+                if item not in merged:
+                    merged.append(item)
+            if merged != inherited:
+                values[key], sources[key] = merged, (*sources.get(key, ()), source)
 
-    # Resolve deploy directory (may be overridden via config/CLI).
-    deploy_dir_explicit = ("deploy_dir" in file_over) or ("deploy_dir" in cli_over)
-    if deploy_dir_explicit:
-        raw_deploy = combined.get("deploy_dir")
-        if not isinstance(raw_deploy, str):
-            raise ValueError("deploy_dir must be a string path")
-        deploy_dir_path = _resolve_dir_setting(
-            raw_deploy,
-            base_dir=project_root,
-            must_exist=not runtime_in_container,
-            name="deploy_dir",
-        )
-    else:
-        deploy_dir_path = project_root / DEPLOY_DIRNAME
 
-    songbooks_cfg: Tuple[Path, ...] = ()
-    # Only validate/expand songbooks from config when CLI has not provided
-    # explicit songbook files. If CLI files are present, they fully override
-    # the config-defined songbooks, and we must *not* force validation of
-    # potentially unused config songbooks (for example symlinks that are not
-    # even mounted into the container).
-    if not cli_files and "songbooks" in file_over:
-        if not isinstance(file_over["songbooks"], (list, tuple)):
-            raise ValueError("songbooks must be an array")
-        songbooks_cfg = _expand_songbook_patterns(
-            file_over["songbooks"], config_dir=cfg_dir, project_root=project_root
-        )
+def merge_profile_layers(
+    flat: dict[str, Any], profiles: dict[str, dict[str, Any]], *, profile: str,
+) -> MergedConfig:
+    """Compose normalized TOML layers, independent of compiler schema and paths."""
+    values = dict(flat)
+    sources = dict.fromkeys(flat, ("flat config",))
+    for source, layer, merge_keys in _profile_layers(profile=profile, profiles=profiles):
+        _merge_profile_table(values, sources, layer=layer, source=source, merge_keys=merge_keys)
+    return MergedConfig(values, sources)
 
-    # If in a container, the common files don't need to exist, as they might be
-    # located outside the mounted project directory, and they are only used
-    # for deploying, which happens always on the host only.
-    common_must_exist = not runtime_in_container
 
-    common_deploy_icons: Tuple[Path, ...] = ()
-    if "common_deploy_icons" in file_over:
-        if not isinstance(file_over["common_deploy_icons"], (list, tuple)):
-            raise ValueError("common-deploy-icons must be an array")
-        common_deploy_icons = _expand_patterns(
-            file_over["common_deploy_icons"], cfg_dir, must_exist=common_must_exist
-        )
+def merge_config(
+    flat: dict[str, Any], profiles: dict[str, dict[str, Any]], *, profile: str,
+    environment: Mapping[str, Any], command_line: Mapping[str, Any],
+) -> MergedConfig:
+    """Apply precedence. Replacements reset provenance; array additions extend it."""
+    file = merge_profile_layers(flat, profiles, profile=profile)
+    file_values, file_sources = dict(file.values), dict(file.sources)
 
-    common_deploy_social_images: Tuple[Path, ...] = ()
-    if "common_deploy_social_images" in file_over:
-        if not isinstance(file_over["common_deploy_social_images"], (list, tuple)):
-            raise ValueError("common-deploy-social-images must be an array")
-        common_deploy_social_images = _expand_patterns(
-            file_over["common_deploy_social_images"], cfg_dir, must_exist=common_must_exist
-        )
+    # Explicit clean-temp in any inherited table wins over the keep-temp fallback.
+    if "keep_temp" in file_values:
+        file_values.setdefault("clean_temp", not file_values.pop("keep_temp"))
+        file_sources.setdefault("clean_temp", file_sources.pop("keep_temp"))
+    if "variants" in file_values and file_values["variants"] != "all":
+        file_values["variants"] = validate_variant_names(",".join(file_values["variants"]))
+    if "modified_cover_png" in file_values:
+        file_values["modified_cover_png"] = _parse_modified_cover_png_rules(file_values["modified_cover_png"])
 
-    common_deploy_metadata: Tuple[Path, ...] = ()
-    if "common_deploy_metadata" in file_over:
-        if not isinstance(file_over["common_deploy_metadata"], (list, tuple)):
-            raise ValueError("common-deploy-metadata must be an array")
-        common_deploy_metadata = _expand_patterns(
-            file_over["common_deploy_metadata"], cfg_dir, must_exist=common_must_exist
-        )
-
-    common_deploy_other: Tuple[Path, ...] = ()
-    if "common_deploy_other" in file_over:
-        if not isinstance(file_over["common_deploy_other"], (list, tuple)):
-            raise ValueError("common-deploy-other must be an array")
-        common_deploy_other = _expand_patterns(
-            file_over["common_deploy_other"], cfg_dir, must_exist=common_must_exist
-        )
-
-    # Single-file settings (must exist, relative to config dir, no absolute)
-    mididir_readme_file_path: Path | None = None
-    if "mididir_readme_file" in file_over:
-        mididir_readme_file_path = _resolve_single_file_setting(
-            file_over["mididir_readme_file"],
-            base_dir=cfg_dir,
-            must_exist=True,
-            allow_absolute=False,
-        )
-
-    audiodir_readme_file_path: Path | None = None
-    if "audiodir_readme_file" in file_over:
-        audiodir_readme_file_path = _resolve_single_file_setting(
-            file_over["audiodir_readme_file"],
-            base_dir=cfg_dir,
-            must_exist=True,
-            allow_absolute=False,
-        )
-
-    # CLI explicit files override selection if provided
-    selected_songbooks: Tuple[Path, ...] = ()
-    if cli_files:
-        resolved: Set[Path] = set()
-        for raw in cli_files:
-            if not isinstance(raw, str) or not raw.strip():
-                raise ValueError("CLI file entries must be non-empty strings")
-            s = raw.strip()
-            p = Path(s)
-            if p.is_absolute():
-                link_path = p
-            else:
-                # Always interpret CLI paths as relative to the project root,
-                # not to the current working directory.
-                link_path = (project_root / p).absolute()
-            validated = _normalize_songbook_path(link_path, project_root=project_root)
-            resolved.add(validated)
-        selected_songbooks = tuple(sorted(resolved))
-
-    # Finalize with resolved files
-    conf = replace(
-        conf,
-        songbooks=(selected_songbooks or songbooks_cfg),
-        common_deploy_icons=common_deploy_icons,
-        common_deploy_social_images=common_deploy_social_images,
-        common_deploy_metadata=common_deploy_metadata,
-        common_deploy_other=common_deploy_other,
-        mididir_readme_file=mididir_readme_file_path,
-        audiodir_readme_file=audiodir_readme_file_path,
-        deploy_dir=deploy_dir_path,
-        runtime=Runtime(
-            project_paths=runtime_project_paths,
-            in_container=runtime_in_container,
-            unique_id=runtime_unique_id,
-            system_info=sys_info,
-        ),
-    )
-
-    # Apply quick-mode derivations last
-    if conf.quick:
-        if ("variants" in cli_over and cli_over["variants"] != ("default",)) or (
-            conf.variants not in ("all", ("default",))
-        ):
+    values = vars(Config(config_dir=Path("."))).copy()
+    for key in ("profile", "config_path", "config_dir", "runtime"):
+        del values[key]
+    values = {"sequential": False, **values, **file_values, **environment, **command_line}
+    sources = (dict.fromkeys(values, ("default",)) | file_sources
+               | dict.fromkeys(environment, ("environment",)) | dict.fromkeys(command_line, ("CLI",)))
+    if values["quick"]:
+        if values["variants"] not in ("all", ("default",)) or command_line.get("variants") == "all":
             raise ValueError("--quick conflicts with explicit variants; select only default")
-        conf = replace(
-            conf,
-            deploy=False,
-            create_printouts=False,
-            coverimage=False,
-            clean_temp=False,
-            variants=("default",),
-            multikey_books=False,
-            midifiles=False,
-            audiofiles=False,
+        quick = dict(deploy=False, create_printouts=False, coverimage=False, clean_temp=False,
+                     variants=("default",), multikey_books=False, midifiles=False, audiofiles=False)
+        values.update(quick)
+        sources.update(dict.fromkeys(quick, ("quick",)))
+    return MergedConfig(values, sources)
+
+
+def resolve_config_paths(
+    merged: MergedConfig, *, config_path: Path, profile: str, project_root: Path,
+    in_container: bool, delegated_documents: tuple[Path, ...] | None = None,
+) -> Config:
+    """Resolve only paths used by the selected mode and execution environment."""
+    config_dir = config_path.parent
+    values = dict(merged.values)
+    del values["sequential"]  # An intent used for runtime sizing, not a feature setting.
+    deploy_only = values["deploy_last"] or values["deploy_common"]
+    if merged.sources["deploy_dir"] != ("default",):
+        values["deploy_dir"] = _resolve_deploy_dir(values["deploy_dir"], project_root=project_root,
+                                                   in_container=in_container)
+    else:
+        values["deploy_dir"] = project_root / DEPLOY_DIRNAME
+
+    selection = values.pop("songbooks")
+    if deploy_only:
+        docs = ()
+    elif delegated_documents is not None or merged.sources["songbooks"] == ("CLI",):
+        # A delegated invocation pins the host's selection, even when it is empty.
+        paths = delegated_documents if delegated_documents is not None else map(Path, selection)
+        docs = tuple(sorted({_normalize_songbook_path(project_root / path, project_root=project_root)
+                             for path in paths}))
+    else:
+        docs = _expand_songbook_patterns(selection, config_dir=config_dir, project_root=project_root)
+
+    # Common assets are host-owned; they can be outside the project bind mount.
+    for key in _COMMON_DEPLOY_KEYS:
+        values[key] = () if in_container else _expand_patterns(values[key], config_dir)
+    for key in _README_KEYS:
+        raw = values[key]
+        values[key] = None if deploy_only or raw is None else _resolve_single_file_setting(raw, base_dir=config_dir)
+
+    values["max_log_lines"] = _clamp(values["max_log_lines"], 0, 1000, "max_log_lines")
+    values["cover_image_height"] = _clamp(values["cover_image_height"], 1, 10000, "cover_image_height")
+    return Config(profile=profile, config_path=config_path, config_dir=config_dir, songbooks=docs, **values)
+
+
+def build_config(
+    *, args_ns: Any | None, config_path: str | Path, profile: str = "default",
+    env: Mapping[str, str] = os.environ, runtime_project_paths: ProjectPaths,
+    runtime_in_container: bool, runtime_unique_id: str, ui: UI | None = None,
+    delegated_documents: tuple[Path, ...] | None = None,
+) -> Config:
+    """Assemble a compiler config; probe resources only after resolving its inputs."""
+    cfg_path = Path(config_path).resolve()
+    flat, profiles = parse_toml_layer(cfg_path)
+    merged = merge_config(flat, profiles, profile=profile, environment=parse_env_layer(env),
+                          command_line=parse_cli_layer(args_ns))
+    cfg = resolve_config_paths(merged, config_path=cfg_path, profile=profile,
+                               project_root=runtime_project_paths.project_root,
+                               in_container=runtime_in_container, delegated_documents=delegated_documents)
+    info = None if cfg.deploy_only else system_info()
+    if info is not None:
+        policy = derive_runtime_policy(
+            info, sequential=merged.values["sequential"],
+            explicit_parallel=cfg.max_parallel if merged.sources["max_parallel"] != ("default",) else None,
+            memory_cap_gb=cfg.container_memory_gb if merged.sources["container_memory_gb"] != ("default",) else None,
+            memory_unlimited=cfg.container_memory_unlimited, use_container=cfg.use_container,
+            in_container=runtime_in_container,
         )
+        cfg = replace(cfg, max_parallel=policy.workers, container_memory_gb=policy.memory_gb,
+                      container_memory_plus_swap_gb=policy.memory_gb)
+        if ui is not None:
+            for warning in policy.warnings:
+                ui.warning_line(warning)
 
-    # store globally
+    cfg = replace(cfg, runtime=Runtime(runtime_project_paths, runtime_in_container, runtime_unique_id, info))
+    # Keep the existing getter at the composition boundary; no phase reads it.
     global _last_built_config
-    _last_built_config = conf
-
-    return conf
+    _last_built_config = cfg
+    return cfg

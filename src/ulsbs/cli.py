@@ -13,13 +13,14 @@ import os
 import re
 import time
 from contextlib import ExitStack
+from dataclasses import dataclass
 from pathlib import Path
 from typing import List
 from uuid import uuid4
 
 import ulsbs.resultlist as resultlist
 
-from .config import build_config, Config
+from .config import CLI_SWITCHES, CLI_VALUE_OPTIONS, build_config, Config
 from .constants import CONFIG_FILENAME, RESULTLIST_BASENAME
 from .deploy import deploy_results
 from .container import run_self_in_container
@@ -224,108 +225,86 @@ def print_run_summary(ui, cfg, result, jobs_count, elapsed_seconds):
         ui.space_line(f"Run-level advisories: {len(ui.run_diagnostics)} (separate from job warnings).")
 
 
-def _run_cli(ui: UI, assets: EngineAssets, argv: List[str] | None) -> int:
-    """Inner implementation for main(); may raise KeyboardInterrupt."""
-    started = time.perf_counter()
+@dataclass(frozen=True)
+class Invocation:
+    """Parsed options and project selection, independent of original argv spelling."""
 
-    ns = build_arg_parser(ui=ui).parse_args(argv)
+    project: ProjectPaths
+    options: argparse.Namespace
+    delegated_documents: tuple[Path, ...] | None = None
 
-    # Interpret positional arguments:
-    #   - no args: use CWD as project root (handled by ProjectPaths.from_docs)
-    #   - single directory: treat it as explicit project root
-    #   - single existing CONFIG_FILENAME: its parent is the project root
-    #   - otherwise: treat all arguments as explicit document files and infer
-    #     project root from their common ancestor containing CONFIG_FILENAME.
-    #
-    # Mixing a directory/config with explicit documents is not allowed.
-    raw_paths = [Path(x) for x in ns.files]
-    explicit_docs: list[Path] = []
-    explicit_doc_args: list[str] = []
-    root_override: Path | None = None
-    root_override_arg: str | None = None
+    def container_arguments(self, documents: tuple[Path, ...]) -> list[str]:
+        """Serialize parsed choices and the exact host-selected documents for the worker."""
+        opts = self.options
+        switches = (*CLI_SWITCHES, "plain_output", "clear_score_cache")
+        args = ["--" + name.replace("_", "-") for name in switches if getattr(opts, name, False)]
+        for name in ("profile", *CLI_VALUE_OPTIONS):
+            if (value := getattr(opts, name, None)) is not None:
+                # The equals form also handles empty values and values beginning with '-'.
+                args.append(f"--{name.replace('_', '-')}={value}")
+        if hasattr(opts, "synctex"):
+            args.append("--synctex" if opts.synctex else "--no-synctex")
+        if documents:
+            args.extend(["--", *(str(doc.relative_to(self.project.project_root)) for doc in documents)])
+        return args
 
-    if not raw_paths:
-        # No positional arguments: project root will be inferred from CWD
-        # by ProjectPaths.from_docs(), and no explicit documents are used.
-        explicit_docs = []
-        explicit_doc_args = []
-    elif len(raw_paths) == 1:
-        p = raw_paths[0]
-        # Single directory: use as explicit project root
-        if p.is_dir():
-            root_override = p.resolve()
-            root_override_arg = ns.files[0]
-            ns.files = []  # No explicit documents
-            explicit_docs = []
-            explicit_doc_args = []
-        # Single existing config file: use its parent as project root
-        elif p.name == CONFIG_FILENAME and p.is_file():
-            root_override = p.resolve().parent
-            root_override_arg = ns.files[0]
-            ns.files = []  # No explicit documents
-            explicit_docs = []
-            explicit_doc_args = []
-        else:
-            # Single explicit document
-            explicit_docs = raw_paths
-            explicit_doc_args = [ns.files[0]]
-    else:
-        # Multiple positional arguments: reject if any is a directory or
-        # an existing config file, since that would mix project-root
-        # selection with explicit documents.
-        def _is_root_selector(path: Path) -> bool:
-            """Check whether a path selects a project directory or existing config file."""
-            return path.is_dir() or (path.name == CONFIG_FILENAME and path.is_file())
 
-        if any(_is_root_selector(p) for p in raw_paths):
-            ui.plain("")
-            ui.error_line(
-                "Invalid arguments: cannot mix a project directory or config file with explicit document files. "
+def normalize_invocation(ns: argparse.Namespace, *, cwd: Path, delegated: bool) -> Invocation:
+    """Classify positionals and keep document paths lexical (including the final symlink)."""
+    if delegated:
+        # A worker starts at the mounted root. Don't rediscover a nested project
+        # or reinterpret the host's document selection as a project selector.
+        return Invocation(ProjectPaths.from_root(cwd), argparse.Namespace(**(vars(ns) | {"files": []})),
+                          tuple(Path(doc) for doc in ns.files))
+
+    if any(not value.strip() for value in ns.files):
+        raise ValueError("CLI file entries must be non-empty strings")
+    paths = [cwd / Path(value.strip()) for value in ns.files]
+    selectors = [path for path in paths if path.is_dir() or (path.name == CONFIG_FILENAME and path.is_file())]
+    if selectors:
+        if len(paths) != 1:
+            raise ValueError(
+                "cannot mix a project directory or config file with explicit document files. "
                 "Give either a single directory/config to select the project, or one or more document files."
             )
-            ui.plain("")
-            return 1
-        # All arguments are treated as explicit documents
-        explicit_docs = raw_paths
-        explicit_doc_args = list(ns.files)
-
-    if root_override is not None:
-        proj = ProjectPaths.from_root(root_override)
+        selector = selectors[0]
+        project = ProjectPaths.from_root(selector if selector.is_dir() else selector.resolve().parent)
+        documents = []
     else:
-        proj = ProjectPaths.from_docs(explicit_docs)
+        project = ProjectPaths.from_docs(paths, cwd=cwd)
+        documents = [str(path.relative_to(project.project_root)) if path.is_relative_to(project.project_root)
+                     else str(path) for path in paths]
+    return Invocation(project, argparse.Namespace(**(vars(ns) | {"files": documents})))
 
-        # If explicit documents were given, normalize their CLI arguments to be
-        # relative to the detected project root. This ensures that paths that
-        # were originally given relative to some other working directory are
-        # still interpreted correctly as songbook files inside the project
-        # tree during later configuration handling.
-        if explicit_docs:
-            rebased_files: list[str] = []
-            for doc_path in explicit_docs:
-                abs_doc = doc_path if doc_path.is_absolute() else doc_path.absolute()
-                try:
-                    rel = abs_doc.relative_to(proj.project_root)
-                    rebased_files.append(str(rel))
-                except ValueError:
-                    # In theory this should not happen because ProjectPaths.from_docs()
-                    # only succeeds when all documents live under the project root,
-                    # but fall back to the absolute path defensively.
-                    rebased_files.append(str(abs_doc))
-            ns.files = rebased_files
 
-    in_container = bool(os.environ.get("ULSBS_INTERNAL_RUNNING_IN_CONTAINER"))
-    unique_id = os.environ.get("ULSBS_INTERNAL_UNIQUE_ID", create_unique_id()) or create_unique_id()
+def _run_cli(ui: UI, assets: EngineAssets, argv: List[str] | None) -> int:
+    """Parse one invocation, configure it and enter project orchestration."""
+    started = time.perf_counter()
+    ns = build_arg_parser(ui=ui).parse_args(argv)
+    env = os.environ.copy()
+    in_container = bool(env.get("ULSBS_INTERNAL_RUNNING_IN_CONTAINER"))
+    worker = env.get("ULSBS_INTERNAL_COMPILER_TICKET", "") if in_container else ""
+    unique_id = env.get("ULSBS_INTERNAL_UNIQUE_ID") or create_unique_id()
+    try:
+        invocation = normalize_invocation(ns, cwd=Path.cwd(), delegated=bool(worker))
+    except ValueError as error:
+        ui.plain("")
+        ui.error_line(f"Invalid arguments: {error}")
+        ui.plain("")
+        return 1
+    proj = invocation.project
 
     try:
         cfg = build_config(
-            profile=getattr(ns, "profile", "default"),
-            args_ns=ns,
+            profile=invocation.options.profile,
+            args_ns=invocation.options,
             config_path=proj.config_file,
-            env=os.environ,
+            env=env,
             runtime_project_paths=proj,
             runtime_in_container=in_container,
             runtime_unique_id=unique_id,
             ui=ui,
+            delegated_documents=invocation.delegated_documents,
         )
     except Exception as e:
         ui.plain("")
@@ -339,25 +318,21 @@ def _run_cli(ui: UI, assets: EngineAssets, argv: List[str] | None) -> int:
 
     try:
         with ExitStack() as lease:
-            return _run_project(ui, assets, cfg, ns, argv, root_override_arg,
-                                explicit_doc_args, started, lease)
+            return _run_project(ui, assets, cfg, invocation, env, worker, started, lease)
     except ProjectLockError as error:
         ui.error_line(str(error))
         return 1
 
 
-def _run_project(ui: UI, assets: EngineAssets, cfg: Config, ns: argparse.Namespace,
-                 argv: List[str] | None, root_override_arg: str | None,
-                 explicit_doc_args: list[str], started: float, lease: ExitStack) -> int:
+def _run_project(ui: UI, assets: EngineAssets, cfg: Config, invocation: Invocation,
+                 env: dict[str, str], worker: str, started: float, lease: ExitStack) -> int:
     """Execute a configured invocation, acquiring ownership before its first mutation."""
     proj = cfg.runtime.project_paths
     unique_id = cfg.runtime.unique_id
     timings = Timings()
     pulling = cfg.pull and not cfg.runtime.in_container
     delegating = cfg.use_container and not cfg.runtime.in_container
-    deploy_only = cfg.deploy_last or cfg.deploy_common
-    ticket = uuid4().hex if delegating and not cfg.shell and not deploy_only else ""
-    worker = os.environ.get("ULSBS_INTERNAL_COMPILER_TICKET", "") if cfg.runtime.in_container else ""
+    ticket = uuid4().hex if delegating and not cfg.shell and not cfg.deploy_only else ""
 
     def acquire() -> None:
         lease.enter_context(project_run_lock(proj.project_root, delegate=ticket, worker=worker))
@@ -380,8 +355,8 @@ def _run_project(ui: UI, assets: EngineAssets, cfg: Config, ns: argparse.Namespa
         ui.plain("")
         return status
 
-    # Deploy-only modes use CWD as project root and are run outside container
-    if deploy_only:
+    # Deploy-only modes use the selected project, without starting a compiler.
+    if cfg.deploy_only:
         acquire()
         mode_text = "Common files only" if cfg.deploy_common else "Latest results"
         ui.plain("")
@@ -441,7 +416,9 @@ def _run_project(ui: UI, assets: EngineAssets, cfg: Config, ns: argparse.Namespa
     # generation. Shell mode has no compilation plan to validate.
     if not cfg.shell:
         try:
-            jobs = build_job_queue(cfg=cfg)
+            jobs = build_job_queue(songbooks=cfg.songbooks, variants=cfg.variants,
+                                   multikey_books=cfg.multikey_books, export_json=cfg.json,
+                                   temp_dir=proj.temp_dir)
         except ValueError as ex:
             ui.error_line(f"Compilation plan error: {ex}")
             return 1
@@ -473,31 +450,14 @@ def _run_project(ui: UI, assets: EngineAssets, cfg: Config, ns: argparse.Namespa
 
     # Container (default) unless --no-container
     if delegating:
-        passthrough = (argv if argv is not None else os.sys.argv[1:])
-
-        # If a single directory or config file was used to select the project
-        # root, drop that argument when invoking the inner CLI: inside the
-        # container the project root is already the working directory.
-        if root_override_arg is not None:
-            passthrough = [a for a in passthrough if a != root_override_arg]
-
-        # Rebase explicit document arguments to be relative to the project root
-        # so that they resolve correctly inside the Docker/Podman container,
-        # where the project root is mounted at a fixed path. At this point
-        # ns.files already contains the document paths rebased relative to the
-        # project root; explicit_doc_args holds their original CLI forms.
-        if ns.files:
-            doc_map = {orig: new for orig, new in zip(explicit_doc_args, ns.files, strict=True)}
-            passthrough = [doc_map.get(a, a) for a in passthrough]
-
         try:
             rc = run_self_in_container(
                 ui=ui,
                 assets=assets,
                 cfg=cfg,
-                passthrough_args=list(passthrough),
-                script_file=Path(__file__),
+                passthrough_args=invocation.container_arguments(cfg.songbooks),
                 compiler_ticket=ticket,
+                env=env,
             )
         except Exception as ex:
             ui.error_line(f"Error: {ex}")
@@ -522,7 +482,7 @@ def _run_project(ui: UI, assets: EngineAssets, cfg: Config, ns: argparse.Namespa
     # produce an ordinary-only queue (e.g. a lyrics-only variant selection).
     require_tools(multikey=any(job.multikey for job in jobs))
 
-    if ns.clear_score_cache:
+    if invocation.options.clear_score_cache:
         # Run only in the actual compiler environment, after container delegation
         # and special-mode exits, once before any parallel jobs start.
         from .lilypond_score_cache import clear_cache

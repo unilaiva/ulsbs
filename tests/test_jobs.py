@@ -18,8 +18,14 @@ from unittest.mock import patch
 from ulsbs import cli, pipeline
 from ulsbs.config import Config
 from ulsbs.constants import MULTIKEY_FNAMEPART, RESULT_TYPE_MULTIKEY_PDF
-from ulsbs.jobs import Job, build_job_basename, build_job_queue, build_variant_basename
+from ulsbs.jobs import Job, build_job_basename, build_job_queue as plan_jobs, build_variant_basename
 from ulsbs.ui import UI
+
+
+def build_job_queue(cfg):
+    """Use the shared test settings as explicit planner inputs."""
+    return plan_jobs(songbooks=cfg.songbooks, variants=cfg.variants, multikey_books=cfg.multikey_books,
+                     export_json=cfg.json, temp_dir=cfg.runtime.project_paths.project_root / "temp")
 
 
 class MultikeyJobTests(unittest.TestCase):

@@ -93,6 +93,13 @@ Before distributing an engine change:
   for legacy reads, incomplete runs and rollback. In a disposable project,
   verify normal deployment and retained-inventory `--deploy-last` retries;
   failed companion work must leave ordinary JSON without a new package link.
+- For compiler configuration or launch changes, see [compiler configuration and
+  invocation](ARCHITECTURE.md#compiler-configuration-and-invocation). Run
+  `test_config`, `test_invocation`, `test_jobs`, `test_worker_budget`, and
+  `test_project_lock`. Check that parent and delegated compiler select the same
+  documents for directory, config and explicit source arguments, including
+  source symlinks. In a disposable project, check common-only deployment and
+  `--deploy-last` with the original build inputs unavailable.
 - Preserve the finite collation policy: add reviewed weights and fixtures for a
   newly supported character rather than falling back to the host locale. All
   declared title/author/tag `.sbx` paths are generated job-local outputs. Keep

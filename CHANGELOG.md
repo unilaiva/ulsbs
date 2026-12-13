@@ -34,6 +34,9 @@
   PDFs, MULTIKEY packages, and metadata cannot be mixed across invocations.
 - Report rejected editions as a failed deployment even when independent outputs
   publish, and keep the latest run inventory so `--deploy-last` can retry it.
+- Run `--deploy-common` and `--deploy-last` even when the original build inputs
+  are unavailable. Keep the host's document selection and CLI option values
+  intact when delegating a build to the compiler container.
 - Release temp space as each job succeeds, including in partial builds. Failed,
   blocked, and interrupted jobs keep their build files; `--keep-temp` keeps all
   jobs' files.

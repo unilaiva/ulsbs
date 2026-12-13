@@ -64,7 +64,7 @@ class ProjectPaths:
         )
 
     @staticmethod
-    def from_docs(explicit_docs: List[Path] | None = None) -> ProjectPaths:
+    def from_docs(explicit_docs: List[Path] | None = None, *, cwd: Path | None = None) -> ProjectPaths:
         """
         Create ProjectPaths from a set of main document paths.
 
@@ -75,9 +75,9 @@ class ProjectPaths:
           contains CONFIG_FILENAME.  Among all such common ancestors, the
           closest one is chosen as the project root.
         """
-        # No explicit docs: assume CWD to be the project root
+        cwd = Path.cwd() if cwd is None else cwd
         if not explicit_docs:
-            return ProjectPaths.from_root(Path.cwd())
+            return ProjectPaths.from_root(cwd)
 
         # Resolve all document paths and collect their parent directories.
         #
@@ -87,7 +87,7 @@ class ProjectPaths:
         # allows a project root containing CONFIG_FILENAME to be discovered
         # even when the main TeX file is a symlink that points outside the
         # project tree.
-        doc_parents = [p.absolute().parent for p in explicit_docs]
+        doc_parents = [(cwd / p).parent for p in explicit_docs]
 
         # Precompute ancestor sets for fast membership tests.  Order is
         # determined solely by walking upwards from the first document's

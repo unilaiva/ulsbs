@@ -754,7 +754,8 @@ variant = sys.argv[3]
 assert available_variants(source.read_text()) == ('default', 'lyric', 'charango', 'bassclef')
 cfg = Config(songbooks=(source,), variants=(variant,),
              runtime=SimpleNamespace(project_paths=SimpleNamespace(project_root=source.parent), in_container=False))
-jobs = build_job_queue(cfg)
+jobs = build_job_queue(songbooks=cfg.songbooks, variants=cfg.variants, multikey_books=cfg.multikey_books,
+                       export_json=cfg.json, temp_dir=source.parent / 'temp')
 assert [(job.variant, job.multikey) for job in jobs] == [(variant, False)]
 job = jobs[0]
 prepare_compile_dir(None, EngineAssets(), cfg, job)
@@ -897,7 +898,8 @@ source = Path(sys.argv[2])
 cfg = Config(songbooks=(source,), variants=('bassclef',), multikey_books=True,
              multikey_lilypond_scores=True,
              runtime=SimpleNamespace(project_paths=SimpleNamespace(project_root=source.parent), in_container=False))
-jobs = build_job_queue(cfg)
+jobs = build_job_queue(songbooks=cfg.songbooks, variants=cfg.variants, multikey_books=cfg.multikey_books,
+                       export_json=cfg.json, temp_dir=source.parent / 'temp')
 assert [(job.variant, job.multikey) for job in jobs] == [('bassclef', False), ('bassclef', True)]
 job = jobs[1]
 prepare_compile_dir(None, EngineAssets(), cfg, job)

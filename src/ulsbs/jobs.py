@@ -13,12 +13,10 @@ from pathlib import Path
 import re
 from typing import List
 
-from .config import Config
 from .constants import (
     MULTIKEY_FNAMEPART,
     RESULT_JSON_SUBDIRNAME,
     RESULT_MULTIKEY_SUBDIRNAME,
-    TEMP_DIRNAME,
 )
 from .util import read_text
 from .variants import VARIANTS, available_variants, read_documentclass, validate_variant_names
@@ -61,19 +59,19 @@ def build_job_basename(job: Job) -> str:
     return basename + (MULTIKEY_FNAMEPART if job.multikey else "")
 
 
-def build_job_queue(cfg: Config) -> List[Job]:
+def build_job_queue(
+    *, songbooks: tuple[Path, ...], variants: str | tuple[str, ...], multikey_books: bool,
+    export_json: bool, temp_dir: Path,
+) -> List[Job]:
     """Plan selected editions and reject colliding publication paths before work.
 
     Multikey jobs reserve their mandatory range index, not a public full PDF or
     optional song JSON. Equal basenames in distinct result directories are valid.
     """
-    project_root = cfg.runtime.project_paths.project_root
     jobs: List[Job] = []
-    requested = None if cfg.variants == "all" else validate_variant_names(
-        ",".join(cfg.variants)
-    )
+    requested = None if variants == "all" else validate_variant_names(",".join(variants))
     matched: set[str] = set()
-    for doc in cfg.songbooks:
+    for doc in songbooks:
         base = doc.stem
         first_job = len(jobs)
         try:
@@ -83,7 +81,7 @@ def build_job_queue(cfg: Config) -> List[Job]:
         except ValueError as error:
             raise ValueError(f"{doc}: {error}") from error
         selected = [name for name in available if requested is None or name in requested]
-        if requested is not None and len(cfg.songbooks) == 1:
+        if requested is not None and len(songbooks) == 1:
             unavailable = set(requested) - set(available)
             if unavailable:
                 raise ValueError(f"{doc}: unavailable variants: {', '.join(sorted(unavailable))}")
@@ -91,9 +89,9 @@ def build_job_queue(cfg: Config) -> List[Job]:
         selected.sort(key=lambda name: name != "default")
         matched.update(selected)
         songbook = declaration is not None and declaration.name.startswith("ulsbs-songbook")
-        jobs.extend(Job(doc, base, name, project_root / TEMP_DIRNAME / base / name,
+        jobs.extend(Job(doc, base, name, temp_dir / base / name,
                         is_songbook=songbook) for name in selected)
-        if cfg.multikey_books:
+        if multikey_books:
             standard_jobs = jobs[first_job:]
             jobs.extend(
                 replace(
@@ -116,7 +114,7 @@ def build_job_queue(cfg: Config) -> List[Job]:
             destinations = [Path(RESULT_MULTIKEY_SUBDIRNAME) / (basename + "_RANGES.json")]
         else:
             destinations = [Path(basename + ".pdf")]
-            if cfg.json:
+            if export_json:
                 destinations.append(Path(RESULT_JSON_SUBDIRNAME) / (basename + ".json"))
         for destination in destinations:
             if destination in outputs:

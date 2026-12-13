@@ -28,11 +28,11 @@ class ProjectLockTests(unittest.TestCase):
         (self.root / "ulsbs-config.toml").write_text('songbooks = ["book.tex"]\ndeploy = true\n')
         (self.root / "book.tex").write_text("\\documentclass{article}\n")
 
-    def invoke(self, *args):
+    def invoke(self, *args, select_root=True):
         ui = Mock()
         ui.colorize.side_effect = lambda text, color: str(text)
         ui.fmt_variant.side_effect = str
-        status = cli._run_cli(ui, Mock(), [*args, str(self.root)])
+        status = cli._run_cli(ui, Mock(), [*args, *([str(self.root)] if select_root else [])])
         return status, ui
 
     def assert_busy(self, *args):
@@ -79,8 +79,8 @@ class ProjectLockTests(unittest.TestCase):
                         "ULSBS_INTERNAL_RUNNING_IN_CONTAINER": "true",
                         "ULSBS_INTERNAL_UNIQUE_ID": cfg.runtime.unique_id,
                         "ULSBS_INTERNAL_COMPILER_TICKET": compiler_ticket,
-                    }):
-                        return self.invoke(*passthrough_args)[0]
+                    }), patch.object(Path, "cwd", return_value=self.root):
+                        return self.invoke(*passthrough_args, select_root=False)[0]
 
                 # The host-side contenders are host invocations even when the
                 # test executes the delegated CLI inline rather than in Docker.

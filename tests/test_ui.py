@@ -168,7 +168,7 @@ class SpinnerOutputTests(unittest.TestCase):
     def test_plain_output_reaches_container_as_flag_and_output_policy(self):
         root = Path(__file__).resolve().parents[1]
         project = SimpleNamespace(project_root=root, host_project_root=root,
-                                  config_file=root / "ulsbs-config.toml")
+                                  config_file=root / "ulsbs-config.toml", temp_dir=root / "temp")
         cfg = Config(deploy=False, runtime=SimpleNamespace(
             unique_id="plain-test", project_paths=project, in_container=False,
         ))
@@ -220,7 +220,7 @@ class SpinnerOutputTests(unittest.TestCase):
                 self.ui.use_colors = not bool(env.get("NO_COLOR"))
                 assets.package_mount_root.return_value = nullcontext(root / "src")
                 self.assertEqual(container.run_self_in_container(
-                    self.ui, assets, cfg, ["--no-deploy"], root / "ulsbs-compile",
+                     self.ui, assets, cfg, ["--no-deploy"], env=os.environ,
                 ), 7)
                 command = run.call_args_list[0].args[0]
                 forwarded = dict(command[index + 1].split("=", 1)

@@ -51,6 +51,8 @@
 # ULSBS_USE_SYSTEM_TMP_FOR_TEMP=true links project temp/ to a private per-project
 #   directory under system /tmp; unset or false uses local temp/. A memory-backed
 #   /tmp can increase RAM use. Old shared temp files are not moved or deleted.
+# ULSBS_VERBOSE=true enables verbose output on the host and in the compiler
+#   container. When unset, use the profile setting (default: false); --verbose wins.
 
 
 # Book selection
@@ -96,7 +98,9 @@ require-json-for-pdf-deploy = false
 # already exist on the host; relative paths start at this config's directory.
 # deploy-dir = "deploy"
 
-# Special actions: deploy existing files without compiling new books.
+# Special actions: deploy existing files without compiling new books. Both
+# still validate this TOML and require the configured deployment inputs, but
+# don't expand songbooks or require the MIDI/audio README files to exist.
 deploy-last = false          # deploy outputs recorded by the previous build
 deploy-common = false        # deploy only the common-deploy-* files below
 

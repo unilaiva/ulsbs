@@ -16,7 +16,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from ulsbs.cli import _run_cli, build_arg_parser, print_plan_summary
-from ulsbs.config import Config, build_config
+from ulsbs.config import Config, build_config, merge_config, parse_cli_layer, parse_env_layer, parse_toml_layer
 from ulsbs.jobs import Job, build_job_basename
 from ulsbs.pipeline import make_variant_tex
 from ulsbs.ui import UI
@@ -153,6 +153,92 @@ class MultikeyConfigTests(unittest.TestCase):
         cfg = self.build(text, args_ns=args, env={"ULSBS_VERBOSE": "false"})
         self.assertTrue(cfg.verbose)
         self.assertEqual(cfg.variants, ("default", "lyric", "charango"))
+
+    def test_merge_reports_replacements_and_array_contributors(self) -> None:
+        path = self.root / "ulsbs-config.toml"
+        path.write_text('''
+songbooks = ["base.tex", "shared.tex"]
+variants = ["default", "lyric"]
+clean-temp = true
+[profiles.base]
+merge-keys = ["songbooks"]
+songbooks = ["parent.tex", "shared.tex"]
+no-json = true
+verbose = true
+[profiles.child]
+inherit-from = "base"
+merge-keys = ["songbooks"]
+songbooks = ["child.tex", "base.tex"]
+keep-temp = true
+''')
+        parser = build_arg_parser(UI(use_colors=False))
+        flat, profiles = parse_toml_layer(path)
+        env = parse_env_layer({"ULSBS_VERBOSE": "0", "ULSBS_MAX_PARALLEL": "4"})
+        merged = merge_config(flat, profiles, profile="child", environment=env, command_line={})
+        self.assertEqual(merged.values["songbooks"], ["base.tex", "shared.tex", "parent.tex", "child.tex"])
+        self.assertEqual(merged.sources["songbooks"], ("flat config", "profile 'base'", "profile 'child'"))
+        self.assertEqual((merged.values["json"], merged.sources["json"]), (False, ("profile 'base'",)))
+        self.assertEqual((merged.values["verbose"], merged.sources["verbose"]), (False, ("environment",)))
+        self.assertEqual((merged.values["clean_temp"], merged.sources["clean_temp"]), (True, ("flat config",)))
+        self.assertEqual(merged.sources["synctex"], ("default",))
+        self.assertEqual(merged.sources["max_parallel"], ("environment",))
+        cli = parse_cli_layer(parser.parse_args([
+            "--quick", "--variants=default", "--verbose", "--max-parallel=2", "--no-synctex", "single.tex",
+        ]))
+        merged = merge_config(flat, profiles, profile="child", environment=env, command_line=cli)
+        for key, expected, source in (
+            ("songbooks", ("single.tex",), "CLI"), ("max_parallel", 2, "CLI"),
+            ("verbose", True, "CLI"), ("synctex", False, "CLI"), ("deploy", False, "quick"),
+            ("clean_temp", False, "quick"), ("variants", ("default",), "quick"),
+        ):
+            with self.subTest(key=key):
+                self.assertEqual(merged.values[key], expected)
+                self.assertEqual(merged.sources[key], (source,))
+
+    def test_selected_profile_inheritance_errors_precede_path_resolution(self) -> None:
+        for text, diagnostic in (
+            ('inherit-from = "missing"', "Profile 'missing' not found"),
+            ('inherit-from = "default"', "Inheritance cycle"),
+            ('merge-keys = ["deploy"]\ndeploy = false', "its value is not an array"),
+            ('merge-keys = ["variants"]\nvariants = ["default"]', "inherited value is not an array"),
+        ):
+            with self.subTest(text=text), self.assertRaisesRegex(ValueError, diagnostic):
+                self.build('variants = "all"\nsongbooks = ["unavailable.tex"]\n[profiles.default]\n' + text)
+
+    def test_deploy_only_validates_declarations_and_assets_not_compile_inputs(self) -> None:
+        common = self.root / "asset.txt"
+        common.touch()
+        dest = self.root / "publish"
+        dest.mkdir()
+        text = (
+            'songbooks = ["missing/*.tex"]\nmididir-readme-file = "missing-midi.md"\n'
+            'audiodir-readme-file = "missing-audio.md"\ncommon-deploy-other = ["asset.txt"]\n'
+            'deploy-dir = "publish"\n[profiles.retry]\ndeploy-last = true\n'
+        )
+        parser = build_arg_parser(UI(use_colors=False))
+        with patch("ulsbs.config.system_info", side_effect=AssertionError("resource probe on deploy-only")):
+            by_cli = self.build(text, args_ns=parser.parse_args(["--deploy-common", "missing.tex"]))
+            by_profile = self.build(text, profile="retry")
+        for cfg in (by_cli, by_profile):
+            self.assertTrue(cfg.deploy_only)
+            self.assertEqual(cfg.songbooks, ())
+            self.assertIsNone(cfg.mididir_readme_file)
+            self.assertIsNone(cfg.audiodir_readme_file)
+            self.assertIsNone(cfg.runtime.system_info)
+            self.assertEqual(cfg.deploy_dir, dest)
+            self.assertEqual(cfg.common_deploy_other, (common,))
+        with self.assertRaisesRegex(FileNotFoundError, "Pattern matched no files"):
+            self.build(text)
+        with self.assertRaisesRegex(FileNotFoundError, "missing-midi.md"):
+            self.build(text.replace('"missing/*.tex"', ''))
+        for broken, diagnostic in (
+            (text.replace('"asset.txt"', '"missing-asset.txt"'), "missing-asset.txt"),
+            (text.replace('"publish"', '"missing-deploy"'), "missing-deploy"),
+        ):
+            with self.subTest(diagnostic=diagnostic), self.assertRaisesRegex(FileNotFoundError, diagnostic):
+                self.build(broken, profile="retry")
+        with self.assertRaisesRegex(ValueError, "songbooks must be an array of strings.*unused"):
+            self.build(text + "[profiles.unused]\nsongbooks = [false]\n", profile="retry")
 
     def test_bad_publication_options_fail_before_running_project(self) -> None:
         path = self.root / "ulsbs-config.toml"

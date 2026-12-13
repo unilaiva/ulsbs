@@ -14,7 +14,7 @@ import secrets
 import subprocess
 import sys
 from pathlib import Path
-from typing import List
+from typing import Mapping, Sequence
 
 import ulsbs  # for getting version (though we are already inside the package)
 
@@ -26,6 +26,7 @@ from .util import sh_quote, which
 
 _CONTAINER_IMAGE_NAME = "ulsbs-compiler"
 _HOMECACHE_VOLUME_NAME = "ulsbs-compiler-homecache"
+_CONTAINER_WORKDIR = Path("/songbook-data")
 
 
 def _pick_container_engine(cfg: Config) -> str:
@@ -195,64 +196,38 @@ def _run_named_container(
                 pass
 
 
-def run_self_in_container(
-    ui: UI,
-    assets: EngineAssets,
-    cfg: Config,
-    passthrough_args: List[str],
-    script_file: Path,
-    compiler_ticket: str = "",
-) -> int:
-    """Run the current CLI inside a container and return its exit code."""
-
-    proj = cfg.runtime.project_paths
-    container_rebuild = cfg.container_rebuild
-    container_memory_gb = cfg.container_memory_gb
-    container_memory_plus_swap_gb = cfg.container_memory_plus_swap_gb
-    shell_only = cfg.shell
-
-    memory_arg = f"{container_memory_gb}g"
-    memory_swap_arg = f"{container_memory_plus_swap_gb}g"
-
-    engine = _pick_container_engine(cfg)
-    ensure_container_image(ui, assets, engine, container_rebuild)
-
-    container_workdir = "/songbook-data"
-    mount_root = proj.project_root.resolve()
-    mount_temp = (proj.project_root / "temp").resolve()
-
-    # Detect songbook main documents that are symlinks inside the project
-    # directory but whose targets live outside it. Those targets are not
-    # reachable through the project-root bind mount alone, so we add
-    # per-file bind mounts to make them visible inside the container at the
-    # same paths as the symlinks.
-    external_songbook_mounts: list[tuple[Path, Path]] = []
-    host_root = proj.host_project_root
-    for doc in cfg.songbooks:
+def external_songbook_mounts(
+    documents: Sequence[Path], *, project_root: Path, container_root: Path,
+) -> list[tuple[Path, Path]]:
+    """Plan file binds for project document symlinks with external targets."""
+    mounts = []
+    for doc in documents:
         try:
-            rel = doc.relative_to(host_root)
+            rel = doc.relative_to(project_root)
         except ValueError:
-            # Config validation should already forbid main documents that are
-            # not inside the project root; treat this as a hard error if it
-            # ever occurs.
             raise RuntimeError(
-                f"Songbook {doc} is not inside project root {host_root}; this should have been caught during configuration validation."
+                f"Songbook {doc} is not inside project root {project_root}; this should have been caught during configuration validation."
             ) from None
+        if doc.is_symlink() and not (target := doc.resolve()).is_relative_to(project_root):
+            mounts.append((target, container_root / rel))
+    return mounts
 
-        if not doc.is_symlink():
-            continue
 
-        target = doc.resolve()
-        try:
-            # Target still inside project root -> already available via the
-            # main project-root bind mount.
-            target.relative_to(host_root)
-            continue
-        except ValueError:
-            pass
+def run_self_in_container(
+    ui: UI, assets: EngineAssets, cfg: Config, passthrough_args: Sequence[str], *,
+    env: Mapping[str, str], compiler_ticket: str = "",
+) -> int:
+    """Set up the compiler container and run the normalized worker arguments."""
+    proj = cfg.runtime.project_paths
+    shell_only = cfg.shell
+    engine = _pick_container_engine(cfg)
+    ensure_container_image(ui, assets, engine, cfg.container_rebuild)
 
-        dest_inside_container = Path(container_workdir) / rel
-        external_songbook_mounts.append((target, dest_inside_container))
+    container_workdir = _CONTAINER_WORKDIR
+    mount_root = proj.project_root.resolve()
+    mount_temp = (mount_root / "temp").resolve()
+    file_mounts = external_songbook_mounts(cfg.songbooks, project_root=mount_root,
+                                           container_root=container_workdir)
 
     with assets.package_mount_root() as py_root:
         # Propagate runtime configuration into the container. In
@@ -260,7 +235,7 @@ def run_self_in_container(
         # is forwarded: if the host UI has disabled colors, set
         # NO_COLOR=1 inside the container so that inner runs do not
         # re-enable colors just because they see a TTY.
-        no_color_env = os.environ.get("NO_COLOR")
+        no_color_env = env.get("NO_COLOR")
         if not ui.use_colors and not no_color_env:
             no_color_env = "1"
 
@@ -270,12 +245,6 @@ def run_self_in_container(
             "-e",
             "PYTHONPATH=/ulsbs-py",
             "-e",
-            f"ULSBS_MAX_PARALLEL={os.environ.get('ULSBS_MAX_PARALLEL', '')}",
-            "-e",
-            f"ULSBS_MAX_CONTAINER_MEM_GB={os.environ.get('ULSBS_MAX_CONTAINER_MEM_GB', '')}",
-            "-e",
-            f"ULSBS_USE_SYSTEM_TMP_FOR_TEMP={os.environ.get('ULSBS_USE_SYSTEM_TMP_FOR_TEMP', '')}",
-            "-e",
             f"ULSBS_CONTAINER_ENGINE={engine}",
             "-e",
             "ULSBS_INTERNAL_RUNNING_IN_CONTAINER=true",
@@ -284,6 +253,10 @@ def run_self_in_container(
             "-e",
             f"ULSBS_INTERNAL_DEPLOY_DIR_ON_HOST={cfg.deploy_dir}",
         ]
+        for key in ("ULSBS_MAX_PARALLEL", "ULSBS_MAX_CONTAINER_MEM_GB", "ULSBS_USE_SYSTEM_TMP_FOR_TEMP",
+                    "ULSBS_VERBOSE"):
+            if key in env:
+                env_args.extend(["-e", f"{key}={env[key]}"])
         if not shell_only:
             env_args.extend(["-e", f"ULSBS_INTERNAL_UNIQUE_ID={cfg.runtime.unique_id}",
                              "-e", f"ULSBS_INTERNAL_COMPILER_TICKET={compiler_ticket}"])
@@ -291,8 +264,8 @@ def run_self_in_container(
             env_args.extend(["-e", f"NO_COLOR={no_color_env}"])
         # VS Code forwards these pipes to an ANSI terminal. Preserve that
         # contract inside the container without allocating a TTY for Docker.
-        if os.environ.get("ULSBS_INTERNAL_TERMINAL_OUTPUT") == "1":
-            env_args.extend(["-e", "ULSBS_INTERNAL_TERMINAL_OUTPUT=1", "-e", f"TERM={os.environ.get('TERM', '')}"])
+        if env.get("ULSBS_INTERNAL_TERMINAL_OUTPUT") == "1":
+            env_args.extend(["-e", "ULSBS_INTERNAL_TERMINAL_OUTPUT=1", "-e", f"TERM={env.get('TERM', '')}"])
         # A pseudo-TTY can hide host redirection and terminal limits. Forward
         # spinner suppression independently of the color policy.
         if not ui.use_spinner or not _detect_spinner_supported():
@@ -309,7 +282,7 @@ def run_self_in_container(
         # File-level mounts for external songbook targets (symlinks inside
         # the project pointing to files outside it).
         external_mount_args: list[str] = []
-        for src, dst in external_songbook_mounts:
+        for src, dst in file_mounts:
             m = f"type=bind,src={str(src)},dst={str(dst)}"
             if engine == "podman":
                 m += ",Z"
@@ -330,7 +303,8 @@ def run_self_in_container(
             *env_args,
         ]
         if not cfg.container_memory_unlimited:
-            container_args.extend(["--memory", memory_arg, "--memory-swap", memory_swap_arg])
+            container_args.extend(["--memory", f"{cfg.container_memory_gb}g",
+                                   "--memory-swap", f"{cfg.container_memory_plus_swap_gb}g"])
 
         container_args.extend(
             [
@@ -373,9 +347,6 @@ def run_self_in_container(
         except Exception:
             pass
 
-        # Strip args not for container
-        inner_args = [a for a in passthrough_args if a not in ("")]
-
         extra_path_prefix = ""
         wrapper_dir_host = mount_root / "ulsbs"
         if wrapper_dir_host.is_dir():
@@ -384,7 +355,7 @@ def run_self_in_container(
             extra_path_prefix = f'export PATH="{container_workdir}/ulsbs:$PATH"; '
 
         inner = f"cd {container_workdir} && {extra_path_prefix}exec python3 -m ulsbs " + " ".join(
-            sh_quote(a) for a in inner_args
+            sh_quote(a) for a in passthrough_args
         )
 
         if shell_only:
