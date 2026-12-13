@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Hide beat marks by default in the `lyric` variant without hiding measure bars.
+  Use `\ulShowBeats{true}` in the preamble to opt back in.
 - In VS Code, keep New Songbook creation inside the selected workspace folder
   and apply exclusion globs consistently to discovery and editing features.
   See the [extension changelog](editor-support/vscode-extension/ulsbs-tex-tools/CHANGELOG.md#unreleased).

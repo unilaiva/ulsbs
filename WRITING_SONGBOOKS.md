@@ -1060,6 +1060,8 @@ Lyric also denies main/recommended key badges; other presets preserve authored
 key policy. All presets preserve independent prose, tags, phases, attribution and
 chapter artwork. Editions and media permissions are separate from these display
 defaults; enabling a feature does not change identity or edition eligibility.
+To show beat marks in a `lyric` edition, set `\ulShowBeats{true}` in the preamble
+after loading the class. Measure bars remain enabled independently.
 
 **Book policy and local requests.** Set `\ulShow...{true|false}` in the preamble
 after class loading. Policy freezes at document start, before `\AtBeginDocument`

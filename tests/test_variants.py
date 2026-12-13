@@ -24,7 +24,7 @@ from test_tex_integration import TEX_ASSETS, compile_fixture
 # Expected effective chords, notes, and beats for an unmodified preset.
 INLINE_PRESET = {
     "default": ("on", "on", "on"),
-    "lyric": ("off", "off", "on"),
+    "lyric": ("off", "off", "off"),
     "charango": ("on", "on", "on"),
     "bassclef": ("off", "off", "off"),
 }
@@ -246,13 +246,14 @@ Text.\end{document}
             self.assertIn(f"UNCHANGED:{'on' if permission == 'true' else 'off'};ERRORS:5", output)
 
     def test_beat_policy_requests_are_scoped_effective_and_independent(self):
-        for variant in VARIANTS:
-            with self.subTest(variant=variant):
-                chords, notes, beats = INLINE_PRESET[variant]
+        for variant, allowed in product(("default", "lyric"), (False, True)):
+            with self.subTest(variant=variant, allowed=allowed):
+                chords, notes, _ = INLINE_PRESET[variant]
+                beats = "on" if allowed else "off"
                 output = self.compile(rf"\def\ulBuildVariant{{{variant}}}" + book(
-                    "variants={default,lyric,charango,bassclef}") + r"""
+                    "variants={default,lyric}") + rf"\ulShowBeats{{{str(allowed).lower()}}}\beatson" + r"""
 \newcommand\Probe[1]{\typeout{BEATS-#1:\ifulShowBeats on\else off\fi}}
-\Probe{preset}
+\Probe{preamble}
 \begin{document}
 \Probe{body}
 {\beatsoff\Probe{off}
@@ -267,7 +268,7 @@ Text.\end{document}
 \ulIfVariant{""" + variant + r"""}{\typeout{IDENTITY:unchanged}}{\errmessage{Changed identity}}
 Text.\end{document}
 """)
-                for marker in ("preset", "body", "nested", "restored-book", "on"):
+                for marker in ("preamble", "body", "nested", "restored-book", "on"):
                     self.assertIn(f"BEATS-{marker}:{beats}", output)
                 for marker in ("off", "restored-off"):
                     self.assertIn(f"BEATS-{marker}:off", output)
@@ -285,6 +286,29 @@ Text.\end{document}
 Denied or restored.\end{document}
 """)
                 self.assertIn(f"RESTORE:{'on' if permission == 'true' else 'off'}", output)
+
+    def test_lyric_preset_draws_beats_only_with_preamble_opt_in(self):
+        for opt_in in (False, True):
+            with self.subTest(opt_in=opt_in):
+                preamble = r"\ulShowBeats{true}" if opt_in else ""
+                output = self.compile(r"\def\ulBuildVariant{lyric}" + book("variants={default,lyric}")
+                                      + preamble + r"""
+\makeatletter
+\newcount\BeatInk
+\let\OriginalBeatInk\ulsbs@bmdraw
+\renewcommand\ulsbs@bmdraw{\global\advance\BeatInk1 \OriginalBeatInk}
+\makeatother
+\begin{document}
+\ifulShowMeasures\else\errmessage{Lyric measure bars are disabled}\fi
+\begin{ulSongs}{}\beginsong{Lyric beat marks}[id={lyric-beats}]
+\beginverse*\beatson
+\[<C*D>]Text.
+\endverse\endsong\end{ulSongs}
+\typeout{BEAT-INK:\the\BeatInk}
+\end{document}
+""")
+                match = next(line for line in output.splitlines() if line.startswith("BEAT-INK:"))
+                self.assertEqual(int(match.partition(":")[2]) > 0, opt_in)
 
     def test_beat_policy_rejects_body_setters_and_invalid_values(self):
         for commands, diagnostic in (
@@ -2035,7 +2059,7 @@ Registry reference.\end{document}
         for variant in VARIANTS:
             with self.subTest(variant=variant):
                 expected = {
-                    "default": ("off", "off", "off"), "lyric": ("off", "on", "off"),
+                    "default": ("off", "off", "off"), "lyric": ("off", "off", "off"),
                     "charango": ("on", "on", "on"), "bassclef": ("off", "off", "on"),
                 }[variant]
                 source = (rf"\def\ulBuildVariant{{{variant}}}" + "\n" + r"""

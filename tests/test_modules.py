@@ -460,6 +460,8 @@ class ModulePackagingSmoke:
                 + r"""
 \renewcommand\ulThisBookTitle{Installed final title}
 \renewcommand\ulBookLyricVariantText{Installed lyric label}
+% Exercise local beat suppression/restoration independently of preset defaults.
+\ulShowBeats{true}\beatson
 \newcount\InstalledScoreEffects
 \newcount\InstalledTranslationEffects
 \newcount\InstalledExplanationEffects
@@ -827,8 +829,8 @@ print(output)
             self.check.assertIn(f"INSTALLED-CHORDS:{chords}", result.stdout)
             self.check.assertIn(f"INSTALLED-NOTES:{chords}", result.stdout)
             self.check.assertIn(f"INSTALLED-NOTES-RESTORED:{chords}", result.stdout)
-            self.check.assertIn(f"INSTALLED-BEATS:{chords}", result.stdout)
-            self.check.assertIn(f"INSTALLED-BEATS-RESTORED:{chords}", result.stdout)
+            self.check.assertIn("INSTALLED-BEATS:on", result.stdout)
+            self.check.assertIn("INSTALLED-BEATS-RESTORED:on", result.stdout)
             self.check.assertIn("INSTALLED-MEASURES:on", result.stdout)
             self.check.assertIn("INSTALLED-MEASURES-RESTORED:on", result.stdout)
             self.check.assertIn(f"INSTALLED-ALT:{chords}", result.stdout)
