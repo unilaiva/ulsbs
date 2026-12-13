@@ -13,10 +13,12 @@ import re
 import glob
 import tomllib
 from dataclasses import dataclass, field, replace
+from functools import cached_property
 from pathlib import Path
 from typing import Any, Dict, Iterable, Mapping, Tuple, Set
 
 from .constants import CONFIG_FILENAME, COVERIMAGE_HEIGHT, DEPLOY_DIRNAME
+from .editions import OutputOptions
 from .paths import ProjectPaths
 from .runtime import Runtime, derive_runtime_policy
 from .ui import UI
@@ -135,6 +137,16 @@ class Config:
 
     # Runtime-only section
     runtime: Runtime | None = None
+
+    @cached_property
+    def output_options(self) -> OutputOptions:
+        """Expose the static export settings shared by planning and compilation."""
+        return OutputOptions(
+            metadata=self.json, printouts=self.create_printouts, covers=self.coverimage,
+            midi=self.midifiles, audio=self.audiofiles,
+            optional_midi=self.midifiles_allow_for_optional_variants,
+            optional_audio=self.audiofiles_allow_for_optional_variants,
+        )
 
     @property
     def deploy_only(self) -> bool:

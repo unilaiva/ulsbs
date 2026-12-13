@@ -93,6 +93,12 @@ Before distributing an engine change:
   for legacy reads, incomplete runs and rollback. In a disposable project,
   verify normal deployment and retained-inventory `--deploy-last` retries;
   failed companion work must leave ordinary JSON without a new package link.
+- For edition naming changes, follow [edition paths and ownership](ARCHITECTURE.md#edition-paths-and-ownership).
+  Run `test_jobs`, `test_compiler_reporting`, and the publication/range checks.
+  Keep potential-output reservations independent of tool checks and source
+  opt-outs. Preserve ordinary basenames, v1 range-family names, and retained
+  inventory reads. Keep the dated full-master cleanup rules isolated until
+  pre-v1 deployments are no longer supported.
 - For compiler configuration or launch changes, see [compiler configuration and
   invocation](ARCHITECTURE.md#compiler-configuration-and-invocation). Run
   `test_config`, `test_invocation`, `test_jobs`, `test_worker_budget`, and

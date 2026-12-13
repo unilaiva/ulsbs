@@ -734,6 +734,9 @@ class MultikeyPipelineTests(unittest.TestCase):
 
     def test_step_skips_only_explicit_disabled_payload(self) -> None:
         ordinary, multikey = self.job(), self.job(multikey=True)
+        multikey = replace(multikey, output_options=self.cfg.output_options)
+        planned = multikey.planned_outputs
+        self.assertEqual(planned.reservations(), (Path("multikey/book_A5_MULTIKEY_RANGES.json"),))
         directory = self.result / "json"
         directory.mkdir()
         for disabled in (True, False):
@@ -773,6 +776,7 @@ class MultikeyPipelineTests(unittest.TestCase):
                     snapshot = inventory.read()
                     self.assertNotIn(Artifact(ArtifactKind.JSON, companion.name), snapshot.artifacts)
                     self.assertEqual(snapshot.receipts(CompanionReceipt), {})
+                    self.assertIs(multikey.planned_outputs, planned)
                 finally:
                     inventory.path.unlink()
 
@@ -871,7 +875,7 @@ class MultikeyPipelineTests(unittest.TestCase):
                     (output / range_name).write_bytes(b"range")
                     return PublishedPackage([range_name, index_name], True)
 
-                def finish(ui, cfg, job, source, compilation, inventory, staged, *,
+                def finish(ui, cfg, job, source, compilation, inventory, staged, ordinary_json, *,
                            real_finish=real_finish, range_name=range_name, index_name=index_name,
                            canonical=canonical, metadata=metadata):
                     before = inventory.read()
@@ -996,7 +1000,8 @@ class MultikeyPipelineTests(unittest.TestCase):
                         self.assertTrue(packaged.is_set(), "compiled MK counted before packaging")
                     return record
 
-                def finish(ui, cfg, job, source, result, inventory, staged, multikey=multikey, ordinary=ordinary,
+                def finish(ui, cfg, job, source, result, inventory, staged, ordinary_json,
+                           multikey=multikey, ordinary=ordinary,
                            workers=workers, first_observed=first_observed,
                            packaged=packaged):
                     self.assertEqual((job, source), (multikey, ordinary))
@@ -1122,7 +1127,7 @@ class MultikeyPipelineTests(unittest.TestCase):
             with self.subTest(published=output is not None):
                 self.ui.reset_mock()
 
-                def ranges(ui, cfg, job, basename, source, step, inventory, staged, output=output):
+                def ranges(ui, cfg, job, basename, source, step, inventory, staged, ordinary_json, output=output):
                     self.assertEqual((job, basename, source, step),
                                      (multikey, build_job_basename(multikey), ordinary, 17))
                     self.ui.success_line.assert_not_called()

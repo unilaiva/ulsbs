@@ -640,7 +640,7 @@ class CompilerReportingTests(unittest.TestCase):
                     report = pipeline.write_diagnostic_report(cfg, job, (diagnostic,), "success")
                     with self.capture() as (stdout, stderr):
                         pipeline._report_success(self.ui, cfg, job, (diagnostic,),
-                                                 elapsed_seconds=12.34, multikey=multikey)
+                                                 elapsed_seconds=12.34)
                         pipeline._report_failure(self.ui, cfg, pipeline.JobFailure(
                             job, "Example failure", log_path=log,
                         ), {})

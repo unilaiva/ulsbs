@@ -15,6 +15,7 @@ from pathlib import Path
 from . import constants as c
 from .config import Config
 from .constants import MULTIKEY_INDEX_MAX_BYTES
+from .editions import OrdinaryPaths
 from .multikey_publish import install_files, owned_ranges, remove_legacy_outputs
 from .resultlist import (Artifact, ArtifactKind, CompanionReceipt, InventoryFile,
                          InventorySnapshot, OrdinaryReceipt, UnrecognizedLine, file_sha256)
@@ -52,14 +53,6 @@ class _IncompleteInventory(ValueError):
     """A retry under the same requirements needs a new build inventory."""
 
 
-_EDITION_SUFFIXES = {
-    ArtifactKind.PDF: ".pdf",
-    ArtifactKind.JSON: ".json",
-    ArtifactKind.INDEX: "_MULTIKEY_RANGES.json",
-}
-_RANGE_NAME = re.compile(r"(.+)_MULTIKEY_RANGE_[1-9][0-9]*-[1-9][0-9]*\.pdf")
-
-
 @dataclass(frozen=True)
 class _EditionPolicy:
     require_json: bool
@@ -94,13 +87,13 @@ class _EditionPolicy:
 class _EditionGroup:
     """The advertised artifacts belonging to one ordinary PDF stem."""
 
-    stem: str
+    paths: OrdinaryPaths
     kinds: set[ArtifactKind] = field(default_factory=set)
     ranges: set[str] = field(default_factory=set)
 
     @property
     def pdf_name(self) -> str:
-        return self.stem + ".pdf"
+        return self.paths.pdf.name
 
 
 @dataclass
@@ -125,18 +118,13 @@ def _edition_groups(ui: UI, artifacts: tuple[Artifact, ...], policy: _EditionPol
     groups: dict[str, _EditionGroup] = {}
     for artifact in artifacts:
         kind, name = artifact.kind, artifact.name
-        suffix = _EDITION_SUFFIXES.get(kind)
-        if suffix is None and kind != ArtifactKind.RANGE:
+        if not artifact.is_edition_product:
             continue
-        stem = None
-        if name and Path(name).name == name and "\0" not in name:
-            if kind == ArtifactKind.RANGE:
-                match = _RANGE_NAME.fullmatch(name)
-                if match is None:
-                    continue
-                stem = match[1]
-            elif suffix is not None and name.endswith(suffix):
-                stem = name.removesuffix(suffix)
+        stem = artifact.edition_stem
+        if (stem is None and kind == ArtifactKind.RANGE
+                and name and Path(name).name == name and "\0" not in name):
+            # Retained inventories can include full layered masters, not v1 ranges.
+            continue
         if not stem:
             if policy.strict:
                 _reject(ui, result, name, _IncompleteInventory("invalid edition filename"))
@@ -147,7 +135,7 @@ def _edition_groups(ui: UI, artifacts: tuple[Artifact, ...], policy: _EditionPol
             elif kind != ArtifactKind.RANGE:
                 ui.warning_line(f"Skipping invalid edition filename: {name}")
             continue
-        group = groups.setdefault(stem, _EditionGroup(stem))
+        group = groups.setdefault(stem, _EditionGroup(OrdinaryPaths(stem)))
         group.kinds.add(kind)
         if kind == ArtifactKind.RANGE:
             group.ranges.add(name)
@@ -174,9 +162,8 @@ def _plan_edition(ui: UI, cfg: Config, group: _EditionGroup, policy: _EditionPol
     """Plan an edition without modifying deployment destinations."""
     result_dir = cfg.runtime.project_paths.result_dir
     deploy_dir = cfg.deploy_dir
-    pdf = result_dir / group.pdf_name
-    json_name = group.stem + ".json"
-    metadata = result_dir / c.RESULT_JSON_SUBDIRNAME / json_name
+    pdf = result_dir / group.paths.pdf
+    metadata = result_dir / group.paths.metadata
     has_pdf = ArtifactKind.PDF in group.kinds
     has_json = ArtifactKind.JSON in group.kinds
     has_index = ArtifactKind.INDEX in group.kinds
@@ -203,8 +190,7 @@ def _plan_edition(ui: UI, cfg: Config, group: _EditionGroup, policy: _EditionPol
 
         if not has_pdf:
             raise _IncompleteInventory(f"MULTIKEY canonical PDF missing from inventory: {pdf.name}")
-        index_name = group.stem + _EDITION_SUFFIXES[ArtifactKind.INDEX]
-        index = result_dir / c.RESULT_MULTIKEY_SUBDIRNAME / index_name
+        index = result_dir / group.paths.companion.index
         receipt_digest = (_receipt_fingerprint(index, companion.index_sha256 if companion else None)
                           if policy.strict else None)
         with index.open("rb") as stream:
@@ -228,7 +214,7 @@ def _plan_edition(ui: UI, cfg: Config, group: _EditionGroup, policy: _EditionPol
             source = index.parent / name
             plan.expected[source] = entry["sha256"]
             plan.files.append((source, destination / name))
-        plan.index_destination = destination / index_name
+        plan.index_destination = destination / index.name
         plan.files.append((index, plan.index_destination))
 
     if has_json and (policy.strict or accessible(metadata)):
@@ -239,12 +225,12 @@ def _plan_edition(ui: UI, cfg: Config, group: _EditionGroup, policy: _EditionPol
             # Recorded package metadata must be readable during preflight and
             # must not change between preflight and installation.
             plan.expected[metadata] = file_sha256(metadata)
-        plan.files.append((metadata, deploy_dir / c.DEPLOY_JSON_SUBDIRNAME / json_name))
+        plan.files.append((metadata, deploy_dir / c.DEPLOY_JSON_SUBDIRNAME / metadata.name))
     return plan
 
 
 def _install_edition(ui: UI, cfg: Config, plan: _EditionPlan, policy: _EditionPolicy,
-                     result: DeploymentResult) -> int:
+                     result: DeploymentResult, ordinary_json: set[str]) -> int:
     """Install one group and return the legacy count of identical standalone files."""
     index = plan.index_destination
     operations = plan.files
@@ -267,7 +253,8 @@ def _install_edition(ui: UI, cfg: Config, plan: _EditionPlan, policy: _EditionPo
     changed = install_files(plan.files if index is not None else operations,
                             expected=plan.expected, obsolete=obsolete)
     if index is not None:
-        removed = remove_legacy_outputs(index.parent, metadata_dir, plan.group.stem)
+        removed = remove_legacy_outputs(index.parent, metadata_dir, plan.group.paths.stem,
+                                        ordinary_json=ordinary_json)
         changed = changed or removed
     outcomes = result.installed if changed else result.unchanged
     outcomes.append(plan.group.pdf_name)
@@ -404,7 +391,7 @@ def deploy_results(ui: UI, cfg: Config, inventory: InventoryFile | None = None) 
     receipts = snapshot.receipts(OrdinaryReceipt)
     companions = snapshot.receipts(CompanionReceipt)
     plans = []
-    for group in sorted(groups.values(), key=lambda group: group.stem):
+    for group in sorted(groups.values(), key=lambda group: group.paths.stem):
         if c.NODEPLOY_FNAMEPART in group.pdf_name:
             result.excluded.append(group.pdf_name)
             ui.nodeploy_line(f"{group.pdf_name} not deployed due to filename")
@@ -427,7 +414,9 @@ def deploy_results(ui: UI, cfg: Config, inventory: InventoryFile | None = None) 
         # travels with its edition, so ancillary media precede the edition plans.
         skipped += _deploy_ancillary(ui, cfg, tuple(a for a in artifacts if a.kind != ArtifactKind.COMMON_METADATA))
         artifacts = tuple(a for a in artifacts if a.kind == ArtifactKind.COMMON_METADATA)
-    skipped += sum(_install_edition(ui, cfg, plan, policy, result) for plan in plans)
+    ordinary_json = {group.paths.metadata.name for group in groups.values()
+                     if ArtifactKind.JSON in group.kinds}
+    skipped += sum(_install_edition(ui, cfg, plan, policy, result, ordinary_json) for plan in plans)
     skipped += _deploy_ancillary(ui, cfg, artifacts)
     if skipped:
         ui.nodeploy_line(f"Skipped {skipped} existing identical file{'s' if skipped != 1 else ''} during deploy")

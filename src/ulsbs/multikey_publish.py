@@ -14,6 +14,7 @@ still need an atomic edition-directory deployment for a consistent snapshot.
 
 from __future__ import annotations
 
+from collections.abc import Set
 from contextlib import ExitStack
 from dataclasses import dataclass
 import hashlib
@@ -25,6 +26,7 @@ import tempfile
 from pathlib import Path
 
 from .constants import MULTIKEY_INDEX_MAX_BYTES
+from .editions import OrdinaryPaths, RangeFamily
 from .resultlist import file_sha256
 from .util import files_are_identical
 
@@ -37,22 +39,34 @@ class PublishedPackage:
     changed: bool
 
 
-def remove_legacy_outputs(multikey_dir: Path, json_dir: Path, canonical_stem: str) -> bool:
-    """Remove this edition's former full layered PDFs and companion book JSON.
+def _legacy_full_companion_paths_2026_10(multikey_dir: Path, json_dir: Path,
+                                         canonical_stem: str) -> tuple[tuple[Path, Path], ...]:
+    """Reconstruct pre-v1 full-master names for deployments predating 2026-10-24.
 
-    ``canonical_stem`` is the ordinary filename without ``.pdf``. Recognize only
-    its final instrument/paper suffix when reconstructing the old infix name,
-    e.g. ``Book_MULTIKEY_CHARANGO_A5``, as well as the appended master name.
-    Missing files are harmless; never glob the directory or remove ordinary PDFs.
-    Return whether any legacy files were removed.
+    Keep the historical final instrument/paper suffix rule here only, not in
+    current edition naming. Retain it while these deployments are supported.
     """
     marker = re.search(r"(?:_(?:CHARANGO|BASSCLEF))?(?:_A\d(?:_(?:LANDSCAPE|PORTRAIT))?)?$",
                        canonical_stem)
     offset = marker.start() if marker else len(canonical_stem)
     legacy = canonical_stem[:offset] + "_MULTIKEY" + canonical_stem[offset:]
+    appended = RangeFamily(canonical_stem).master_stem
+    return tuple((multikey_dir / f"{stem}.pdf", json_dir / f"{stem}.json")
+                 for stem in dict.fromkeys((legacy, appended)))
+
+
+def remove_legacy_outputs(multikey_dir: Path, json_dir: Path, canonical_stem: str, *,
+                          ordinary_json: Set[str] = frozenset()) -> bool:
+    """Retire only historical companions, preserving current ordinary JSON owners."""
     removed = False
-    for stem in dict.fromkeys((legacy, canonical_stem + "_MULTIKEY")):
-        for path in (multikey_dir / f"{stem}.pdf", json_dir / f"{stem}.json"):
+    for master, metadata in _legacy_full_companion_paths_2026_10(multikey_dir, json_dir, canonical_stem):
+        # An ordinary book can deliberately have either legacy stem. Protect
+        # planned owners (which may still be compiling) and existing PDF pairs.
+        paths = [master]
+        if (metadata.name not in ordinary_json and (metadata.is_file() or metadata.is_symlink())
+                and not (json_dir.parent / OrdinaryPaths(metadata.stem).pdf).is_file()):
+            paths.append(metadata)
+        for path in paths:
             try:
                 path.unlink()
             except FileNotFoundError:
@@ -71,9 +85,9 @@ def owned_ranges(index_path: Path) -> set[str]:
     individual candidate entries are filtered independently. An invalid
     entry-point filename itself raises ``ValueError``.
     """
-    if not index_path.name.endswith("_MULTIKEY_RANGES.json"):
+    stem = RangeFamily.index_stem(index_path.name)
+    if stem is None:
         raise ValueError("Not a MULTIKEY range index filename")
-    stem = index_path.name.removesuffix("_RANGES.json")
     try:
         # Same raw UTF-8 size bound as protocol v1; cleanup must not parse an
         # unbounded prior inventory merely to discover filenames to delete.
@@ -82,10 +96,9 @@ def owned_ranges(index_path: Path) -> set[str]:
         data = json.loads(index_path.read_text(encoding="utf-8"))
         if data.get("format") != "ulsbs:multikey-ranges":
             return set()
-        pattern = re.compile(re.escape(stem) + r"_RANGE_[1-9][0-9]*-[1-9][0-9]*\.pdf")
         return {entry["file"] for entry in data["ranges"]
                 if isinstance(entry, dict) and isinstance(entry.get("file"), str)
-                and pattern.fullmatch(entry["file"])}
+                and RangeFamily.range_stem(entry["file"]) == stem}
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return set()
 

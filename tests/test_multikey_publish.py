@@ -239,6 +239,21 @@ class PackagePublicationTests(unittest.TestCase):
                 self.assertFalse((metadata / f"{legacy}.json").exists())
                 self.assertEqual(neighbor.read_bytes(), b"unrelated")
 
+    def test_legacy_cleanup_preserves_planned_and_existing_ordinary_json(self):
+        multikey, metadata = self.root / "multikey", self.root / "json"
+        multikey.mkdir()
+        metadata.mkdir()
+        planned = metadata / "Book_A5_MULTIKEY.json"
+        paired = metadata / "Book_MULTIKEY_A5.json"
+        for path in (planned, paired, self.root / "Book_MULTIKEY_A5.pdf"):
+            path.write_bytes(b"ordinary")
+        for stem in (planned.stem, paired.stem):
+            (multikey / f"{stem}.pdf").write_bytes(b"legacy")
+        self.assertTrue(remove_legacy_outputs(multikey, metadata, "Book_A5", ordinary_json={planned.name}))
+        self.assertEqual(list(multikey.iterdir()), [])
+        self.assertEqual(planned.read_bytes(), b"ordinary")
+        self.assertEqual(paired.read_bytes(), b"ordinary")
+
     def test_deployment_failure_restores_canonical_and_range_family_together(self):
         first = self.package(1)
         output, deployed_canonical = self.root / "output", self.root / "deployed.pdf"
@@ -277,6 +292,7 @@ class PackagePublicationTests(unittest.TestCase):
         inventory.commit_job([
             Artifact(ArtifactKind.INDEX, index.name), Artifact(ArtifactKind.PDF, self.canonical.name),
             *(Artifact(ArtifactKind.RANGE, name) for name in names[:-1]),
+            Artifact(ArtifactKind.RANGE, "Book_MULTIKEY_A5.pdf"),  # pre-v1 full master
         ])
         with patch("ulsbs.deploy.MULTIKEY_INDEX_MAX_BYTES", index.stat().st_size - 1), \
                 patch("ulsbs.deploy.json.loads", side_effect=AssertionError("Must not parse")), \
@@ -322,6 +338,7 @@ class PackagePublicationTests(unittest.TestCase):
             Artifact(ArtifactKind.PDF, pdf_name), Artifact(ArtifactKind.JSON, metadata.name),
             Artifact(ArtifactKind.INDEX, index.name),
             *(Artifact(ArtifactKind.RANGE, name) for name in names[:-1]),
+            Artifact(ArtifactKind.RANGE, "Book_A5_MULTIKEY.pdf"),  # pre-v1 full master
             OrdinaryReceipt(pdf_name, "default", resultlist.file_sha256(result_pdf), "before-linking"),
             CompanionReceipt(pdf_name, resultlist.file_sha256(result / "multikey" / index.name),
                              resultlist.file_sha256(metadata)),

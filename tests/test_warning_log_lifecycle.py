@@ -205,7 +205,7 @@ class WarningLogLifecycleTests(unittest.TestCase):
                 staged.extend(ordinary_records)
             return pipeline.CompilationResult(0, 9)
 
-        def package(ui, cfg, job, basename, ordinary_job, step, inventory, staged):
+        def package(ui, cfg, job, basename, ordinary_job, step, inventory, staged, ordinary_json):
             self.assertEqual((job, ordinary_job), (companion, self.job))
             self.assertEqual(inventory.read().receipts(OrdinaryReceipt), {pdf.name: receipt})
             previous.append(inventory.path.read_bytes())

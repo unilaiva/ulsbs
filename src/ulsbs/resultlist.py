@@ -17,6 +17,7 @@ import tempfile
 from typing import TYPE_CHECKING, TypeVar
 
 from . import constants as c
+from .editions import OrdinaryPaths, RangeFamily
 from .util import create_unique_id, current_time_human_readable, read_text
 
 if TYPE_CHECKING:
@@ -40,12 +41,31 @@ class ArtifactKind(str, Enum):
     COMMON_OTHER = c.RESULT_TYPE_COMMONOTHER
 
 
+_EDITION_STEMS = {
+    ArtifactKind.PDF: OrdinaryPaths.pdf_stem,
+    ArtifactKind.JSON: OrdinaryPaths.metadata_stem,
+    ArtifactKind.INDEX: RangeFamily.index_stem,
+    ArtifactKind.RANGE: RangeFamily.range_stem,
+}
+
+
 @dataclass(frozen=True)
 class Artifact:
     """An output name, or a source path for common assets."""
 
     kind: ArtifactKind
     name: str
+
+    @property
+    def is_edition_product(self) -> bool:
+        """Whether the record kind is paired by edition rather than copied independently."""
+        return self.kind in _EDITION_STEMS
+
+    @property
+    def edition_stem(self) -> str | None:
+        """Identify the owner of a current-format product without changing legacy records."""
+        reader = _EDITION_STEMS.get(self.kind)
+        return reader(self.name) if reader is not None else None
 
 
 @dataclass(frozen=True)

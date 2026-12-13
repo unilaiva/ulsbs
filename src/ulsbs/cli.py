@@ -25,7 +25,7 @@ from .constants import CONFIG_FILENAME, RESULTLIST_BASENAME
 from .deploy import deploy_results
 from .container import run_self_in_container
 from .engine_assets import EngineAssets
-from .jobs import Job, build_job_queue, build_job_basename
+from .jobs import Job, build_job_queue
 from .lock import ProjectLockError, project_run_lock
 from .oom import OOMBaseline, report_oom
 from .paths import ProjectPaths
@@ -211,9 +211,9 @@ def print_run_summary(ui, cfg, result, jobs_count, elapsed_seconds):
         ui.info_line(f"{result.total_advisories} spacing advisories across all job outcomes "
                      "(not counted as warnings).")
     if cfg.verbose:
-        for item in sorted(warned, key=lambda item: build_job_basename(item.job)):
+        for item in sorted(warned, key=lambda item: item.job.edition.basename):
             ui.space_line(f"{ui.fmt_doc(item.job)}: {item.warning_count} warnings")
-    for item in sorted(result.failures, key=lambda item: build_job_basename(item.job)):
+    for item in sorted(result.failures, key=lambda item: item.job.edition.basename):
         label = "BLOCKED" if item.blocked else "FAILED"
         ui.space_line(f"{label} {ui.fmt_doc(item.job)}: {item.reason}")
     if result.total_warnings or result.total_advisories:
@@ -417,7 +417,7 @@ def _run_project(ui: UI, assets: EngineAssets, cfg: Config, invocation: Invocati
     if not cfg.shell:
         try:
             jobs = build_job_queue(songbooks=cfg.songbooks, variants=cfg.variants,
-                                   multikey_books=cfg.multikey_books, export_json=cfg.json,
+                                   multikey_books=cfg.multikey_books, output_options=cfg.output_options,
                                    temp_dir=proj.temp_dir)
         except ValueError as ex:
             ui.error_line(f"Compilation plan error: {ex}")

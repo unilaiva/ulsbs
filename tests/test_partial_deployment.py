@@ -328,7 +328,7 @@ class PartialDeploymentTests(unittest.TestCase):
             self.artifact(ArtifactKind.PDF, provisional if job.multikey else "book.pdf", staged=staged)
             return pipeline.CompilationResult(1, 8)
 
-        def finish_job(ui, cfg, job, source, compilation, inventory, staged):
+        def finish_job(ui, cfg, job, source, compilation, inventory, staged, ordinary_json):
             threads["packaging"] = get_ident()
             self.assertNotEqual(threads[job], threads["packaging"])
             self.assertEqual(source, ordinary)
@@ -380,7 +380,7 @@ class PartialDeploymentTests(unittest.TestCase):
             ui.warning_line("Font warning", source="TeX", category="fonts")
             return pipeline.CompilationResult(1, 8)
 
-        def finish_job(ui, cfg, job, source, compilation, inventory, staged):
+        def finish_job(ui, cfg, job, source, compilation, inventory, staged, ordinary_json):
             self.assertIn(Artifact(ArtifactKind.PDF, "companion.pdf"), staged)
             self.assertEqual(inventory.read().artifacts, (Artifact(ArtifactKind.PDF, "book.pdf"),))
             return pipeline.PackagingResult(2)

@@ -47,7 +47,7 @@ class CompilerInvocationTests(unittest.TestCase):
         def editions(cfg):
             project = cfg.runtime.project_paths
             jobs = build_job_queue(songbooks=cfg.songbooks, variants=cfg.variants,
-                                   multikey_books=cfg.multikey_books, export_json=cfg.json,
+                                   multikey_books=cfg.multikey_books, output_options=cfg.output_options,
                                    temp_dir=project.temp_dir)
             return [(job.doc_tex_abs.relative_to(project.project_root), build_job_basename(job)) for job in jobs]
 

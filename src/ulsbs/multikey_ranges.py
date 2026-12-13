@@ -41,6 +41,7 @@ from urllib.parse import urlsplit
 import pikepdf
 
 from .constants import MULTIKEY_INDEX_MAX_BYTES, MULTIKEY_MIN_QPDF_VERSION
+from .editions import OrdinaryPaths, RangeFamily
 from .util import run_cmd
 
 # Stable layer identity, not a tunable policy: changes must be coordinated with
@@ -197,11 +198,12 @@ def validate_index(index: dict, index_path: Path | None = None,
     _keys(index["canonical"], "file byte_length sha256", "canonical")
     canonical = index["canonical"]
     _basename(canonical["file"])
-    _require(canonical["file"].endswith(".pdf"), "Canonical must be a PDF filename")
-    stem = canonical["file"][:-4] + "_MULTIKEY"
+    stem = OrdinaryPaths.pdf_stem(canonical["file"])
+    _require(stem is not None, "Canonical must be a PDF filename")
+    family = RangeFamily(stem)
     if index_path is not None:
         index_path = Path(index_path)
-        _require(index_path.name == stem + "_RANGES.json", "Index filename does not match canonical")
+        _require(index_path.name == family.index.name, "Index filename does not match canonical")
     geometry = index["geometry"]
     _require(isinstance(geometry, list) and len(geometry) == count, "Invalid geometry count")
     for entry in geometry:
@@ -229,7 +231,7 @@ def validate_index(index: dict, index_path: Path | None = None,
                  and _integer(part["page_count"]) and part["page_count"] == last - first + 1
                  and part["page_count"] <= index["max_pages_per_range"], "Invalid range coverage")
         _basename(part["file"])
-        _require(part["file"] == f"{stem}_RANGE_{first}-{last}.pdf", "Range filename mismatch")
+        _require(part["file"] == family.range_name(first, last), "Range filename mismatch")
         _require(_integer(part["byte_length"]), "Invalid range byte length")
         _require(part["byte_length"] <= index["target_max_range_bytes"] or first == last,
                  "Oversized multi-page range")
@@ -860,10 +862,11 @@ def package_ranges(master: Path, canonical: Path, manifest: dict, staging_dir: P
     _basename(canonical.name)
     _require(canonical.suffix == ".pdf", "Canonical filename must end in .pdf")
     version = qpdf_version()
-    stem = canonical.stem + "_MULTIKEY"
+    family = RangeFamily(canonical.stem)
     staging_dir.mkdir(parents=True, exist_ok=True)
-    index_path = staging_dir / (stem + "_RANGES.json")
-    _require(not index_path.exists() and not any(staging_dir.glob(stem + "_RANGE_*.pdf")),
+    index_path = staging_dir / family.index.name
+    _require(not index_path.exists() and not any(
+        path.name.startswith(family.range_prefix) and path.suffix == ".pdf" for path in staging_dir.iterdir()),
              "Staging already contains this package family")
     created = []
     try:
@@ -889,7 +892,7 @@ def package_ranges(master: Path, canonical: Path, manifest: dict, staging_dir: P
                 Append only accepted leaf descriptors, in physical page order;
                 measure/hash after any proven startup-view cleanup and checks.
                 """
-                output = staging_dir / f"{stem}_RANGE_{first}-{last}.pdf"
+                output = staging_dir / family.range_name(first, last)
                 _require(output.resolve() not in (master, canonical), "Output would overwrite an input")
                 created.append(output)
                 _run(["qpdf", str(master), "--deterministic-id", "--pages", ".",
@@ -949,7 +952,7 @@ def stage_ranges_in_subprocess(master: Path, canonical: Path, manifest_path: Pat
     if result.returncode:
         diagnostics = result.stderr.decode("utf-8", errors="replace").strip()
         raise ValueError(f"Range packager failed (status {result.returncode}): {diagnostics}")
-    return staging_dir / f"{canonical.stem}_MULTIKEY_RANGES.json"
+    return staging_dir / RangeFamily(canonical.stem).index.name
 
 
 def _main() -> None:

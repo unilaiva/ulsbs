@@ -849,10 +849,10 @@ class UI:
 
     def fmt_doc(self, job: "Job") -> str:
         """Format a job label with its variant and optional multikey suffix."""
-        return self.fmt_doc_label(job.doc_stem, job.variant, multikey=job.multikey)
+        return self.fmt_doc_label(*job.edition.label_parts)
 
-    def fmt_doc_label(self, stem: str, variant: str | None = None, *,
-                      multikey: bool = False) -> str:
+    def fmt_doc_label(self, stem: str, variant: str | None = None,
+                      edition: str | None = None) -> str:
         """Format a bracketed book label, with edition details if supplied."""
         doc_color = self._color_for_doc_stem(stem)
         inner = f"{doc_color}{stem}{self.C_DGRAY}"
@@ -861,8 +861,8 @@ class UI:
             variant_color = self._color_for_variant(variant)
             inner += f":{variant_color}{variant}{self.C_DGRAY}"
 
-        if multikey:
-            inner += f":{self.C_CYAN}multikey{self.C_DGRAY}"
+        if edition:
+            inner += f":{self.C_CYAN}{edition}{self.C_DGRAY}"
 
         return f"{self.C_DGRAY}[{inner}]{self.C_RESET}"
 

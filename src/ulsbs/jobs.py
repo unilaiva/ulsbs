@@ -8,16 +8,13 @@ This file is part of the 'ulsbs' package.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
+from functools import cached_property
 from pathlib import Path
 import re
 from typing import List
 
-from .constants import (
-    MULTIKEY_FNAMEPART,
-    RESULT_JSON_SUBDIRNAME,
-    RESULT_MULTIKEY_SUBDIRNAME,
-)
+from .editions import Edition, EditionOutputs, OrdinaryPaths, OutputOptions
 from .util import read_text
 from .variants import VARIANTS, available_variants, read_documentclass, validate_variant_names
 
@@ -32,6 +29,22 @@ class Job:
     compile_dir: Path
     multikey: bool = False
     is_songbook: bool = False
+    output_options: OutputOptions | None = field(default=None, kw_only=True)
+
+    @cached_property
+    def edition(self) -> Edition:
+        """Resolve the build identity from the registry once per job."""
+        stem = build_variant_basename(self.doc_stem, VARIANTS[self.variant].filename_marker)
+        return Edition(self.doc_stem, self.variant, OrdinaryPaths(stem), self.multikey)
+
+    @cached_property
+    def planned_outputs(self) -> EditionOutputs | None:
+        """The planner's ownership snapshot, absent on directly constructed jobs."""
+        return self.edition.outputs(self.output_options) if self.output_options is not None else None
+
+    def outputs(self, options: OutputOptions) -> EditionOutputs:
+        """Use planned ownership, or explicit settings for direct worker callers."""
+        return self.planned_outputs or self.edition.outputs(options)
 
     @property
     def supports_multikey(self) -> bool:
@@ -49,24 +62,18 @@ def build_variant_basename(original_base: str, insert: str) -> str:
 
 
 def build_job_basename(job: Job) -> str:
-    """Append the edition marker to the complete ordinary variant basename.
-
-    Variant tokens retain their position before the paper suffix; ``_MULTIKEY``
-    follows that suffix so the ordinary stem remains the package's identity.
-    """
-    variant_marker = VARIANTS[job.variant].filename_marker
-    basename = build_variant_basename(job.doc_stem, variant_marker)
-    return basename + (MULTIKEY_FNAMEPART if job.multikey else "")
+    """Return the compile basename from the job's edition identity."""
+    return job.edition.basename
 
 
 def build_job_queue(
     *, songbooks: tuple[Path, ...], variants: str | tuple[str, ...], multikey_books: bool,
-    export_json: bool, temp_dir: Path,
+    output_options: OutputOptions, temp_dir: Path,
 ) -> List[Job]:
     """Plan selected editions and reject colliding publication paths before work.
 
-    Multikey jobs reserve their mandatory range index, not a public full PDF or
-    optional song JSON. Equal basenames in distinct result directories are valid.
+    Reserve even dynamically skippable products. Equal basenames in distinct
+    result directories are valid.
     """
     jobs: List[Job] = []
     requested = None if variants == "all" else validate_variant_names(",".join(variants))
@@ -90,7 +97,7 @@ def build_job_queue(
         matched.update(selected)
         songbook = declaration is not None and declaration.name.startswith("ulsbs-songbook")
         jobs.extend(Job(doc, base, name, temp_dir / base / name,
-                        is_songbook=songbook) for name in selected)
+                         is_songbook=songbook, output_options=output_options) for name in selected)
         if multikey_books:
             standard_jobs = jobs[first_job:]
             jobs.extend(
@@ -107,22 +114,13 @@ def build_job_queue(
     # Distinct job locks do not protect a shared publication destination.
     outputs: dict[Path, Job] = {}
     for job in jobs:
-        basename = build_job_basename(job)
-        if job.multikey:
-            # The mandatory index owns the generated range family; reserving its
-            # path detects competing owners even when song JSON export is off.
-            destinations = [Path(RESULT_MULTIKEY_SUBDIRNAME) / (basename + "_RANGES.json")]
-        else:
-            destinations = [Path(basename + ".pdf")]
-            if export_json:
-                destinations.append(Path(RESULT_JSON_SUBDIRNAME) / (basename + ".json"))
-        for destination in destinations:
+        for destination in job.outputs(output_options).reservations():
             if destination in outputs:
                 previous = outputs[destination]
                 raise ValueError(
                     f"Output filename collision for {str(destination)!r}: "
-                    f"{previous.doc_tex_abs} ({previous.variant}, multikey={previous.multikey}) and "
-                    f"{job.doc_tex_abs} ({job.variant}, multikey={job.multikey}). "
+                    f"{previous.doc_tex_abs} ({':'.join(previous.edition.label_parts)}) and "
+                    f"{job.doc_tex_abs} ({':'.join(job.edition.label_parts)}). "
                     "Rename a source document or change the selected variants/editions."
                 )
             outputs[destination] = job

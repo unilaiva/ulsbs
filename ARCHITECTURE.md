@@ -50,6 +50,7 @@ The main entry points for extending or debugging the engine are:
 | CLI and public configuration | `src/ulsbs/cli.py`, `src/ulsbs/config.py`, `ulsbs-config-example.toml` |
 | Resource policy and container launch | `src/ulsbs/runtime.py`, `src/ulsbs/container.py` |
 | Build orchestration and jobs | `src/ulsbs/pipeline.py`, `src/ulsbs/jobs.py` |
+| Edition identities, public paths and v1 range names | `src/ulsbs/editions.py` |
 | Warning parsing and reporting | `src/ulsbs/diagnostics.py`, `src/ulsbs/pipeline.py` |
 | Range extraction and validation | `src/ulsbs/multikey_ranges.py` |
 | Family installation and deployment | `src/ulsbs/multikey_publish.py`, `src/ulsbs/deploy.py` |
@@ -1587,11 +1588,22 @@ after packaging finishes successfully (including a deliberate skip). Failed and
 interrupted job trees are retained. Tests live in `test_supplemental_scheduler.py`
 and `test_lilypond_scores_staged.py`.
 
-The queue rejects duplicate publication paths before starting jobs: independent
-locks cannot prevent two sources/editions from overwriting the same artifact.
-Ordinary jobs reserve their PDF and optional `json/` export paths. Multikey jobs
-reserve `multikey/<stem>_RANGES.json` regardless of `cfg.json`; that mandatory
-index owns the whole range family, not a full PDF or a companion JSON export.
+#### Edition paths and ownership
+
+Each planned job carries an edition identity and a result-relative ownership
+snapshot. `editions.py` supplies the label parts, compile basename, and product
+paths used by the planner, compiler stages and per-job settings banner. The queue
+rejects duplicate paths before artifact setup: independent job locks cannot
+prevent two editions from overwriting the same output. Ordinary jobs reserve
+the PDF and any enabled JSON, both A5 printout names, both cover names, and the
+MIDI/audio directory roots allowed for that variant. A multikey job reserves
+only its index, which identifies the entire range family even with JSON export
+off. Equal basenames are allowed when their publication paths are disjoint.
+
+Reservations describe potential outputs. Tool availability, missing templates,
+the presence of MIDI, and a final-pass PDF-layer opt-out are decided during the
+build and do not change the plan. Result diagnostics and SyncTeX are local
+companions, not publication reservations or inventory artifacts.
 
 `multikey-books` defaults to `false` and follows normal profile inheritance.
 Profiles may override it in either direction, including root `false` to child
@@ -1605,7 +1617,7 @@ both during initial overlay construction and late Lua lyric-space fitting.
 The CLI `--no-multikey` override disables companions, and `-q`/`--quick` also
 forces `multikey-books` off for that invocation.
 
-`build_job_basename` first applies `build_variant_basename` with the ordinary
+The job identity first applies `build_variant_basename` with the ordinary
 musical variant, then appends `_MULTIKEY` after the complete ordinary stem.
 The same stem identifies the index and its range family:
 
@@ -1702,6 +1714,14 @@ deletions have backups; installation exceptions, including interrupts, trigger
 rollback. Cleanup recognizes only safe range basenames from that edition's
 previous index, not neighboring files. Unreadable or oversized old inventories
 conservatively leave orphan ranges rather than authorize a directory sweep.
+
+The retained inventory reader preserves the existing record format. Deployment
+interprets names by artifact kind using the same v1 naming rules as the range
+packager and cleanup; it does not rerun source planning. Old full layered PDF
+records are not v1 ranges. Keep the dated pre-v1 filename reconstruction in
+`multikey_publish.py` until those deployments are no longer supported. It only
+identifies legacy cleanup candidates and must not remove JSON belonging to a
+current ordinary edition, even if its stem looks like a legacy companion.
 
 Deployment uses one plan for the ordinary PDF, optional ranges and index, and
 ordinary JSON. It installs them in that order in one rollback boundary. Printouts,

@@ -13,7 +13,7 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from ulsbs import cli, pipeline
 from ulsbs.config import Config
@@ -25,7 +25,7 @@ from ulsbs.ui import UI
 def build_job_queue(cfg):
     """Use the shared test settings as explicit planner inputs."""
     return plan_jobs(songbooks=cfg.songbooks, variants=cfg.variants, multikey_books=cfg.multikey_books,
-                     export_json=cfg.json, temp_dir=cfg.runtime.project_paths.project_root / "temp")
+                     output_options=cfg.output_options, temp_dir=cfg.runtime.project_paths.project_root / "temp")
 
 
 class MultikeyJobTests(unittest.TestCase):
@@ -183,9 +183,65 @@ class MultikeyJobTests(unittest.TestCase):
         other.write_text("\\documentclass{article}\n", encoding="utf-8")
         for json in (False, True):
             with self.subTest(json=json):
-                jobs = build_job_queue(replace(self.cfg, songbooks=(self.doc, other), json=json))
-                self.assertEqual(sum(build_job_basename(job) == "book_A5_MULTIKEY" for job in jobs), 2)
+                cfg = replace(self.cfg, songbooks=(self.doc, other), json=json)
+                jobs = build_job_queue(cfg)
+                matching = [job for job in jobs if job.edition.basename == "book_A5_MULTIKEY"]
+                self.assertEqual({job.edition.primary.as_posix() for job in matching}, {
+                    "book_A5_MULTIKEY.pdf", "multikey/book_A5_MULTIKEY_RANGES.json",
+                })
+                reservations = [set(job.planned_outputs.reservations()) for job in matching]
+                self.assertTrue(reservations[0].isdisjoint(reservations[1]))
                 self.assertFalse((self.root / "temp").exists())
+
+    def test_planned_paths_cover_all_public_products_and_only_opted_in_media(self) -> None:
+        cfg = replace(self.cfg, midifiles_allow_for_optional_variants=True)
+        jobs = {(job.variant, job.multikey): job for job in build_job_queue(cfg)}
+        ordinary = jobs["charango", False].planned_outputs
+        self.assertEqual({path.as_posix() for path in ordinary.reservations()}, {
+            "book_CHARANGO_A5.pdf", "json/book_CHARANGO_A5.json",
+            "printouts/printout-BOOKLET_book_CHARANGO_A5-on-A4-doublesided-needs-cutting.pdf",
+            "printouts/printout-EASY_book_CHARANGO_A5-on-A4-sidebyside-simple.pdf",
+            "images/book_CHARANGO_A5.png", "images/book_CHARANGO_A5_MODIFIED.png",
+            "midi/book_CHARANGO_A5",
+        })
+        self.assertEqual(jobs["default", False].planned_outputs.audio,
+                         Path("audio/book_A5"))
+        companion = jobs["charango", True].planned_outputs
+        default = jobs["default", True].planned_outputs
+        self.assertEqual(companion.reservations(), (Path("multikey/book_CHARANGO_A5_MULTIKEY_RANGES.json"),))
+        self.assertEqual(companion.family.range_name(1, 50), "book_CHARANGO_A5_MULTIKEY_RANGE_1-50.pdf")
+        self.assertNotEqual(companion.family.range_name(1, 50), default.family.range_name(1, 50))
+        off = replace(cfg, create_printouts=False, json=False, coverimage=False, midifiles=False, audiofiles=False)
+        off_jobs = {(job.variant, job.multikey): job for job in build_job_queue(off)}
+        self.assertEqual(off_jobs["charango", False].planned_outputs.reservations(), (Path("book_CHARANGO_A5.pdf"),))
+        self.assertEqual(off_jobs["charango", True].planned_outputs, companion)
+
+    def test_modified_cover_collision_is_static_but_disabled_cover_does_not_reserve(self) -> None:
+        other = self.root / "book_A5_MODIFIED.tex"
+        other.write_text(r"\documentclass{article}", encoding="utf-8")
+        cfg = replace(self.cfg, songbooks=(self.doc, other), variants=("default",))
+        with patch.object(pipeline, "which", side_effect=AssertionError("probing while planning")):
+            with self.assertRaisesRegex(ValueError, r"Output filename collision.*images/book_A5_MODIFIED\.png"):
+                build_job_queue(cfg)
+            self.assertEqual(len(build_job_queue(replace(cfg, coverimage=False))), 3)
+        self.assertFalse((self.root / "temp").exists())
+
+    def test_optional_tools_can_skip_without_changing_planned_paths(self) -> None:
+        cfg = replace(self.cfg, runtime=SimpleNamespace(
+            project_paths=SimpleNamespace(project_root=self.root, result_dir=self.root / "result"),
+        ))
+        job = build_job_queue(cfg)[0]
+        outputs = job.planned_outputs
+        self.assertTrue(outputs.printouts)
+        self.assertIsNotNone(outputs.modified_cover)
+        records = []
+        with patch.object(pipeline, "which", return_value=None), patch.object(pipeline, "run_cmd") as run:
+            self.assertEqual(pipeline.step_context_printouts(Mock(), cfg, job, job.edition.basename, {}, 2, records), 2)
+            self.assertEqual(pipeline.step_coverimage_extraction(Mock(), cfg, job, job.edition.basename, {}, 2, records), 2)
+        run.assert_not_called()
+        self.assertEqual(records, [])
+        self.assertIs(job.planned_outputs, outputs)
+        self.assertFalse((self.root / "result").exists())
 
     def test_multikey_index_collisions_are_checked_without_json_export(self) -> None:
         # Duplicate only the multikey jobs to isolate their mandatory index path.

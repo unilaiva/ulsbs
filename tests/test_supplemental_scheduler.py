@@ -154,7 +154,7 @@ class SupplementalSchedulerTests(unittest.TestCase):
                             raise pipeline.CompileError("intentional compile failure")
                         return pipeline.CompilationResult(0, 7)
 
-                    def package(ui, cfg, job, ordinary_job, compilation, inventory, staged, *, keep_temp=keep_temp,
+                    def package(ui, cfg, job, ordinary_job, compilation, inventory, staged, ordinary_json, *, keep_temp=keep_temp,
                                 package_fails=package_fails):
                         self.assertEqual(ordinary_job.compile_dir.exists(), keep_temp)
                         self.assertTrue((job.compile_dir / "diagnostic.log").is_file())
@@ -211,7 +211,7 @@ class SupplementalSchedulerTests(unittest.TestCase):
             report.write_text('{"scores": []}')
 
         return pipeline._PreparedCompilation(
-            job.doc_tex_abs, job.compile_dir / job.doc_tex_abs.name, {}, [], self.root / "result",
+            job.doc_tex_abs, job.compile_dir / job.doc_tex_abs.name, {}, [],
             job.compile_dir / "lilypond.log", next_step, ScoreBatch(tuple(chains), finish_scores, report),
         )
 
