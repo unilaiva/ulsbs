@@ -17,6 +17,8 @@ class DiagnosticsTests(unittest.TestCase):
         self.assertIsNone(diagnostic.log_path)
         self.assertIsNone(diagnostic.affected_count)
         self.assertEqual(diagnostic.severity, "warning")
+        self.assertEqual((diagnostic.phase, diagnostic.tool, diagnostic.file, diagnostic.line, diagnostic.column),
+                         (None, None, None, None, None))
         with self.assertRaises(FrozenInstanceError):
             diagnostic.message = "changed"
 
@@ -105,6 +107,26 @@ Package fontspec Warning: Font feature unavailable.
         results = parse_tool_warnings(text, "TeX")
         self.assertEqual(len(results), 1)
         self.assertIn("undefined on input line 7.", results[0].message)
+        self.assertEqual((results[0].file, results[0].line, results[0].column), (None, 7, None))
+
+    def test_located_warnings_preserve_paths_columns_and_invocation_metadata(self):
+        cwd = Path("/workspace/score aliases")
+        log = Path("/workspace/compile/engrave.log")
+        message = "barcheck failed"
+        text = (f"./songs/score with spaces.ly:4:2: warning: {message}\n" * 2
+                + f"./songs/score with spaces.ly:4:3: warning: {message}\n"
+                + f"/external/score.ly:4: warning: {message}\n"
+                + f"warning: {message}\n")
+        records = parse_tool_warnings(text, "LilyPond", log, phase="preprocess", tool="lilypond-book", cwd=cwd)
+        self.assertEqual([(item.file, item.line, item.column, item.occurrences) for item in records], [
+            (cwd / "songs/score with spaces.ly", 4, 2, 2),
+            (cwd / "songs/score with spaces.ly", 4, 3, 1),
+            (Path("/external/score.ly"), 4, None, 1),
+            (None, None, None, 1),
+        ])
+        for item in records:
+            self.assertEqual((item.phase, item.tool, item.log_path), ("preprocess", "lilypond-book", log))
+            self.assertIn(message, item.message)
 
     def test_recaps_only_removed_when_specific_records_exist(self):
         recaps = ("LaTeX Warning: There were undefined references.\n\n"

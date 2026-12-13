@@ -217,7 +217,7 @@ theMelody = { \key c \major c''1 }
         with patch.object(lilypond_scores, "run_cmd", side_effect=self.logged_run):
             lilypond_scores.generate_scores(Mock(), SimpleNamespace(compile_dir=self.root),
                                             "music", {score.identity: score, fallback.identity: fallback},
-                                            self.env, self.includes)
+                                            self.env, self.includes, emit=Mock())
         report = json.loads((self.root / "music.ulsbs-score-results.json").read_text())
         self.assertEqual(report["successful_offsets"], 11, report)
         self.assertEqual(report["fallback_offsets"], 11, report)
@@ -382,7 +382,7 @@ theChords = \chordmode { c1 g1 }
                 with patch.object(lilypond_scores, "run_cmd", side_effect=self.logged_run):
                     lilypond_scores.generate_scores(
                         Mock(), SimpleNamespace(compile_dir=self.root), "music",
-                        {score.identity: score}, self.env, self.includes)
+                        {score.identity: score}, self.env, self.includes, emit=Mock())
                 report = json.loads((self.root / "music.ulsbs-score-results.json").read_text())
                 self.assertEqual(report["successful_offsets"], 11, report)
                 self.assertEqual(report["fallback_offsets"], 0, report)

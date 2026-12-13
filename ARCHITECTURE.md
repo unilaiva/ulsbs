@@ -51,7 +51,7 @@ The main entry points for extending or debugging the engine are:
 | Resource policy and container launch | `src/ulsbs/runtime.py`, `src/ulsbs/container.py` |
 | Build orchestration and jobs | `src/ulsbs/pipeline.py`, `src/ulsbs/jobs.py` |
 | Edition identities, public paths and v1 range names | `src/ulsbs/editions.py` |
-| Warning parsing and reporting | `src/ulsbs/diagnostics.py`, `src/ulsbs/pipeline.py` |
+| Diagnostic collection and terminal reporting | `src/ulsbs/diagnostics.py`, `src/ulsbs/pipeline.py`, `src/ulsbs/ui.py` |
 | Range extraction and validation | `src/ulsbs/multikey_ranges.py` |
 | Family installation and deployment | `src/ulsbs/multikey_publish.py`, `src/ulsbs/deploy.py` |
 | Score alternatives and persistent cache | `src/ulsbs/lilypond_scores.py`, `src/ulsbs/lilypond_score_cache.py` |
@@ -1274,18 +1274,30 @@ duplication; substantial distinct-subset overhead may remain.
 
 ## Build Diagnostics
 
-`src/ulsbs/diagnostics.py` parses source-aware `Diagnostic` records with a message,
-category, log path, occurrence count, optional affected-item count and a final
-`severity` field defaulting to `warning`. Multiline continuations form one
-record; whitespace-normalized identical messages are grouped with their
-occurrence counts. Job warning totals sum only `warning`
+Stage adapters create `Diagnostic` records before any terminal formatting. A record
+has a reporting group (`source`), category, message, phase, tool, log path,
+source file/line/column where known, occurrence count, optional affected-item
+count and severity (default `warning`). These locations describe what the tool
+reported, including generated files; they are not guesses about original author
+coordinates. Multiline continuations form one record; whitespace-normalized
+identical messages at the same location are grouped with their occurrence counts.
+Job warning totals sum only `warning`
 occurrences, not distinct messages, log lines or raw matches of the word "warning".
 Callers with artifact-level knowledge may attach `affected_count` (for example,
 eight songs missing IDs); that count is separate from the warning total. Compact output
 aggregates by source/category; verbose output shows messages and occurrences.
 
-`pipeline.py:analyze_warnings` collects selected tool logs, including LilyPond,
-and only the final LuaLaTeX invocation, not superseded typesetting passes.
+Each log-producing adapter registers its own numbered invocation with the job's
+collector. The terminal compilation worker parses those logs and only the latest
+LuaLaTeX invocation, not superseded passes. The collector transfers with the
+draft lease, but each supplemental worker owns its own Python warning buffer;
+the resume worker merges those buffers in request order. Score assembly returns
+the selected engraving logs directly; rejected attempts remain in the private
+score-results sidecar, not the job warning total. Python's legacy warning hook
+is bridged once around the run, with attribution installed at the compile,
+resume, score-chain and packaging worker boundaries. Unbound Python warnings
+go to the previous warning hook, not to an arbitrary job.
+
 Convergence reruns respond to specific recognized requests in the latest TeX log,
 not arbitrary warnings. Closing TeX reference/font recaps are suppressed only
 when their corresponding specific warnings occur in the same parsed text.
@@ -1295,18 +1307,23 @@ totals also sum occurrences, not distinct grouped records; the computed
 `ParallelRunResult.total_advisories` includes successful and failed job diagnostics
 without changing the result constructor, warning totals or success status.
 Both ordinary and multikey jobs classify their own final typesetting diagnostics
-independently. Each job prints an informational spacing-advisory count at either
-verbosity, with grouped messages only in verbose output and shared log links
-printed once across warning and advisory levels. The CLI reports a separate run
+independently. The CLI's terminal renderer consumes each final outcome once and
+never collects job diagnostics. Each job prints an informational spacing-advisory
+count at either verbosity, with grouped messages only in verbose output and
+shared log links printed once across warning and advisory levels. The CLI reports a separate run
 total and links retained reports even for advisory-only runs. Configuration,
 resource and cleanup advisories recorded by the run-level UI remain independent
 of both per-job classifications and their totals.
 
 Per-job `<book-basename>_DIAGNOSTICS.json` reports retain the existing warning-only
-`warnings` array and add a separate `advisories` array with the same record fields,
-occurrence counts and host-mapped message/log paths. Reports remain under
-`result/diagnostics/` after successful temporary-directory cleanup; full tool logs
-still require `--keep-temp`.
+`warnings` array and separate `advisories` array. Existing keys and status/error
+fields are unchanged. Records add `phase`, `tool`, `file`, `line` and `column`
+(null when unknown); paths under the project root are translated to host paths.
+The failed invocation's source location and excerpt are extracted once before
+rendering, preserving the existing clickable TeX error link and deduplication.
+Reports remain under `result/diagnostics/` after successful temporary-directory
+cleanup; a recorded log path still identifies the original invocation, but the
+file itself requires `--keep-temp` for successful jobs.
 
 Recognition of warning headers is distinct from message categorization: unfamiliar
 messages matching supported TeX or generic tool-header patterns are retained
@@ -1316,8 +1333,11 @@ patterns requires a parser extension; category-specific wording is not required
 merely to count an otherwise recognized warning.
 
 `tests/test_diagnostics.py` covers multiline grouping, recap suppression, header
-recognition and informational boxes. `tests/test_compiler_reporting.py` covers
-final-pass selection, affected-item metadata, unknown messages and summaries;
+recognition, locations and informational boxes. `tests/test_compiler_reporting.py`
+covers final-pass selection, stage records, affected-item metadata, unknown
+messages and summaries. `tests/test_warning_log_lifecycle.py` and
+`tests/test_supplemental_scheduler.py` cover concurrent worker attribution and
+report lifetime;
 `tests/test_reference_convergence.py` covers rerun recognition and unrelated
 warnings that must not trigger retries.
 

@@ -18,9 +18,11 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from ulsbs import cli, pipeline
+from ulsbs import cli, pipeline, ui as reporting
 from ulsbs.config import Config
-from ulsbs.diagnostics import Diagnostic
+from ulsbs.diagnostics import (
+    Diagnostic, JobDiagnostics, ToolLog, advisory_count, read_error_evidence, warning_count,
+)
 from ulsbs.jobs import Job, build_job_basename
 from ulsbs.resultlist import Artifact, ArtifactKind, RunInventory
 from ulsbs.ui import UI
@@ -64,55 +66,83 @@ class CompilerReportingTests(unittest.TestCase):
         path = self.result_dir / "diagnostics" / f"{self.basename}_DIAGNOSTICS.json"
         return json.loads(path.read_text(encoding="utf-8"))
 
-    def test_worker_warning_defers_output_and_retains_metadata(self):
-        worker = pipeline._JobUI(self.ui, self.job)
-        log = self.log("scores.log", "details\n")
+    def track_tex(self, diagnostics, *paths):
+        for path in paths:
+            diagnostics.track(ToolLog(path, "TeX", "typeset", "lualatex", self.compile_dir))
+
+    def collect(self, *, tex=None, lily=None):
+        diagnostics = JobDiagnostics()
+        if lily is not None:
+            diagnostics.track(ToolLog(lily, "LilyPond", "preprocess", "lilypond-book", self.compile_dir))
+        if tex is not None:
+            self.track_tex(diagnostics, tex)
+        diagnostics.collect_logs()
+        return diagnostics.records
+
+    def failure(self, job, reason, log, diagnostics=()):
+        return pipeline.JobFailure(job, reason, diagnostics, log_path=log,
+                                   evidence=read_error_evidence(log, job.compile_dir))
+
+    def test_metadata_adapter_emits_before_rendering(self):
+        records = []
+        cfg = replace(self.cfg, json=True, verbose=True)
+        with self.capture() as (stdout, stderr), patch.object(
+                pipeline, "build_song_database", side_effect=ValueError("bad metadata")):
+            self.assertEqual(pipeline.step_build_song_db(
+                self.ui, cfg, self.job, self.doc, [], 7, emit=records.append), (None, 8))
+        self.assertNotIn("PSV file not found", stdout.getvalue() + stderr.getvalue())
+        log = self.compile_dir / "07_songdb-build.log"
+        self.assertEqual(records, [
+            Diagnostic("Metadata", "missing-psv", f"PSV file not found: {self.doc.stem}.ulsbs.psv",
+                       log, phase="metadata", tool="songdb"),
+            Diagnostic("Metadata", "unavailable", "Failed to build internal song database: bad metadata",
+                       log, phase="metadata", tool="songdb"),
+        ])
         with self.capture() as (stdout, stderr):
-            worker.warning_line(
-                f"{self.ui.fmt_doc(self.job)} Warning: Three scores omitted",
-                stderr=True, source="Scores", category="omitted-score",
-                log_path=log, affected_count=3,
-            )
-        self.assertEqual(stdout.getvalue() + stderr.getvalue(), "")
-        self.assertEqual(worker.diagnostics, [Diagnostic(
-            "Scores", "omitted-score", "Three scores omitted", log, affected_count=3,
-        )])
-        self.assertEqual(self.ui.run_diagnostics, [])
+            reporting.report_job_diagnostics(self.ui, cfg, self.job, records)
+        text = stdout.getvalue() + stderr.getvalue()
+        self.assertEqual(text.count("PSV file not found"), 1)
+        self.assertEqual(text.count("07_songdb-build.log"), 1)
+        self.assertNotIn("\x1b", text)
 
     def test_only_final_tex_pass_contributes_records_and_counts(self):
-        self.log("01_lualatex-pass1.log", "LaTeX Warning: Reference `early' undefined.\n")
-        self.log("02_lualatex-pass2.log", "Missing character: There is no OLD in font example!\n")
+        first = self.log("01_lualatex-pass1.log", "LaTeX Warning: Reference `early' undefined.\n")
+        second = self.log("02_lualatex-pass2.log", "Missing character: There is no OLD in font example!\n")
         latest = self.log("03_lualatex-pass3.log", (
             "Package demo Warning: Final issue with warning in its message\n"
             "(demo)                and a continuation.\n\n"
         ) * 2)
-        worker = pipeline._JobUI(self.ui, self.job)
-        worker.last_tex_log = latest
+        diagnostics = JobDiagnostics()
+        self.track_tex(diagnostics, first, second, latest)
         with self.capture() as (stdout, stderr):
-            count = pipeline.analyze_warnings(worker, self.cfg, self.job, None, latest)
-        self.assertEqual(count, 2)
-        self.assertEqual(len(worker.diagnostics), 1)
-        self.assertEqual(worker.diagnostics[0].occurrences, 2)
-        self.assertEqual(worker.diagnostics[0].log_path, latest)
-        self.assertNotIn("early", worker.diagnostics[0].message)
-        self.assertNotIn("OLD", worker.diagnostics[0].message)
+            diagnostics.collect_logs()
+            diagnostics.collect_logs()
+        self.assertEqual(warning_count(diagnostics.records), 2)
+        record, = diagnostics.records
+        self.assertEqual(record.occurrences, 2)
+        self.assertEqual(record.log_path, latest)
+        self.assertNotIn("early", record.message)
+        self.assertNotIn("OLD", record.message)
         self.assertEqual(stdout.getvalue() + stderr.getvalue(), "")
 
     def test_score_and_multiple_external_sources_count_once(self):
-        worker = pipeline._JobUI(self.ui, self.job)
+        diagnostics = JobDiagnostics()
         log = self.log("scores.log", "score extraction details\n")
-        worker.warning_line("Some supplemental scores omitted", source="Scores",
-                            category="omitted-score", log_path=log, affected_count=7)
+        diagnostics.records.append(Diagnostic("Scores", "omitted-score", "Some supplemental scores omitted",
+                                              log, affected_count=7))
         lily = self.log("lilypond.log", "warning: barcheck failed\n" * 2)
         tex = self.log("final.log", "Missing character: There is no X in font example!\n")
         index = self.log("indices.log", "Index: warning: unknown entry\n")
-        worker.tool_logs[index] = "Index"
-        worker.tool_logs[lily] = "LilyPond"
-        count = pipeline.analyze_warnings(worker, self.cfg, self.job, lily, tex)
-        self.assertEqual(count, 5)
-        self.assertEqual({item.source for item in worker.diagnostics}, {"Scores", "Index", "LilyPond", "TeX"})
-        self.assertEqual(worker.diagnostics[0].affected_count, 7)
-        self.assertEqual(worker.diagnostics[0].occurrences, 1)
+        diagnostics.track(ToolLog(index, "Index", "index", "makeindex", self.compile_dir))
+        lily_log = ToolLog(lily, "LilyPond", "supplemental-scores", "lilypond", self.compile_dir)
+        diagnostics.track(lily_log)
+        diagnostics.track(lily_log)
+        self.track_tex(diagnostics, tex)
+        diagnostics.collect_logs()
+        self.assertEqual(warning_count(diagnostics.records), 5)
+        self.assertEqual({item.source for item in diagnostics.records}, {"Scores", "Index", "LilyPond", "TeX"})
+        self.assertEqual(diagnostics.records[0].affected_count, 7)
+        self.assertEqual(diagnostics.records[0].occurrences, 1)
 
     def test_lilypond_diagnostics_are_not_filtered_by_printed_variant_policy(self):
         lily = self.log("lilypond.log", "score.ly:4:2: warning: barcheck failed\n")
@@ -124,14 +154,19 @@ class CompilerReportingTests(unittest.TestCase):
                     job = replace(self.job, variant=variant)
                     cfg = replace(self.cfg, midifiles_allow_for_optional_variants=allow_media,
                                   audiofiles_allow_for_optional_variants=allow_media)
-                    worker = pipeline._JobUI(self.ui, job)
-                    worker.tool_logs[lily] = "LilyPond"
-                    worker.tool_logs[missing] = "LilyPond"
-                    self.assertEqual(pipeline.analyze_warnings(worker, cfg, job, lily, tex), 3)
-                    self.assertEqual({item.source for item in worker.diagnostics},
+                    def compile_book(_ui, _assets, _cfg, _job, _staged, *, diagnostics):
+                        for path in (lily, missing):
+                            diagnostics.track(ToolLog(path, "LilyPond", "preprocess", "lilypond-book", self.compile_dir))
+                        self.track_tex(diagnostics, tex)
+                        return pipeline.CompilationResult(0, 4)
+
+                    with self.capture(), patch.object(pipeline, "_compile_one_job", side_effect=compile_book):
+                        result = pipeline.compile_one_job(self.ui, object(), cfg, job, self.inventory)
+                    self.assertEqual(result.warning_count, 3)
+                    self.assertEqual({item.source for item in result.diagnostics},
                                      {"LilyPond", "Reporting", "TeX"})
-                    self.assertEqual([item.log_path for item in worker.diagnostics], [lily, missing, tex])
-                    self.assertIn("1.24992pt", worker.diagnostics[-1].message)
+                    self.assertEqual([item.log_path for item in result.diagnostics], [lily, missing, tex])
+                    self.assertIn("1.24992pt", result.diagnostics[-1].message)
 
     def test_unfamiliar_warning_messages_are_counted_and_reported_with_log_paths(self):
         self.log("early.log", "LaTeX Warning: An earlier unfamiliar diagnostic.\n")
@@ -139,13 +174,12 @@ class CompilerReportingTests(unittest.TestCase):
         lily = self.log("lilypond.log", "score.ly:4:2: warning: An unfamiliar engraving issue\n")
         for verbose in (False, True):
             with self.subTest(verbose=verbose):
-                worker = pipeline._JobUI(self.ui, self.job)
                 cfg = replace(self.cfg, verbose=verbose)
-                count = pipeline.analyze_warnings(worker, cfg, self.job, lily, tex)
-                self.assertEqual(count, 3)
-                self.assertEqual({item.category for item in worker.diagnostics}, {"other"})
+                records = self.collect(lily=lily, tex=tex)
+                self.assertEqual(warning_count(records), 3)
+                self.assertEqual({item.category for item in records}, {"other"})
                 with self.capture() as (stdout, stderr):
-                    pipeline._report_success(self.ui, cfg, self.job, worker.diagnostics, elapsed_seconds=12.34)
+                    reporting.report_job_success(self.ui, cfg, self.job, records, elapsed_seconds=12.34)
                 text = stdout.getvalue() + stderr.getvalue()
                 self.assertIn("Compilation successful in 12,34 s with 3 warnings!", text)
                 self.assertIn("compile/final.log", text)
@@ -165,22 +199,10 @@ class CompilerReportingTests(unittest.TestCase):
         diagnostics = (Diagnostic("TeX", "fonts", "Font warning", log),)
         pipeline.write_diagnostic_report(cfg, self.job, diagnostics, "success")
         with self.capture() as (stdout, stderr):
-            pipeline._report_success(self.ui, cfg, self.job, diagnostics, elapsed_seconds=12.34)
+            reporting.report_job_success(self.ui, cfg, self.job, diagnostics, elapsed_seconds=12.34)
         text = stdout.getvalue() + stderr.getvalue()
         self.assertIn(f"result/diagnostics/{self.basename}_DIAGNOSTICS.json", text)
         self.assertNotIn("compile/final.log", text)
-
-    def test_readme_warning_is_not_recounted_from_media_log(self):
-        worker = pipeline._JobUI(self.ui, self.job)
-        log = self.log("midi.log", (
-            "Warning: Readme for MIDI directories does not exist: missing.md\n"
-            "warning: separate encoder warning\n"
-        ))
-        worker.warning_line("Readme for MIDI does not exist: missing.md", source="Media",
-                            category="missing-readme", log_path=log)
-        worker.tool_logs[log] = "Media"
-        self.assertEqual(pipeline.analyze_warnings(worker, self.cfg, self.job, None, None), 2)
-        self.assertEqual(len(worker.diagnostics), 2)
 
     def test_verbosity_does_not_change_analyzed_totals_or_records(self):
         tex = self.log("final.log", "LaTeX Warning: Reference `final' undefined.\n" * 2)
@@ -191,26 +213,25 @@ class CompilerReportingTests(unittest.TestCase):
         records = []
         for verbose in (False, True):
             cfg = replace(self.cfg, verbose=verbose)
-            worker = pipeline._JobUI(self.ui, self.job)
-            worker.warning_line("Score omitted", source="Scores", category="omitted-score", affected_count=6)
+            items = [Diagnostic("Scores", "omitted-score", "Score omitted", affected_count=6)]
             with self.capture() as (stdout, stderr):
-                count = pipeline.analyze_warnings(worker, cfg, self.job, lily, tex)
-                pipeline._report_success(self.ui, cfg, self.job, tuple(worker.diagnostics), elapsed_seconds=12.34)
-            self.assertEqual(count, 4)
+                items.extend(self.collect(lily=lily, tex=tex))
+                reporting.report_job_success(self.ui, cfg, self.job, items, elapsed_seconds=12.34)
+            self.assertEqual(warning_count(items), 4)
             self.assertIn("Compilation successful in 12,34 s with 4 warnings!", stdout.getvalue() + stderr.getvalue())
             self.assertNotIn("Unable to auto-detect", stdout.getvalue() + stderr.getvalue())
-            records.append(tuple(worker.diagnostics))
+            records.append(tuple(items))
         self.assertEqual(records[0], records[1])
 
     def test_missing_log_is_a_reporting_warning_not_clean_success(self):
-        worker = pipeline._JobUI(self.ui, self.job)
         missing = self.compile_dir / "missing-final.log"
-        self.assertEqual(pipeline.analyze_warnings(worker, self.cfg, self.job, None, missing), 1)
-        self.assertEqual(worker.diagnostics[0].source, "Reporting")
-        self.assertEqual(worker.diagnostics[0].category, "unreadable-log")
-        self.assertEqual(worker.diagnostics[0].log_path, missing)
+        records = self.collect(tex=missing)
+        self.assertEqual(warning_count(records), 1)
+        self.assertEqual(records[0].source, "Reporting")
+        self.assertEqual(records[0].category, "unreadable-log")
+        self.assertEqual(records[0].log_path, missing)
         with self.capture() as (stdout, stderr):
-            pipeline._report_success(self.ui, self.cfg, self.job, tuple(worker.diagnostics), elapsed_seconds=12.34)
+            reporting.report_job_success(self.ui, self.cfg, self.job, records, elapsed_seconds=12.34)
         text = stdout.getvalue() + stderr.getvalue()
         self.assertIn("Cannot inspect TeX log", text)
         self.assertIn("Compilation successful in 12,34 s with 1 warning!", text)
@@ -226,7 +247,7 @@ class CompilerReportingTests(unittest.TestCase):
         )
         for verbose in (False, True):
             with self.subTest(verbose=verbose), self.capture() as (stdout, stderr):
-                pipeline._report_success(self.ui, replace(self.cfg, verbose=verbose), self.job, diagnostics,
+                reporting.report_job_success(self.ui, replace(self.cfg, verbose=verbose), self.job, diagnostics,
                                          elapsed_seconds=12.34)
             text = stdout.getvalue() + stderr.getvalue()
             self.assertIn("4 warnings", text)
@@ -242,27 +263,26 @@ class CompilerReportingTests(unittest.TestCase):
 
     def test_clean_success_has_no_warning_qualifier(self):
         with self.capture() as (stdout, stderr):
-            pipeline._report_success(self.ui, self.cfg, self.job, (), elapsed_seconds=12.34)
+            reporting.report_job_success(self.ui, self.cfg, self.job, (), elapsed_seconds=12.34)
         text = stdout.getvalue() + stderr.getvalue()
         self.assertIn("Compilation successful in 12,34 s!", text)
         self.assertNotIn("WARNING", text)
         self.assertNotIn("0 warnings", text)
 
     def test_spacing_advisories_are_visible_but_not_counted_as_warnings(self):
-        self.log("01_lualatex-pass1.log", "Underfull \\hbox (badness 1111) at line 1\n")
         tex = self.log("final.log", "Underfull \\hbox (badness 10000) at line 9\n" * 2
                        + "Underfull \\vbox (badness 2229) detected at line 10\n")
         for verbose in (False, True):
             with self.subTest(verbose=verbose):
                 cfg = replace(self.cfg, verbose=verbose)
-                worker = pipeline._JobUI(self.ui, self.job)
-                self.assertEqual(pipeline.analyze_warnings(worker, cfg, self.job, None, tex), 0)
-                self.assertEqual(len(worker.diagnostics), 2)
-                self.assertEqual(pipeline._advisory_count(worker.diagnostics), 3)
-                self.assertTrue(all(record.log_path == tex for record in worker.diagnostics))
-                pipeline.write_diagnostic_report(cfg, self.job, worker.diagnostics, "success")
+                records = self.collect(tex=tex)
+                self.assertEqual(warning_count(records), 0)
+                self.assertEqual(len(records), 2)
+                self.assertEqual(advisory_count(records), 3)
+                self.assertTrue(all(record.log_path == tex for record in records))
+                pipeline.write_diagnostic_report(cfg, self.job, records, "success")
                 with self.capture() as (stdout, stderr):
-                    pipeline._report_success(self.ui, cfg, self.job, worker.diagnostics, elapsed_seconds=12.34)
+                    reporting.report_job_success(self.ui, cfg, self.job, records, elapsed_seconds=12.34)
                 text = stdout.getvalue() + stderr.getvalue()
                 self.assertIn("3 spacing advisories (not counted as warnings)", text)
                 self.assertIn("Compilation successful in 12,34 s!", text)
@@ -286,11 +306,11 @@ class CompilerReportingTests(unittest.TestCase):
         ))
         for verbose in (False, True):
             with self.subTest(verbose=verbose):
-                worker = pipeline._JobUI(self.ui, self.job)
                 cfg = replace(self.cfg, verbose=verbose)
-                self.assertEqual(pipeline.analyze_warnings(worker, cfg, self.job, None, tex), 5)
+                records = self.collect(tex=tex)
+                self.assertEqual(warning_count(records), 5)
                 with self.capture() as (stdout, stderr):
-                    pipeline._report_success(self.ui, cfg, self.job, worker.diagnostics, elapsed_seconds=12.34)
+                    reporting.report_job_success(self.ui, cfg, self.job, records, elapsed_seconds=12.34)
                 text = stdout.getvalue() + stderr.getvalue()
                 self.assertIn("Compilation successful in 12,34 s with 5 warnings!", text)
                 self.assertIn("compile/final.log", text)
@@ -310,7 +330,7 @@ class CompilerReportingTests(unittest.TestCase):
             Diagnostic("LilyPond", "layout", "warning: Unexpected page break"),
         )
         with self.capture() as (stdout, stderr):
-            pipeline._report_success(self.ui, self.cfg, self.job, diagnostics, elapsed_seconds=12.34)
+            reporting.report_job_success(self.ui, self.cfg, self.job, diagnostics, elapsed_seconds=12.34)
         text = stdout.getvalue() + stderr.getvalue()
         self.assertIn("TeX: 2 layout (2 overfull)", text)
         self.assertIn("LilyPond: 1 layout", text)
@@ -324,41 +344,44 @@ class CompilerReportingTests(unittest.TestCase):
                 initial = self.log("03_lualatex-pass3.log", (
                     "LaTeX Warning: Label(s) may have changed. Rerun to get cross-references right.\n"
                 ))
-                worker = pipeline._JobUI(self.ui, self.job)
+                diagnostics = JobDiagnostics()
+                self.track_tex(diagnostics, initial)
 
                 def typeset(_args, **kwargs):
                     kwargs["stdout_path"].write_text("Settled final pass.\n", encoding="utf-8")
 
                 with self.capture() as (stdout, stderr), patch.object(pipeline, "run_cmd", side_effect=typeset):
                     latest, step = pipeline.step_lualatex_convergence(
-                        worker, cfg, self.job, self.basename, {}, initial, 4,
+                        self.ui, cfg, self.job, self.basename, {}, initial, 4, diagnostics=diagnostics,
                     )
-                    count = pipeline.analyze_warnings(worker, cfg, self.job, None, latest)
-                    pipeline._report_success(self.ui, cfg, self.job, tuple(worker.diagnostics), elapsed_seconds=12.34)
+                    self.assertEqual(diagnostics.latest_tex.path, latest)
+                    diagnostics.collect_logs()
+                    reporting.report_job_success(self.ui, cfg, self.job, diagnostics.records, elapsed_seconds=12.34)
                 text = stdout.getvalue() + stderr.getvalue()
                 self.assertEqual(step, 5)
-                self.assertEqual(worker.last_tex_log, latest)
-                self.assertEqual(count, 0)
+                self.assertEqual(warning_count(diagnostics.records), 0)
                 self.assertIn("Rerunning LuaLaTeX pass 4", text)
                 self.assertNotIn("LaTeX Warning", text)
                 self.assertNotIn("Label(s) may have changed", text)
                 self.assertIn("Compilation successful in 12,34 s!", text)
 
     def test_tex_log_is_tracked_before_subprocess_failure(self):
-        worker = pipeline._JobUI(self.ui, self.job)
+        diagnostics = JobDiagnostics()
         expected = self.compile_dir / "04_lualatex-pass3.log"
 
         def failing_command(_args, **kwargs):
-            self.assertEqual(worker.last_tex_log, expected)
+            self.assertEqual(diagnostics.latest_tex, ToolLog(expected, "TeX", "typeset", "lualatex", self.compile_dir))
             self.assertEqual(kwargs["stdout_path"], expected)
             expected.write_text("LaTeX Warning: Final failure warning.\n", encoding="utf-8")
             raise RuntimeError("synthetic subprocess failure")
 
         with self.capture(), patch.object(pipeline, "run_cmd", side_effect=failing_command):
             with self.assertRaises(pipeline.CompileError) as caught:
-                pipeline.step_lualatex_pass(worker, self.cfg, self.job, self.basename, {}, 4, 3, False)
+                pipeline.step_lualatex_pass(self.ui, self.cfg, self.job, self.basename, {}, 4, 3, False,
+                                           diagnostics=diagnostics)
         self.assertEqual(caught.exception.log_path, expected)
-        self.assertEqual(worker.last_tex_log, expected)
+        diagnostics.collect_logs()
+        self.assertEqual(warning_count(diagnostics.records), 1)
 
     def test_success_wrapper_keeps_diagnostics_after_compile_directory_cleanup(self):
         latest = self.log("final.log", "LaTeX Font Warning: Font shape `example' undefined.\n" * 2
@@ -366,15 +389,13 @@ class CompilerReportingTests(unittest.TestCase):
 
         artifact = Artifact(ArtifactKind.PDF, f"{self.basename}.pdf")
 
-        def compile_synthetic(worker, _assets, cfg, job, staged):
-            worker.warning_line("Supplemental score omitted", source="Scores",
-                                category="omitted-score", affected_count=2)
-            worker.last_tex_log = latest
-            count = pipeline.analyze_warnings(worker, cfg, job, None, latest)
-            worker.analyzed = True
+        def compile_synthetic(_ui, _assets, _cfg, _job, staged, *, diagnostics):
+            diagnostics.records.append(Diagnostic("Scores", "omitted-score", "Supplemental score omitted",
+                                                  affected_count=2))
+            self.track_tex(diagnostics, latest)
             staged.append(artifact)
             self.assertEqual(self.inventory.read().artifacts, ())
-            return pipeline.CompilationResult(count, 17)
+            return pipeline.CompilationResult(0, 17)
 
         with self.capture() as (stdout, stderr), patch.object(pipeline, "_compile_one_job", side_effect=compile_synthetic):
             result = pipeline.compile_one_job(self.ui, object(), self.cfg, self.job, self.inventory)
@@ -397,27 +418,50 @@ class CompilerReportingTests(unittest.TestCase):
         self.assertEqual(report["advisories"][0]["occurrences"], 2)
         self.assertEqual(report["advisories"][0]["log"], str(latest))
 
+    def test_parallel_cleanup_keeps_report_and_links_to_it_instead_of_deleted_log(self):
+        log = self.log("final.log", "LaTeX Warning: Retained final warning on input line 8.\n")
+        cfg = replace(self.cfg, clean_temp=True, max_parallel=1,
+                      runtime=SimpleNamespace(**vars(self.cfg.runtime), unique_id="reporting-test"))
+
+        def compile_book(_ui, _assets, _cfg, _job, _staged, *, diagnostics):
+            self.track_tex(diagnostics, log)
+            return pipeline.CompilationResult(0, 4)
+
+        with self.capture() as (stdout, stderr), patch.object(pipeline, "_compile_one_job", side_effect=compile_book):
+            outcome = pipeline.run_jobs_parallel(self.ui, [self.job], object(), cfg, self.inventory)
+        self.assertEqual(outcome.failures, [])
+        self.assertEqual(outcome.total_warnings, 1)
+        self.assertFalse(self.compile_dir.exists())
+        warning, = self.report()["warnings"]
+        self.assertEqual((warning["log"], warning["phase"], warning["tool"], warning["line"]),
+                         (str(log), "typeset", "lualatex", 8))
+        text = stdout.getvalue() + stderr.getvalue()
+        self.assertIn(f"result/diagnostics/{self.basename}_DIAGNOSTICS.json", text)
+        self.assertNotIn("compile/final.log", text)
+
     def test_failed_job_retains_spacing_advisories_without_warning_inflation(self):
         header = "Underfull \\hbox (badness 10000) in paragraph at lines 123456789--123456790\n"
         log = self.log("error.log", header * 2
                        + "./content/song.tex:7: Undefined control sequence.\nl.7 \\unknown\n")
 
-        def compile_failure(worker, *_args):
-            worker.last_tex_log = log
+        def compile_failure(_ui, *_args, diagnostics):
+            self.track_tex(diagnostics, log)
             raise pipeline.CompileError("Synthetic failure", log)
 
         with self.capture(), patch.object(pipeline, "_compile_one_job", side_effect=compile_failure):
             with self.assertRaises(pipeline.CompileError) as caught:
                 pipeline.compile_one_job(self.ui, object(), self.cfg, self.job, self.inventory)
-        failure = pipeline.JobFailure(self.job, "Synthetic failure", caught.exception.diagnostics, log)
+        failure = pipeline.JobFailure(self.job, "Synthetic failure", caught.exception.diagnostics, log,
+                                      evidence=caught.exception.evidence)
         self.assertEqual(failure.warning_count, 0)
-        self.assertEqual(pipeline._advisory_count(failure.diagnostics), 2)
+        self.assertEqual(advisory_count(failure.diagnostics), 2)
         report = self.report()
         self.assertEqual(report["warnings"], [])
         self.assertEqual(report["advisories"][0]["occurrences"], 2)
         self.assertEqual(report["error"]["line"], 7)
+        log.unlink()
         with self.capture() as (stdout, stderr):
-            pipeline._report_failure(self.ui, self.cfg, failure, {})
+            reporting.report_job_failure(self.ui, self.cfg, failure, {})
         output = stdout.getvalue() + stderr.getvalue()
         self.assertIn("2 spacing advisories", output)
         self.assertIn("content/song.tex:7", output)
@@ -432,11 +476,11 @@ class CompilerReportingTests(unittest.TestCase):
         self.inventory.commit_job([Artifact(ArtifactKind.PDF, "earlier-success.pdf")])
         committed = self.inventory.path.read_bytes()
 
-        def compile_failure(worker, _assets, _cfg, job, staged):
-            worker.warning_line("Score omitted before failure", source="Scores", category="omitted-score",
-                                affected_count=5)
-            worker.last_tex_log = latest
-            worker.tool_logs[lily] = "LilyPond"
+        def compile_failure(_ui, _assets, _cfg, _job, staged, *, diagnostics):
+            diagnostics.records.append(Diagnostic("Scores", "omitted-score", "Score omitted before failure",
+                                                  affected_count=5))
+            self.track_tex(diagnostics, early, latest)
+            diagnostics.track(ToolLog(lily, "LilyPond", "preprocess", "lilypond-book", self.compile_dir))
             staged.append(Artifact(ArtifactKind.PDF, "provisional.pdf"))
             self.assertEqual(self.inventory.path.read_bytes(), committed)
             raise failure
@@ -459,8 +503,8 @@ class CompilerReportingTests(unittest.TestCase):
     def test_failure_with_unreadable_log_still_has_durable_reporting_diagnostic(self):
         missing = self.compile_dir / "missing.log"
 
-        def compile_failure(worker, *_args):
-            worker.last_tex_log = missing
+        def compile_failure(_ui, *_args, diagnostics):
+            self.track_tex(diagnostics, missing)
             raise pipeline.CompileError("Failed before log could be opened", missing)
 
         with self.capture(), patch.object(pipeline, "_compile_one_job", side_effect=compile_failure):
@@ -476,14 +520,15 @@ class CompilerReportingTests(unittest.TestCase):
         second_log = self.log("second-failure.log", text)
         other_job = replace(self.job, variant="charango")
         failures = (
-            pipeline.JobFailure(self.job, "Compiler failed", log_path=first_log),
-            pipeline.JobFailure(other_job, "Compiler failed", log_path=second_log),
+            self.failure(self.job, "Compiler failed", first_log),
+            self.failure(other_job, "Compiler failed", second_log),
         )
         for verbose in (False, True):
             with self.subTest(verbose=verbose), self.capture() as (stdout, stderr):
                 seen = {}
                 for failure in failures:
-                    pipeline._report_failure(self.ui, replace(self.cfg, verbose=verbose, max_log_lines=8), failure, seen)
+                    reporting.report_job_failure(self.ui, replace(self.cfg, verbose=verbose, max_log_lines=8),
+                                                 failure, seen)
             output = stdout.getvalue() + stderr.getvalue()
             self.assertEqual(output.count("FAIL"), 2)
             self.assertEqual(output.count("SEE"), 4)
@@ -495,13 +540,13 @@ class CompilerReportingTests(unittest.TestCase):
     def test_generic_same_named_failures_are_not_treated_as_same_source_error(self):
         log = self.log("generic-failure.log", "GENERIC ERROR CONTEXT\nTool failed without source location.\n")
         failures = (
-            pipeline.JobFailure(self.job, "Compiler failed", log_path=log),
-            pipeline.JobFailure(replace(self.job, variant="charango"), "Compiler failed", log_path=log),
+            self.failure(self.job, "Compiler failed", log),
+            self.failure(replace(self.job, variant="charango"), "Compiler failed", log),
         )
         with self.capture() as (stdout, stderr):
             seen = {}
             for failure in failures:
-                pipeline._report_failure(self.ui, replace(self.cfg, verbose=False, max_log_lines=8), failure, seen)
+                reporting.report_job_failure(self.ui, replace(self.cfg, verbose=False, max_log_lines=8), failure, seen)
         output = stdout.getvalue() + stderr.getvalue()
         self.assertEqual(output.count("GENERIC ERROR CONTEXT"), 2)
         self.assertNotIn("Same source error as", output)
@@ -609,10 +654,10 @@ class CompilerReportingTests(unittest.TestCase):
 
     def test_failure_message_path_and_full_log_tail_are_atomic(self):
         log = self.log("atomic-failure.log", "FIRST TAIL LINE\nLAST TAIL LINE\n")
-        failure = pipeline.JobFailure(self.job, "Failed atomically", log_path=log)
+        failure = self.failure(self.job, "Failed atomically", log)
 
         def render(_other_finished):
-            pipeline._report_failure(self.ui, replace(self.cfg, max_log_lines=2), failure, {})
+            reporting.report_job_failure(self.ui, replace(self.cfg, max_log_lines=2), failure, {})
 
         text = self._render_with_competing_exec(render, self.ui.PRETXT_FAIL)
         self.assertLess(text.index("Failed atomically"), text.index("compile/atomic-failure.log"))
@@ -639,11 +684,9 @@ class CompilerReportingTests(unittest.TestCase):
                     diagnostic = Diagnostic("TeX", "other", "Example warning", log)
                     report = pipeline.write_diagnostic_report(cfg, job, (diagnostic,), "success")
                     with self.capture() as (stdout, stderr):
-                        pipeline._report_success(self.ui, cfg, job, (diagnostic,),
+                        reporting.report_job_success(self.ui, cfg, job, (diagnostic,),
                                                  elapsed_seconds=12.34)
-                        pipeline._report_failure(self.ui, cfg, pipeline.JobFailure(
-                            job, "Example failure", log_path=log,
-                        ), {})
+                        reporting.report_job_failure(self.ui, cfg, self.failure(job, "Example failure", log), {})
                         cli.print_run_summary(self.ui, cfg, pipeline.ParallelRunResult(
                             successes=[pipeline.JobSuccess(job, 1)], failures=[], total_warnings=1,
                         ), 1, elapsed_seconds=65.2)
@@ -675,17 +718,29 @@ class CompilerReportingTests(unittest.TestCase):
                 job = replace(self.job, doc_tex_abs=root / self.doc.name,
                               compile_dir=root / "temp/book/default")
                 log = job.compile_dir / "final.log"
+                source = root / "content/song with spaces.ly"
+                external = root.with_name(root.name + "-other") / "score.ly"
                 diagnostics = (
-                    Diagnostic("TeX", "other", f"Warning involving {root / 'content/song.tex'}", log),
+                    Diagnostic("LilyPond", "other", f"Warning involving {source}", log,
+                               phase="preprocess", tool="lilypond-book", file=source, line=4, column=2),
+                    Diagnostic("LilyPond", "other", "External source", file=external),
                     Diagnostic("Compiler", "other", "No log available"),
                 )
                 report = pipeline.write_diagnostic_report(cfg, job, diagnostics, "success")
                 self.assertEqual(report.name, f"{self.basename}_DIAGNOSTICS.json")
                 data = json.loads(report.read_text(encoding="utf-8"))
                 self.assertEqual(data["book"], str(self.doc))
-                self.assertEqual(data["warnings"][0]["log"], str(self.root / "temp/book/default/final.log"))
-                self.assertIn(str(self.root / "content/song.tex"), data["warnings"][0]["message"])
-                self.assertIsNone(data["warnings"][1]["log"])
+                first, second, unlocated = data["warnings"]
+                mapped_source = self.root / "content/song with spaces.ly"
+                self.assertEqual(first, {
+                    "source": "LilyPond", "category": "other", "message": f"Warning involving {mapped_source}",
+                    "log": str(self.root / "temp/book/default/final.log"), "file": str(mapped_source),
+                    "phase": "preprocess", "tool": "lilypond-book", "line": 4, "column": 2,
+                    "occurrences": 1, "affected_count": None,
+                })
+                self.assertEqual(second["file"], str(external))
+                for key in ("log", "file", "phase", "tool", "line", "column"):
+                    self.assertIsNone(unlocated[key])
                 self.assertNotIn("/songbook-data/", json.dumps(data))
 
     def test_tex_file_line_location_is_visible_without_tail_and_retained_in_json(self):
@@ -716,8 +771,8 @@ class CompilerReportingTests(unittest.TestCase):
                 self.assertEqual(data["error"]["log"], str(self.root / "temp/book/default/final.log"))
                 self.assertIn(str(self.root / "temp/book/default"), data["error"]["message"])
                 with self.capture() as (stdout, stderr):
-                    pipeline._report_failure(self.ui, cfg, pipeline.JobFailure(
-                        job, "Compilation failed", log_path=log,
+                    reporting.report_job_failure(self.ui, cfg, pipeline.JobFailure(
+                        job, "Compilation failed", log_path=log, evidence=error.evidence,
                     ), {})
                 text = stdout.getvalue() + stderr.getvalue()
                 self.assertIn("temp/book/default/content/song with spaces.tex:42", text)
@@ -731,7 +786,7 @@ class CompilerReportingTests(unittest.TestCase):
         data = json.loads(report.read_text(encoding="utf-8"))
         self.assertNotIn("file", data["error"])
         self.assertNotIn("line", data["error"])
-        self.assertIsNone(pipeline._tex_error_location(log.read_text(), self.job))
+        self.assertIsNone(read_error_evidence(log, self.compile_dir).location)
 
     def test_failure_wrapper_retains_tex_error_location(self):
         log = self.log("error.log", "./input.tex:7: Undefined control sequence.\n")
@@ -759,7 +814,7 @@ class CompilerReportingTests(unittest.TestCase):
         env = dict(os.environ, TEXMFVAR=str(cache), TEXMFCACHE=str(cache))
         with self.capture(), self.assertRaises(pipeline.CompileError) as caught:
             pipeline.step_lualatex_pass(
-                self.ui, self.cfg, self.job, "location", env, 1, 1, draftmode=False,
+                self.ui, self.cfg, self.job, "location", env, 1, 1, draftmode=False, diagnostics=JobDiagnostics(),
             )
         report = pipeline.write_diagnostic_report(
             self.cfg, self.job, (), "failed", error=caught.exception,
@@ -777,11 +832,11 @@ class CompilerReportingTests(unittest.TestCase):
         errors = []
         log = self.log("atomic-warning.log", "warning details\n")
         diagnostics = (Diagnostic("Scores", "other", "ATOMIC WARNING DETAIL", log),)
-        report_warnings = pipeline._report_warnings
+        report_warnings = reporting.report_job_diagnostics
 
         def pause_after_warnings(*args, **kwargs):
             report_warnings(*args, **kwargs)
-            # _report_success still owns output_block here, after WARNING/SEE
+            # report_job_success still owns output_block here, after WARNING/SEE
             # but before SUCCESS and the final artifact path.
             warning_ready.set()
             if not release_report.wait(timeout=5):
@@ -789,7 +844,7 @@ class CompilerReportingTests(unittest.TestCase):
 
         def reporting_worker():
             try:
-                pipeline._report_success(self.ui, self.cfg, self.job, diagnostics, elapsed_seconds=12.34)
+                reporting.report_job_success(self.ui, self.cfg, self.job, diagnostics, elapsed_seconds=12.34)
             except Exception as error:
                 errors.append(error)
 
@@ -802,12 +857,12 @@ class CompilerReportingTests(unittest.TestCase):
             finally:
                 exec_finished.set()
 
-        reporting = threading.Thread(target=reporting_worker, daemon=True)
+        reporter = threading.Thread(target=reporting_worker, daemon=True)
         ordinary = threading.Thread(target=ordinary_worker, daemon=True)
         with self.capture() as (stdout, stderr), patch.object(
-            pipeline, "_report_warnings", side_effect=pause_after_warnings,
+            reporting, "report_job_diagnostics", side_effect=pause_after_warnings,
         ):
-            reporting.start()
+            reporter.start()
             try:
                 self.assertTrue(warning_ready.wait(timeout=5))
                 ordinary.start()
@@ -816,10 +871,10 @@ class CompilerReportingTests(unittest.TestCase):
                                  "Ordinary exec_line escaped a held output_block")
             finally:
                 release_report.set()
-                reporting.join(timeout=5)
+                reporter.join(timeout=5)
                 if ordinary.ident is not None:
                     ordinary.join(timeout=5)
-        self.assertFalse(reporting.is_alive())
+        self.assertFalse(reporter.is_alive())
         self.assertFalse(ordinary.is_alive())
         self.assertEqual(errors, [])
         text = stdout.getvalue() + stderr.getvalue()
@@ -837,7 +892,7 @@ class CompilerReportingTests(unittest.TestCase):
         second_log = self.log("second-atomic.log", "second details\n")
         first_diagnostics = (Diagnostic("Scores", "other", "FIRST JOB DETAIL", first_log),)
         second_diagnostics = (Diagnostic("Scores", "other", "SECOND JOB DETAIL", second_log),)
-        report_warnings = pipeline._report_warnings
+        report_warnings = reporting.report_job_diagnostics
 
         def pause_first_report(ui, cfg, job, diagnostics, **kwargs):
             report_warnings(ui, cfg, job, diagnostics, **kwargs)
@@ -850,7 +905,7 @@ class CompilerReportingTests(unittest.TestCase):
             try:
                 if job == other:
                     second_attempted.set()
-                pipeline._report_success(self.ui, self.cfg, job, diagnostics, elapsed_seconds=12.34)
+                reporting.report_job_success(self.ui, self.cfg, job, diagnostics, elapsed_seconds=12.34)
             except Exception as error:
                 errors.append(error)
             finally:
@@ -860,7 +915,7 @@ class CompilerReportingTests(unittest.TestCase):
         first = threading.Thread(target=report_worker, args=(self.job, first_diagnostics), daemon=True)
         second = threading.Thread(target=report_worker, args=(other, second_diagnostics), daemon=True)
         with self.capture() as (stdout, stderr), patch.object(
-            pipeline, "_report_warnings", side_effect=pause_first_report,
+            reporting, "report_job_diagnostics", side_effect=pause_first_report,
         ):
             first.start()
             try:

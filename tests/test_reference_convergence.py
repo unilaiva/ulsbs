@@ -17,6 +17,7 @@ from unittest.mock import Mock, patch
 
 from ulsbs import pipeline
 from ulsbs.config import Config
+from ulsbs.diagnostics import JobDiagnostics
 from ulsbs.jobs import Job
 
 
@@ -35,10 +36,11 @@ class ReferenceConvergenceTests(unittest.TestCase):
         self.job = Job(self.root / "public.tex", "public", "default", self.root)
         self.ui = Mock()
         self.cfg = Config()
+        self.diagnostics = JobDiagnostics()
 
     def converge(self, job=None):
         return pipeline.step_lualatex_convergence(
-            self.ui, self.cfg, job or self.job, "public", {}, self.log, 7,
+            self.ui, self.cfg, job or self.job, "public", {}, self.log, 7, diagnostics=self.diagnostics,
         )
 
     def test_completed_pass_records_engine_wall_time_in_its_log(self):
@@ -48,7 +50,7 @@ class ReferenceConvergenceTests(unittest.TestCase):
         with patch.object(pipeline, "run_cmd", side_effect=typeset), \
                 patch.object(pipeline.time, "perf_counter", side_effect=(10.0, 11.25)):
             log, step = pipeline.step_lualatex_pass(
-                self.ui, self.cfg, self.job, "public", {}, 5, 3, False,
+                self.ui, self.cfg, self.job, "public", {}, 5, 3, False, diagnostics=self.diagnostics,
             )
         self.assertEqual((log.name, step), ("05_lualatex-pass3.log", 6))
         self.assertIn("Synthetic TeX output", log.read_text())
@@ -77,7 +79,7 @@ class ReferenceConvergenceTests(unittest.TestCase):
                         patch("ulsbs.multikey_ranges.check_pdf_property_resources") as resources:
                     self.assertEqual(self.converge(), (latest, 8))
                 latex.assert_called_once_with(
-                    self.ui, self.cfg, self.job, "public", {}, 7, 4, False,
+                    self.ui, self.cfg, self.job, "public", {}, 7, 4, False, diagnostics=self.diagnostics,
                 )
                 resources.assert_not_called()
 

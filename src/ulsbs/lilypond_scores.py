@@ -29,6 +29,7 @@ import pikepdf
 
 from . import lilypond_score_cache as cache
 from .constants import LILYPOND_SCORE_MIN_SCALE
+from .diagnostics import Diagnostic
 from .util import read_text, run_cmd, write_text
 from .timing import measure
 
@@ -279,15 +280,26 @@ class ScoreBatch:
     """Independent quiet chains and their ordered assembly, which runs only after they drain."""
 
     chains: tuple[Callable[[], None], ...]
-    assemble: Callable[[], None]
+    assemble: Callable[[], tuple[Path, ...]]  # Accepted attempt logs in result order.
     results_path: Path
+
+
+def _score_warning(source: str, category: str, message: str, *, log_path: Path | None = None,
+                   affected_count: int | None = None, file: Path | None = None,
+                   error: Exception | None = None) -> Diagnostic:
+    """Build a supplemental score warning, including a JSON parse location when available."""
+    return Diagnostic(source, category, message, log_path=log_path, affected_count=affected_count,
+                      phase="supplemental-scores", tool="lilypond", file=file,
+                      line=error.lineno if isinstance(error, json.JSONDecodeError) else None,
+                      column=error.colno if isinstance(error, json.JSONDecodeError) else None)
 
 
 @measure("scores.generate")
 def generate_scores(ui, job, basename: str, scores: dict[str, Score],
-                    env: dict[str, str], include_args: list[str], *, verbose: bool = False) -> None:
+                    env: dict[str, str], include_args: list[str], *, emit: Callable[[Diagnostic], None],
+                    verbose: bool = False) -> None:
     """Run staged score generation synchronously, including its timing scope."""
-    batch = prepare_score_batch(ui, job, basename, scores, env, include_args, verbose=verbose)
+    batch = prepare_score_batch(ui, job, basename, scores, env, include_args, emit=emit, verbose=verbose)
     for chain in batch.chains:
         chain()
     batch.assemble()
@@ -312,7 +324,8 @@ def _engrave_chain(score, key, target, offset, dimensions, directory, env, inclu
 
 
 def prepare_score_batch(ui, job, basename: str, scores: dict[str, Score],
-                        env: dict[str, str], include_args: list[str], *, verbose: bool = False) -> ScoreBatch:
+                        env: dict[str, str], include_args: list[str], *, emit: Callable[[Diagnostic], None],
+                        verbose: bool = False) -> ScoreBatch:
     """Resolve draft requests into quiet score/offset chains and a separate assembly step.
 
     The generated bindings carry ``LILYPOND_SCORE_MIN_SCALE`` alongside accepted graphics,
@@ -332,18 +345,24 @@ def prepare_score_batch(ui, job, basename: str, scores: dict[str, Score],
                 raise ValueError("unsupported request schema")
             requests = envelope["requests"]
         except (ValueError, TypeError, AttributeError) as error:
-            ui.warning_line(f"{ui.fmt_doc(job)} Multikey LilyPond: invalid requests ({error}); using originals",
-                            source="Scores", category="requests", log_path=result_file)
+            emit(_score_warning("Scores", "requests", f"Multikey LilyPond: invalid requests ({error}); using originals",
+                                log_path=result_file, file=request_file, error=error))
     elif scores:
-        ui.warning_line(f"{ui.fmt_doc(job)} Multikey LilyPond: no active score requests; using originals",
-                        source="Scores", category="requests", log_path=result_file)
+        emit(_score_warning("Scores", "requests", "Multikey LilyPond: no active score requests; using originals",
+                            log_path=result_file, file=request_file))
 
     chains, tasks, prepared = {}, [], []
     fingerprints = {}
     asset_directory = directory / "ulsbs-assets/ly"
     if requests and asset_directory.is_dir():
         try:
-            for path, digest, trusted in cache.audit_assets([asset_directory]):
+            audited = cache.audit_assets([asset_directory])
+        except (OSError, ValueError) as error:
+            file = Path(error.filename) if isinstance(error, OSError) and isinstance(error.filename, str) else None
+            emit(_score_warning("Cache", "assets", f"Cannot audit LilyPond cache assets: {error}; "
+                                "normal cache eligibility checks still apply", file=file))
+        else:
+            for path, digest, trusted in audited:
                 if not trusted:
                     detail = (
                         f" (SHA-256 {digest}). Run python3 -m ulsbs.lilypond_score_cache "
@@ -351,14 +370,9 @@ def prepare_score_batch(ui, job, basename: str, scores: dict[str, Score],
                         "and review changed files and dependencies before rewriting the trusted-asset "
                         "manifest with --rewrite."
                     ) if verbose else ""
-                    ui.warning_line(
-                        f"{ui.fmt_doc(job)} Multikey LilyPond cache asset {path.name} is not audited "
-                        f"and may disable affected score caching, not engraving.{detail}",
-                        source="Cache", category="assets")
-        except (OSError, ValueError) as error:
-            ui.warning_line(f"{ui.fmt_doc(job)} Cannot audit LilyPond cache assets: {error}; "
-                            "normal cache eligibility checks still apply",
-                            source="Cache", category="assets")
+                    emit(_score_warning(
+                        "Cache", "assets", f"Multikey LilyPond cache asset {path.name} is not audited "
+                        f"and may disable affected score caching, not engraving.{detail}", file=path))
     toolchain = cache.toolchain_fingerprint(env=env, cwd=directory) if requests else None
     for request in requests:
         if not isinstance(request, dict):
@@ -405,13 +419,14 @@ def prepare_score_batch(ui, job, basename: str, scores: dict[str, Score],
                     directory, env, include_args, fingerprints[score.identity], result,
                 ))
 
-    return ScoreBatch(tuple(tasks), partial(_assemble_scores, ui, job, basename, result_file,
-                                            prepared, chains, started, verbose), result_file)
+    return ScoreBatch(tuple(tasks), partial(_assemble_scores, ui, job, basename, request_file, result_file,
+                                            prepared, chains, started, verbose, emit=emit), result_file)
 
 
-def _assemble_scores(ui, job, basename, result_file, prepared, chains, started, verbose):
-    """Write multikey bindings and diagnostics in original request/offset order."""
-    dispatch, results = [], []
+def _assemble_scores(ui, job, basename, request_file, result_file, prepared, chains, started, verbose, *,
+                     emit: Callable[[Diagnostic], None]) -> tuple[Path, ...]:
+    """Write multikey artifacts and return accepted logs in request/offset order."""
+    dispatch, results, accepted_logs = [], [], []
     warnings = {}
     directory = job.compile_dir
     statistics = {name: sum(result["statistics"][name] for result in chains.values())
@@ -420,8 +435,8 @@ def _assemble_scores(ui, job, basename, result_file, prepared, chains, started, 
     successes = fallbacks = 0
     for entry in prepared:
         if entry is None:
-            ui.warning_line(f"{ui.fmt_doc(job)} Multikey LilyPond: unmatched score request; using original",
-                            source="Scores", category="requests", log_path=result_file)
+            emit(_score_warning("Scores", "requests", "Multikey LilyPond: unmatched score request; using original",
+                                log_path=result_file, file=request_file))
             continue
         request, score, prefix, key, targets, reason, record, signature = entry
         for offset in range(1, 12):
@@ -439,6 +454,7 @@ def _assemble_scores(ui, job, basename, result_file, prepared, chains, started, 
                     outcome["attempts"].append({"interval": candidate, "log": log, "reason": failure})
                     if graphic:
                         outcome.update(status="transposed", reason=None, graphic=graphic)
+                        accepted_logs.append((directory / log).absolute())
                         dispatch.append(
                             rf"\expandafter\def\csname ULScoreVariant:{prefix}:{score.identity}:{signature}:t{offset:02d}"
                             rf"\endcsname{{{graphic}}}"
@@ -461,7 +477,7 @@ def _assemble_scores(ui, job, basename, result_file, prepared, chains, started, 
                 warning = warnings.setdefault((prefix, outcome["reason"]), {
                     "title": request.get("title"), "scores": {}, "offsets": {}, "alternatives": set(),
                 })
-                warning["scores"][score.identity] = None
+                warning["scores"][score.identity] = score.source
                 warning["offsets"][(offset, target_label)] = None
                 warning["alternatives"].add((score.identity, signature, offset))
             record["offsets"].append(outcome)
@@ -473,11 +489,13 @@ def _assemble_scores(ui, job, basename, result_file, prepared, chains, started, 
             affected = ", ".join(f"t{offset:02d} ({label})" for offset, label in sorted(warning["offsets"]))
             detail = (f"; {prefix} score={','.join(warning['scores'])}; "
                       f"affected transpositions: {affected}")
-        ui.warning_line(
-            f"{ui.fmt_doc(job)} Multikey LilyPond title={warning['title']!r}: {reason}; "
+        sources = set(warning["scores"].values())
+        emit(_score_warning(
+            "Scores", "fallback", f"Multikey LilyPond title={warning['title']!r}: {reason}; "
             f"original notation substituted for {affected_count} affected score/transpositions{detail}",
-            source="Scores", category="fallback", log_path=result_file, affected_count=affected_count,
-        )
+            log_path=result_file, affected_count=affected_count,
+            file=next(iter(sources)) if len(sources) == 1 else None,
+        ))
     write_text(directory / (basename + ".ulsbs-score-variants.tex"),
                _minimum_scale_tex() + "".join(line + "\n" for line in dispatch))
     write_text(result_file, json.dumps({
@@ -490,6 +508,7 @@ def _assemble_scores(ui, job, basename, result_file, prepared, chains, started, 
         ui.debug_line(f"{ui.fmt_doc(job)} Multikey LilyPond: {len(results)} scores, "
                       f"{statistics['engravings']} engravings, {statistics['cache_hits']} cache hits, "
                       f"{successes} successful offsets, {fallbacks} fallbacks")
+    return tuple(accepted_logs)
 
 
 def _selection_inventory(directory, basename):
@@ -607,20 +626,22 @@ def _selection_chains(score, chains, directory, env, include_args, toolchain):
                        fingerprint, result)
 
 
-def prepare_selection_score_batch(ui, job, basename, env, include_args) -> ScoreBatch:
+def prepare_selection_score_batch(ui, job, basename, env, include_args, *,
+                                  emit: Callable[[Diagnostic], None]) -> ScoreBatch:
     """Resolve selection requests and group work that shares original boundary capture."""
     directory = job.compile_dir
+    request_file = directory / (basename + ".ulsbs-selection-scores.json")
     result_file = directory / (basename + ".ulsbs-selection-score-results.json")
     requests, groups, work = [], {}, {}
     try:
-        envelope = json.loads(read_text(directory / (basename + ".ulsbs-selection-scores.json")))
+        envelope = json.loads(read_text(request_file))
         if (not isinstance(envelope, dict) or envelope.get("schema_version") != 1
                 or not isinstance(envelope.get("requests"), list)):
             raise ValueError("unsupported request schema")
         requests = envelope["requests"]
     except (OSError, ValueError) as error:
-        ui.warning_line(f"{ui.fmt_doc(job)} Selection LilyPond: invalid requests ({error}); using originals",
-                        source="Scores", category="requests", log_path=result_file)
+        emit(_score_warning("Scores", "requests", f"Selection LilyPond: invalid requests ({error}); using originals",
+                            log_path=result_file, file=request_file, error=error))
 
     inventory, inventory_error = {}, None
     if requests:
@@ -683,14 +704,14 @@ def prepare_selection_score_batch(ui, job, basename, env, include_args) -> Score
     toolchain = cache.toolchain_fingerprint(env=env, cwd=directory) if work else None
     tasks = tuple(partial(_selection_chains, score, chains, directory, env, include_args, toolchain)
                   for score, chains in work.items())
-    return ScoreBatch(tasks, partial(_assemble_selection_scores, ui, job, basename, result_file,
-                                     prepared), result_file)
+    return ScoreBatch(tasks, partial(_assemble_selection_scores, directory, basename, request_file, result_file,
+                                      prepared, emit=emit), result_file)
 
 
-def _assemble_selection_scores(ui, job, basename, result_file, prepared):
-    """Write selection bindings and diagnostics in original request order."""
-    directory = job.compile_dir
-    results, dispatch = [], {}
+def _assemble_selection_scores(directory, basename, request_file, result_file, prepared, *,
+                               emit: Callable[[Diagnostic], None]) -> tuple[Path, ...]:
+    """Write selection artifacts and return accepted logs in request order."""
+    results, dispatch, accepted_logs = [], {}, []
     for score, signature, record, offset, target, target_label, reason, chain in prepared:
         outcome = {"offset": offset, "target": target, "attempts": [], "status": "fallback", "reason": reason}
         if chain is not None:
@@ -702,21 +723,23 @@ def _assemble_selection_scores(ui, job, basename, result_file, prepared):
                 outcome["reason"] = failure
                 if alternative:
                     outcome.update(status="transposed", graphic=alternative)
+                    accepted_logs.append((directory / log).absolute())
                     prefix = "-".join(map(str, signature))
                     for graphic in record["systems"]:
                         index = score.graphics.index(graphic) + 1
                         dispatch[f"ULSelectionScore:{prefix}:{graphic}"] = f"{alternative}-{index}"
         if outcome["status"] == "fallback":
-            ui.warning_line(
-                f"{ui.fmt_doc(job)} Selection LilyPond song={record['title'] or record['song_id']!r} "
+            emit(_score_warning(
+                "Scores", "fallback", f"Selection LilyPond song={record['title'] or record['song_id']!r} "
                 f"target={target_label}: {outcome['reason']}; using original notation",
-                source="Scores", category="fallback", log_path=result_file)
+                log_path=result_file, file=score.source if score is not None else request_file))
         record["offsets"].append(outcome)
         results.append(record)
 
     write_text(directory / (basename + ".ulsbs-selection-score-variants.tex"), _minimum_scale_tex() + "".join(
         rf"\expandafter\def\csname {name}\endcsname{{{graphic}}}" + "\n" for name, graphic in dispatch.items()))
     write_text(result_file, json.dumps({"schema_version": 1, "scores": results}, ensure_ascii=True, indent=2) + "\n")
+    return tuple(accepted_logs)
 
 
 @measure("scores.candidate")

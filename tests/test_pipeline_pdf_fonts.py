@@ -109,7 +109,7 @@ class PipelinePdfFontsTests(unittest.TestCase):
                     stdout_path.write_text("RuntimeError: font validation failed\n", encoding="utf-8")
                     raise subprocess.CalledProcessError(1, args)
 
-                def latex(*args, pass_no, events=events, produce_pdf=produce_pdf,
+                def latex(*args, pass_no, diagnostics, events=events, produce_pdf=produce_pdf,
                           job=job, basename=basename, pdf=pdf, **kwargs):
                     events.append(pass_no)
                     if job.multikey:
@@ -138,7 +138,7 @@ class PipelinePdfFontsTests(unittest.TestCase):
                         # This test isolates font failure with a synthetic byte
                         # string; real PDF resource convergence is tested separately.
                         stack.enter_context(patch.object(
-                            pipeline, "step_lualatex_convergence", side_effect=lambda *args: args[-2:],
+                            pipeline, "step_lualatex_convergence", side_effect=lambda *args, diagnostics: args[-2:],
                         ))
                         consumers = [stack.enter_context(patch.object(pipeline, name)) for name in (
                             "step_context_printouts", "step_coverimage_extraction",
@@ -216,8 +216,7 @@ class PipelinePdfFontsTests(unittest.TestCase):
                             patch.object(pipeline, "step_lilypond_book", return_value=(
                                 self.compile_dir / "book.tex", self.doc, 2)), \
                             patch.object(pipeline, "run_cmd", side_effect=typeset), \
-                            patch.object(pipeline, "step_pdf_fonts", side_effect=lambda *args: args[-1] + 1) as fonts, \
-                            patch.object(pipeline, "analyze_warnings", return_value=0):
+                            patch.object(pipeline, "step_pdf_fonts", side_effect=lambda *args: args[-1] + 1) as fonts:
                         if unsettled_passes == 5:
                             with self.assertRaisesRegex(pipeline.CompileError, "did not settle"):
                                 pipeline.compile_one_job(self.ui, Mock(), cfg, self.job, inventory)

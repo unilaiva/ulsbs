@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 """
-Terminal UI helpers for consistent, colored output lines.
+Terminal output, spinner controls, and rendering of compiler job outcomes.
 This file is part of the 'ulsbs' package.
 """
 
@@ -17,15 +17,20 @@ import hashlib
 import threading
 import time
 import atexit
-from contextlib import contextmanager
+from collections import Counter
+from collections.abc import Sequence
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, TextIO
 
-from .diagnostics import Diagnostic
+from .diagnostics import Diagnostic, advisory_count, host_text, warning_count
+from .timing import format_seconds
 
 if TYPE_CHECKING:  # pragma: no cover - import only for type checking
+    from .config import Config
     from .jobs import Job
+    from .pipeline import JobFailure
 
 MAX_COLS = 120
 MIN_COLS = 60
@@ -963,3 +968,121 @@ class UI:
     def abort_line(self, msg: str, stderr: bool = True) -> None:
         """Print an ABORTED-prefixed line."""
         self._print_prefixed(self.PRETXT_ABORT, msg, stderr=stderr)
+
+
+def diagnostic_path(path: Path, cfg: Config) -> str:
+    """Display paths inside the project relative to its root; leave other paths unchanged."""
+    try:
+        return str(path.relative_to(cfg.runtime.project_paths.project_root))
+    except ValueError:
+        return str(path)
+
+
+def report_job_diagnostics(
+    ui: UI, cfg: Config, job: Job, diagnostics: Sequence[Diagnostic], *,
+    show_logs: bool = True, error_log: Path | None = None,
+) -> None:
+    """Render job warnings and spacing advisories without recording run diagnostics.
+
+    Only link existing logs when requested. Skip ``error_log`` here if the
+    failure reporter will link it separately; the diagnostic report is unaffected.
+    """
+    if not diagnostics:
+        return
+    warnings = [item for item in diagnostics if item.severity == "warning"]
+    advisories = [item for item in diagnostics if item.severity == "advisory"]
+    count = warning_count(diagnostics)
+    if count:
+        ui.warning_line(f"{ui.fmt_doc(job)} {count} warning{'s' if count != 1 else ''}", record=False)
+    if cfg.verbose:
+        for item in warnings:
+            repeated = f" ({item.occurrences} occurrences)" if item.occurrences > 1 else ""
+            ui.space_line(f"{item.source}/{item.category}: {item.message}{repeated}")
+    elif warnings:
+        groups = Counter()
+        overfull = Counter()
+        for item in warnings:
+            groups[(item.source, item.category)] += item.occurrences
+            if item.category == "layout" and re.match(r"Overfull \\[hv]box\b", item.message, re.I):
+                overfull[item.source] += item.occurrences
+        summaries = []
+        for (source, category), count in groups.items():
+            label = f"unclassified warning{'s' if count != 1 else ''}" if category == "other" else category
+            if category == "layout" and overfull[source]:
+                label += f" ({overfull[source]} overfull)"
+            summaries.append(f"{source}: {count} {label}")
+        ui.space_line("; ".join(summaries))
+        # Consequences matter more than raw package chatter in compact output.
+        details = [item for item in warnings if item.source not in ("TeX", "LilyPond")]
+        for item in details[:3]:
+            ui.space_line(item.message)
+        if len(details) > 3:
+            ui.space_line(f"{len(details) - 3} additional warning groups; see diagnostic report or --verbose.")
+    spacing_count = advisory_count(diagnostics)
+    if spacing_count:
+        label = "advisory" if spacing_count == 1 else "advisories"
+        ui.info_line(f"{ui.fmt_doc(job)} {spacing_count} spacing {label} (not counted as warnings)")
+        if cfg.verbose:
+            for item in advisories:
+                repeated = f" ({item.occurrences} occurrences)" if item.occurrences > 1 else ""
+                ui.space_line(f"{item.source}/{item.category}: {item.message}{repeated}")
+    if show_logs:
+        for path in dict.fromkeys(item.log_path for item in diagnostics if item.log_path is not None):
+            if path != error_log and path.exists():
+                ui.see_line(diagnostic_path(path, cfg))
+    report = cfg.runtime.project_paths.result_dir / job.edition.diagnostics
+    if report.exists():
+        ui.see_line(diagnostic_path(report, cfg))
+
+
+def report_job_success(
+    ui: UI, cfg: Config, job: Job, diagnostics: Sequence[Diagnostic], *, elapsed_seconds: float,
+) -> None:
+    """Render diagnostics, elapsed time and the published output as one block."""
+    with ui.output_block() if isinstance(ui, UI) else nullcontext():
+        report_job_diagnostics(ui, cfg, job, diagnostics, show_logs=not cfg.clean_temp)
+        count = warning_count(diagnostics)
+        suffix = f" with {count} warning{'s' if count != 1 else ''}" if count else ""
+        action = "Compilation and MULTIKEY packaging" if job.multikey else "Compilation"
+        ui.success_line(f"{ui.fmt_doc(job)} {action} successful in {format_seconds(elapsed_seconds)}{suffix}!")
+        path = cfg.runtime.project_paths.result_dir / job.edition.primary
+        ui.space_line(f"{ui.colorize('->', ui.C_LGREEN)} {diagnostic_path(path, cfg)}")
+
+
+def report_job_failure(
+    ui: UI, cfg: Config, failure: JobFailure,
+    seen: dict[tuple[Path, tuple[Path, int, str]], Job],
+) -> None:
+    """Render a failure from captured evidence without reading log contents.
+
+    ``seen`` maps concrete source errors to jobs for compact cross-variant output.
+    Only existing paths are printed as log links.
+    """
+    evidence = failure.evidence
+    location = evidence.location if evidence is not None else None
+    excerpt = ""
+    if evidence is not None:
+        # Only a concrete source diagnostic can establish a shared failure.
+        signature = (failure.job.doc_tex_abs, location) if location is not None else None
+        if evidence.read_error is not None:
+            excerpt = f"Could not read error log: {evidence.read_error}"
+        elif not cfg.verbose and signature is not None and signature in seen:
+            source, line, message = location
+            excerpt = (f"Same source error as {ui.fmt_doc(seen[signature])}: "
+                       f"{diagnostic_path(source, cfg)}:{line}: {message}")
+        else:
+            if signature is not None:
+                seen[signature] = failure.job
+            if cfg.max_log_lines > 0:
+                excerpt = "\n".join(evidence.lines[-cfg.max_log_lines:])
+    with ui.output_block() if isinstance(ui, UI) else nullcontext():
+        report_job_diagnostics(ui, cfg, failure.job, failure.diagnostics, error_log=failure.log_path)
+        ui.fail_line(f"{ui.fmt_doc(failure.job)} {failure.reason}")
+        if location is not None:
+            source, line, message = location
+            ui.space_line(host_text(message, cfg))
+            ui.see_line(f"{diagnostic_path(source, cfg)}:{line}")
+        if failure.log_path is not None and failure.log_path.exists():
+            ui.see_line(diagnostic_path(failure.log_path, cfg))
+        if excerpt:
+            ui.space_line(excerpt)

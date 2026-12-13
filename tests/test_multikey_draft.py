@@ -25,6 +25,7 @@ from test_pdf_transposition_layers import PdfStructure, rendered_pages, words_an
 from test_tex_integration import TEX_ASSETS
 from ulsbs import pipeline
 from ulsbs.config import Config
+from ulsbs.diagnostics import JobDiagnostics
 from ulsbs.jobs import Job
 from ulsbs.lilypond_scores import _minimum_scale_tex
 
@@ -248,7 +249,8 @@ class MultikeyDraftIntegrationTests(unittest.TestCase):
                 for number in range(1, count + 1):
                     try:
                         log, step = pipeline.step_lualatex_pass(
-                            Mock(), Config(), job, source.stem, env, step, number, phase == 'draft')
+                            Mock(), Config(), job, source.stem, env, step, number, phase == 'draft',
+                            diagnostics=JobDiagnostics())
                     except pipeline.CompileError as error:
                         raise AssertionError(error.log_path.read_text()) from error
                     # OCG object reservation may leave a zero-byte output stub
@@ -333,7 +335,7 @@ class MultikeyDraftIntegrationTests(unittest.TestCase):
             try:
                 log, _ = pipeline.step_lualatex_pass(
                     Mock(), Config(), Job(source, source.stem, 'default', root),
-                    source.stem, env, 1, 1, True)
+                    source.stem, env, 1, 1, True, diagnostics=JobDiagnostics())
             except pipeline.CompileError as error:
                 self.fail(error.log_path.read_text())
             self.assertIn('DRAFT-AUTO:false', log.read_text())

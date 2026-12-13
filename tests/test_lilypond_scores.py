@@ -13,6 +13,7 @@ from unittest.mock import Mock, patch
 import pikepdf
 
 from ulsbs import lilypond_scores as scores
+from ulsbs.diagnostics import Diagnostic
 
 
 class LilyPondScoreTests(unittest.TestCase):
@@ -22,7 +23,13 @@ class LilyPondScoreTests(unittest.TestCase):
         self.root = Path(temporary.name)
         self.ui = Mock()
         self.ui.fmt_doc.return_value = "[book]"
+        self.emit = Mock()
         self.job = SimpleNamespace(compile_dir=self.root)
+        self.addCleanup(self.ui.warning_line.assert_not_called)
+
+    def assert_diagnostic(self, diagnostic, source, category, message, **metadata):
+        self.assertEqual(diagnostic, Diagnostic(source, category, message,
+                         phase="supplemental-scores", tool="lilypond", **metadata))
 
     def pdf(self, path, size=(100, 50), pages=1):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -92,7 +99,7 @@ class LilyPondScoreTests(unittest.TestCase):
                 patch.object(scores.cache, "toolchain_fingerprint", return_value=None):
             scores.generate_scores(self.ui, self.job, "book", prepared,
                                    {"TEST": "1", "ULSBS_SCORE_CACHE_DIR": str(self.root / "cache")},
-                                   ["-Itest-assets"], verbose=verbose)
+                                   ["-Itest-assets"], emit=self.emit, verbose=verbose)
         report = json.loads((self.root / "book.ulsbs-score-results.json").read_text())
         self.assertIsInstance(report["elapsed_seconds"], float)
         self.assertGreaterEqual(report["elapsed_seconds"], 0)
@@ -149,28 +156,24 @@ class LilyPondScoreTests(unittest.TestCase):
         original = (scores.cache._BUNDLED / tail.name).read_bytes()
         for changed in (False, True):
             with self.subTest(changed=changed):
-                self.ui.reset_mock()
+                self.emit.reset_mock()
                 data = original + b'\n\\include "ulsbs-score-boundaries.ily"\n'
                 if changed:
                     data += b"% unreviewed edit\n"
                 tail.write_bytes(data)
                 report, _, _ = self.generate(prepared)
                 self.assertEqual(report["successful_offsets"], 22)
-                self.assertEqual(self.ui.warning_line.call_count, int(changed))
+                self.assertEqual(self.emit.call_count, int(changed))
                 if changed:
-                    warning = self.ui.warning_line.call_args.args[0]
-                    self.assertIn(tail.name, warning)
-                    self.assertIn("caching, not engraving", warning)
-                    self.assertNotIn(scores.cache._asset_digest(data), warning)
-                    self.assertNotIn("python3 -m ulsbs.lilypond_score_cache", warning)
-                    self.assertEqual(self.ui.warning_line.call_args.kwargs,
-                                     {"source": "Cache", "category": "assets"})
-        self.ui.reset_mock()
+                    self.assert_diagnostic(self.emit.call_args.args[0], "Cache", "assets",
+                                           f"Multikey LilyPond cache asset {tail.name} is not audited "
+                                           "and may disable affected score caching, not engraving.", file=tail)
+        self.emit.reset_mock()
         report, _, command = self.generate(prepared, verbose=True)
         self.assertEqual(report["successful_offsets"], 22)
         self.assertEqual(command.call_count, 11)
-        self.ui.warning_line.assert_called_once()
-        warning = self.ui.warning_line.call_args.args[0]
+        self.emit.assert_called_once()
+        warning = self.emit.call_args.args[0].message
         self.assertIn(scores.cache._asset_digest(data), warning)
         self.assertIn("python3 -m ulsbs.lilypond_score_cache", warning)
         self.assertIn("before rewriting the trusted-asset manifest", warning)
@@ -183,33 +186,33 @@ class LilyPondScoreTests(unittest.TestCase):
         with patch.object(scores.cache, "audit_assets", side_effect=PermissionError("unreadable")):
             report, _, _ = self.generate(prepared)
         self.assertEqual(report["successful_offsets"], 11)
-        self.ui.warning_line.assert_called_once()
-        self.assertIn("Cannot audit LilyPond cache assets", self.ui.warning_line.call_args.args[0])
-        self.assertEqual(self.ui.warning_line.call_args.kwargs,
-                         {"source": "Cache", "category": "assets"})
+        self.emit.assert_called_once()
+        self.assert_diagnostic(self.emit.call_args.args[0], "Cache", "assets",
+                               "Cannot audit LilyPond cache assets: unreadable; "
+                               "normal cache eligibility checks still apply")
 
     def test_request_warnings_include_score_results_metadata(self):
         self.snippet()
         prepared = scores.prepare_scores(self.root, "book")
         request_file = self.root / "book.ulsbs-scores.json"
-        cases = [(None, "no active score requests"),
-                 ("{invalid", "invalid requests"),
+        cases = [(None, "no active score requests; using originals", {}),
+                 ("{\ninvalid", "invalid requests (Expecting property name enclosed in double quotes: "
+                  "line 2 column 1 (char 2)); using originals", {"line": 2, "column": 1}),
                  (json.dumps({"schema_version": 1, "requests": [
-                     {"snippet_id": "missing", "layer_prefix": "invalid"}]}),
-                  "unmatched score request")]
-        for content, message in cases:
+                      {"snippet_id": "missing", "layer_prefix": "invalid"}]}),
+                   "unmatched score request; using original", {})]
+        for content, message, location in cases:
             with self.subTest(message=message):
-                self.ui.reset_mock()
+                self.emit.reset_mock()
                 if content is not None:
                     request_file.write_text(content)
                 report, _, command = self.generate(prepared)
                 command.assert_not_called()
                 self.assertEqual(report["scores"], [])
-                self.ui.warning_line.assert_called_once()
-                self.assertIn(message, self.ui.warning_line.call_args.args[0])
-                self.assertEqual(self.ui.warning_line.call_args.kwargs, {
-                    "source": "Scores", "category": "requests",
-                    "log_path": self.root / "book.ulsbs-score-results.json"})
+                self.emit.assert_called_once()
+                self.assert_diagnostic(self.emit.call_args.args[0], "Scores", "requests",
+                                       "Multikey LilyPond: " + message, file=request_file,
+                                       log_path=self.root / "book.ulsbs-score-results.json", **location)
 
     def test_wrapping_preserves_break_tokens_is_idempotent_and_distinguishes_paths(self):
         _, first = self.snippet("ab/lily-same", systems=2)
@@ -367,15 +370,27 @@ class LilyPondScoreTests(unittest.TestCase):
             dict(schema_version=1, requests=requests)))
         with patch.object(scores, "run_cmd", side_effect=engrave) as command, \
                 patch.object(scores.cache, "toolchain_fingerprint", return_value=None):
-            batch = scores.prepare_selection_score_batch(self.ui, self.job, "book", {}, [])
+            batch = scores.prepare_selection_score_batch(self.ui, self.job, "book", {}, [], emit=self.emit)
             command.assert_not_called()
             for chain in batch.chains:
                 chain()
-            batch.assemble()
+            logs = batch.assemble()
         self.assertEqual(batch.results_path, self.root / "book.ulsbs-selection-score-results.json")
         report = json.loads(batch.results_path.read_text())
         dispatch = (self.root / "book.ulsbs-selection-score-variants.tex").read_text()
-        return report, dispatch, command
+        return report, dispatch, command, logs
+
+    def test_selection_invalid_requests_include_parse_location(self):
+        request_file = self.root / "book.ulsbs-selection-scores.json"
+        request_file.write_text("{\ninvalid")
+        batch = scores.prepare_selection_score_batch(self.ui, self.job, "book", {}, [], emit=self.emit)
+        self.assertEqual(batch.chains, ())
+        self.assertEqual(batch.assemble(), ())
+        self.emit.assert_called_once()
+        self.assert_diagnostic(self.emit.call_args.args[0], "Scores", "requests",
+                               "Selection LilyPond: invalid requests (Expecting property name enclosed in double "
+                               "quotes: line 2 column 1 (char 2)); using originals", file=request_file,
+                               log_path=batch.results_path, line=2, column=1)
 
     def test_selection_enharmonic_target_uses_one_chain_for_repeated_requests(self):
         _, fragment = self.snippet()
@@ -392,7 +407,7 @@ class LilyPondScoreTests(unittest.TestCase):
             stdout_path.write_text("Finished successfully\n")
             return SimpleNamespace(returncode=0)
 
-        report, dispatch, command = self.generate_selection([fragment], [request, request], engrave)
+        report, dispatch, command, logs = self.generate_selection([fragment], [request, request], engrave)
         self.assertEqual(command.call_count, 1)
         self.assertEqual(fragment.read_bytes(), original)
         outcome, = report["scores"][0]["offsets"]
@@ -400,21 +415,26 @@ class LilyPondScoreTests(unittest.TestCase):
         self.assertEqual(outcome["status"], "transposed")
         self.assertIn(r"ULSelectionScore:0-1-0-1-1:ab/lily-one-1\endcsname{" + outcome["graphic"] + "-1}",
                       dispatch)
-        self.ui.warning_line.assert_not_called()
+        self.assertEqual(logs, (command.call_args.kwargs["stdout_path"],))
+        self.emit.assert_not_called()
 
     def test_selection_stale_graphic_is_not_in_inventory(self):
         _, current = self.snippet("current")
         _, stale = self.snippet("stale")
         request = self.selection_request("stale-1", file=str(stale))
-        report, dispatch, command = self.generate_selection([current], [request], None)
+        report, dispatch, command, logs = self.generate_selection([current], [request], None)
         command.assert_not_called()
+        self.assertEqual(logs, ())
         self.assertNotIn("ULSelectionScore:", dispatch)
         outcome, = report["scores"][0]["offsets"]
         self.assertEqual(outcome["status"], "fallback")
         self.assertIn("current LilyPond systems inventory", outcome["reason"])
-        warning = self.ui.warning_line.call_args.args[0]
-        self.assertIn("Selection song", warning)
-        self.assertIn("target=d", warning)
+        self.emit.assert_called_once()
+        self.assert_diagnostic(self.emit.call_args.args[0], "Scores", "fallback",
+                               "Selection LilyPond song='Selection song' target=d: graphic is not in the current "
+                               "LilyPond systems inventory; using original notation",
+                               file=self.root / "book.ulsbs-selection-scores.json",
+                               log_path=self.root / "book.ulsbs-selection-score-results.json")
 
     def test_selection_multisystem_captures_once_and_validates_original_and_alternative(self):
         source, fragment = self.snippet(systems=2)
@@ -425,7 +445,7 @@ class LilyPondScoreTests(unittest.TestCase):
         requests = [self.selection_request("ab/lily-one-2"), self.selection_request("ab/lily-one-1")]
         for case, expected_runs in (("match", 2), ("capture-count", 1), ("different-boundary", 4)):
             with self.subTest(case=case):
-                self.ui.reset_mock()
+                self.emit.reset_mock()
 
                 def engrave(command, *, stdout_path, **kwargs):
                     stem = Path(command[command.index("-o") + 1])
@@ -448,7 +468,7 @@ class LilyPondScoreTests(unittest.TestCase):
                     stdout_path.write_text("Finished successfully\n")
                     return SimpleNamespace(returncode=0)
 
-                report, dispatch, command = self.generate_selection([fragment], requests, engrave)
+                report, dispatch, command, logs = self.generate_selection([fragment], requests, engrave)
                 self.assertEqual(command.call_count, expected_runs)
                 self.assertEqual(source.read_bytes(), source_bytes)
                 self.assertEqual(sidecar.read_text(), "stale\n")
@@ -456,6 +476,9 @@ class LilyPondScoreTests(unittest.TestCase):
                 outcome, = record["offsets"]
                 if case == "match":
                     self.assertEqual(outcome["status"], "transposed")
+                    self.assertEqual(logs, (command.call_args.kwargs["stdout_path"],))
+                    self.assertNotIn(self.root / record["capture_log"], logs)
+                    self.emit.assert_not_called()
                     for index in (1, 2):
                         self.assertIn(rf"ULSelectionScore:0-0-0-1-2:ab/lily-one-{index}\endcsname{{"
                                       + outcome["graphic"] + f"-{index}}}", dispatch)
@@ -463,7 +486,9 @@ class LilyPondScoreTests(unittest.TestCase):
                     self.assertEqual(outcome["status"], "fallback")
                     self.assertIn("system count" if case == "capture-count" else "boundaries", outcome["reason"])
                     self.assertNotIn("ULSelectionScore:", dispatch)
-                    self.ui.warning_line.assert_called_once()
+                    self.assertEqual(logs, ())
+                    self.emit.assert_called_once()
+                    self.assertEqual(self.emit.call_args.args[0].file, source)
 
     def test_intervals_have_independently_expected_spelling_and_octaves(self):
         cases = [
@@ -508,7 +533,7 @@ class LilyPondScoreTests(unittest.TestCase):
         self.assertIn(request["layer_prefix"], dispatch)
         self.assertIn(":0-0-0:t06", dispatch)
         self.assertTrue(dispatch.startswith(scores._minimum_scale_tex()))
-        self.ui.warning_line.assert_not_called()
+        self.emit.assert_not_called()
 
     def test_single_system_count_mismatch_still_falls_back_after_replay(self):
         self.snippet()
@@ -570,7 +595,7 @@ class LilyPondScoreTests(unittest.TestCase):
                 self.assertIn("No string for pitch", first["attempts"][0]["reason"])
                 self.assertEqual(command.call_count, 12)
                 self.assertEqual(report["successful_offsets"], 11)
-                self.ui.warning_line.assert_not_called()
+                self.emit.assert_not_called()
                 self.ui.noexec_line.assert_not_called()
                 messages = [call.args[0] for call in self.ui.debug_line.call_args_list]
                 if verbose:
@@ -582,7 +607,7 @@ class LilyPondScoreTests(unittest.TestCase):
                     self.assertEqual(messages, [])
 
     def test_all_octaves_unplayable_warn_concisely_with_verbose_offsets(self):
-        self.snippet()
+        source, _ = self.snippet()
         prepared = scores.prepare_scores(self.root, "book")
         self.request(prepared)
 
@@ -594,23 +619,19 @@ class LilyPondScoreTests(unittest.TestCase):
         report, dispatch, command = self.generate(prepared, warn)
         self.assertEqual(command.call_count, 16)
         self.assertEqual((report["successful_offsets"], report["fallback_offsets"]), (8, 3))
-        self.ui.warning_line.assert_called_once()
-        warning = self.ui.warning_line.call_args.args[0]
-        self.assertIn("No string for pitch; original notation substituted", warning)
-        self.assertIn("Test song", warning)
-        self.assertIn("3 affected score/transpositions", warning)
-        self.assertNotIn("t01", warning)
-        self.assertEqual(self.ui.warning_line.call_args.kwargs, {
-            "source": "Scores", "category": "fallback", "affected_count": 3,
-            "log_path": self.root / "book.ulsbs-score-results.json"})
+        self.emit.assert_called_once()
+        self.assert_diagnostic(self.emit.call_args.args[0], "Scores", "fallback",
+                               "Multikey LilyPond title='Test song': No string for pitch; "
+                               "original notation substituted for 3 affected score/transpositions",
+                               file=source, affected_count=3, log_path=self.root / "book.ulsbs-score-results.json")
         self.assertEqual(dispatch.count("\\endcsname"), 8)
         self.ui.debug_line.assert_not_called()
-        self.ui.reset_mock()
+        self.emit.reset_mock()
         self.generate(prepared, warn, verbose=True)
-        self.ui.warning_line.assert_called_once()
-        warning = self.ui.warning_line.call_args.args[0]
-        self.assertIn("affected transpositions: t01 (des), t04 (e), t07 (g)", warning)
-        self.assertEqual(self.ui.warning_line.call_args.kwargs["affected_count"], 3)
+        self.emit.assert_called_once()
+        diagnostic = self.emit.call_args.args[0]
+        self.assertIn("affected transpositions: t01 (des), t04 (e), t07 (g)", diagnostic.message)
+        self.assertEqual(diagnostic.affected_count, 3)
 
     def test_third_higher_octave_recovers_low_tab_pitches_without_skipping_validation(self):
         self.snippet(systems=2)
@@ -650,21 +671,21 @@ class LilyPondScoreTests(unittest.TestCase):
         report, _, command = self.generate(prepared)
         command.assert_not_called()
         self.assertEqual(report["fallback_offsets"], 66)
-        self.assertEqual(self.ui.warning_line.call_count, 4)
-        for call in self.ui.warning_line.call_args_list:
-            warning = call.args[0]
+        self.assertEqual(self.emit.call_count, 4)
+        for call in self.emit.call_args_list:
+            warning = call.args[0].message
             count = 22 if "custom or unrecognized" in warning else 11
             self.assertIn(f"{count} affected score/transpositions", warning)
             self.assertIn("Test song", warning)
             self.assertNotIn("t01", warning)
-            self.assertEqual(call.kwargs, {
-                "source": "Scores", "category": "fallback", "affected_count": count,
-                "log_path": self.root / "book.ulsbs-score-results.json"})
-        self.ui.reset_mock()
+            self.assert_diagnostic(call.args[0], "Scores", "fallback", warning, affected_count=count,
+                                   log_path=self.root / "book.ulsbs-score-results.json",
+                                   file=None if count == 22 else self.root / "third.ly")
+        self.emit.reset_mock()
         self.generate(prepared, verbose=True)
-        self.assertEqual(self.ui.warning_line.call_count, 4)
-        for call in self.ui.warning_line.call_args_list:
-            warning = call.args[0]
+        self.assertEqual(self.emit.call_count, 4)
+        for call in self.emit.call_args_list:
+            warning = call.args[0].message
             self.assertEqual(warning.count("t01 (des)"), 1)
             self.assertIn("t11 (b)", warning)
             if "custom or unrecognized" in warning:
@@ -682,17 +703,18 @@ class LilyPondScoreTests(unittest.TestCase):
         report, _, command = self.generate(prepared)
         command.assert_not_called()
         self.assertEqual(report["fallback_offsets"], 11)
-        self.ui.warning_line.assert_called_once()
-        warning = self.ui.warning_line.call_args.args[0]
+        self.emit.assert_called_once()
+        diagnostic = self.emit.call_args.args[0]
+        warning = diagnostic.message
         self.assertIn("effective key metadata is unavailable", warning)
         self.assertIn("major/minor required", warning)
         self.assertIn("11 affected score/transpositions", warning)
         self.assertNotIn("t01", warning)
-        self.assertEqual(self.ui.warning_line.call_args.kwargs["affected_count"], 11)
-        self.ui.reset_mock()
+        self.assertEqual(diagnostic.affected_count, 11)
+        self.emit.reset_mock()
         self.generate(prepared, verbose=True)
-        self.ui.warning_line.assert_called_once()
-        warning = self.ui.warning_line.call_args.args[0]
+        self.emit.assert_called_once()
+        warning = self.emit.call_args.args[0].message
         for offset in range(1, 12):
             self.assertIn(f"t{offset:02d} (unknown)", warning)
 
@@ -713,7 +735,7 @@ class LilyPondScoreTests(unittest.TestCase):
         failed = report["scores"][0]["offsets"][2]
         self.assertEqual([item["interval"] for item in failed["attempts"]], [3, -9, 15])
         self.assertEqual(failed["status"], "fallback")
-        self.ui.warning_line.assert_called_once()
+        self.emit.assert_called_once()
 
     def test_explicit_open_string_warning_also_retries(self):
         self.snippet()
@@ -939,7 +961,7 @@ class LilyPondScoreTests(unittest.TestCase):
             return SimpleNamespace(returncode=0)
 
         with patch.object(scores, "run_cmd", side_effect=no_output) as command:
-            scores.generate_scores(self.ui, self.job, "book", prepared, {}, [])
+            scores.generate_scores(self.ui, self.job, "book", prepared, {}, [], emit=self.emit)
         report = json.loads((self.root / "book.ulsbs-score-results.json").read_text())
         self.assertEqual(command.call_count, 28)
         self.assertEqual((report["successful_offsets"], report["fallback_offsets"]), (0, 11))
@@ -968,7 +990,7 @@ class LilyPondScoreTests(unittest.TestCase):
             changed, _, command = self.generate(prepared)
             self.assertEqual(command.call_count, 11)
             self.assertEqual(changed["cache_hits"], 0)
-        self.ui.warning_line.assert_not_called()
+        self.emit.assert_not_called()
 
     def test_changed_minimum_scale_uses_distinct_cache_keys_and_preserves_warm_reuse(self):
         self.snippet()

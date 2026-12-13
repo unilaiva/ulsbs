@@ -18,6 +18,7 @@ from unittest.mock import Mock, patch
 from ulsbs import cli, pipeline
 from ulsbs.config import Config
 from ulsbs.constants import MULTIKEY_FNAMEPART, RESULT_TYPE_MULTIKEY_PDF
+from ulsbs.diagnostics import JobDiagnostics
 from ulsbs.jobs import Job, build_job_basename, build_job_queue as plan_jobs, build_variant_basename
 from ulsbs.ui import UI
 
@@ -236,8 +237,11 @@ class MultikeyJobTests(unittest.TestCase):
         self.assertIsNotNone(outputs.modified_cover)
         records = []
         with patch.object(pipeline, "which", return_value=None), patch.object(pipeline, "run_cmd") as run:
-            self.assertEqual(pipeline.step_context_printouts(Mock(), cfg, job, job.edition.basename, {}, 2, records), 2)
-            self.assertEqual(pipeline.step_coverimage_extraction(Mock(), cfg, job, job.edition.basename, {}, 2, records), 2)
+            diagnostics = JobDiagnostics()
+            self.assertEqual(pipeline.step_context_printouts(
+                Mock(), cfg, job, job.edition.basename, {}, 2, records, diagnostics=diagnostics), 2)
+            self.assertEqual(pipeline.step_coverimage_extraction(
+                Mock(), cfg, job, job.edition.basename, {}, 2, records, diagnostics=diagnostics), 2)
         run.assert_not_called()
         self.assertEqual(records, [])
         self.assertIs(job.planned_outputs, outputs)

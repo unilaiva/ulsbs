@@ -18,11 +18,13 @@ from unittest.mock import Mock, patch
 
 from ulsbs import pipeline
 from ulsbs.config import Config
-from ulsbs.diagnostics import parse_tool_warnings, strip_tex_warnings
+from ulsbs.diagnostics import (
+    Diagnostic, JobDiagnostics, parse_tool_warnings, read_error_evidence, strip_tex_warnings, warning_count,
+)
 from ulsbs.jobs import Job, build_job_basename
 from ulsbs.lock import JobLock
 from ulsbs.resultlist import Artifact, ArtifactKind, CompanionReceipt, OrdinaryReceipt, RunInventory, file_sha256
-from ulsbs.ui import UI
+from ulsbs.ui import UI, report_job_failure
 
 
 class WarningLogLifecycleTests(unittest.TestCase):
@@ -52,9 +54,12 @@ class WarningLogLifecycleTests(unittest.TestCase):
         other = Job(self.root / "other.tex", "other", "default", other_dir)
         barrier = threading.Barrier(2)
         original_hook = warnings.showwarning
+        original_filters = warnings.filters.copy()
 
-        def compile_book(ui, assets, cfg, job, staged):
+        def compile_book(ui, assets, cfg, job, staged, *, diagnostics):
+            self.assertIs(ui, self.ui)
             barrier.wait(timeout=5)
+            warnings.warn("same warning from both workers", UserWarning, stacklevel=1)
             warnings.warn(f"library issue for {job.doc_stem}", UserWarning, stacklevel=1)
             return pipeline.CompilationResult(0, 2)
 
@@ -65,14 +70,53 @@ class WarningLogLifecycleTests(unittest.TestCase):
                 self.ui, [self.job, other], Mock(), replace(self.cfg, max_parallel=2), self.inventory,
             )
         self.assertEqual(outcome.failures, [])
-        self.assertEqual(outcome.total_warnings, 2)
+        self.assertCountEqual([result.job for result in outcome.successes], [self.job, other])
+        self.assertEqual(outcome.total_warnings, 4)
         for result in outcome.successes:
-            self.assertEqual(result.warning_count, 1)
-            diagnostic, = result.diagnostics
-            self.assertEqual((diagnostic.source, diagnostic.category), ("Python", "UserWarning"))
-            self.assertIn(f"library issue for {result.job.doc_stem}", diagnostic.message)
+            self.assertEqual(result.warning_count, 2)
+            shared, own = result.diagnostics
+            self.assertIn("same warning from both workers", shared.message)
+            self.assertIn(f"library issue for {result.job.doc_stem}", own.message)
+            for record in (shared, own):
+                self.assertEqual((record.source, record.category), ("Python", "UserWarning"))
+                self.assertEqual((record.phase, record.tool), ("compile", "Python"))
+                self.assertEqual(record.file.resolve(), Path(__file__).resolve())
+                self.assertGreater(record.line, 0)
+                self.assertIsNone(record.column)
         self.assertEqual(errors.getvalue(), "")
+        self.assertEqual(self.ui.run_diagnostics, [])
         self.assertIs(warnings.showwarning, original_hook)
+        self.assertEqual(warnings.filters, original_filters)
+
+    def test_run_level_python_warning_uses_original_hook_without_job_attribution(self):
+        original_commit = self.inventory.commit_job
+
+        def compile_book(_ui, _assets, _cfg, _job, staged, *, diagnostics):
+            staged.append(Artifact(ArtifactKind.PDF, f"{self.basename}.pdf"))
+            return pipeline.CompilationResult(0, 2)
+
+        def commit(staged):
+            self.assertIs(threading.current_thread(), threading.main_thread())
+            warnings.warn("coordinator library warning", RuntimeWarning, stacklevel=1)
+            return original_commit(staged)
+
+        with warnings.catch_warnings(), patch.object(warnings, "showwarning") as hook, \
+                redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()), \
+                patch.object(pipeline, "_compile_one_job", side_effect=compile_book), \
+                patch.object(self.inventory, "commit_job", side_effect=commit):
+            warnings.simplefilter("always", RuntimeWarning)
+            outcome = pipeline.run_jobs_parallel(self.ui, [self.job], Mock(), self.cfg, self.inventory)
+            self.assertIs(warnings.showwarning, hook)
+            hook.assert_called_once()
+            message, category, *_ = hook.call_args.args
+            self.assertEqual((str(message), category), ("coordinator library warning", RuntimeWarning))
+
+        self.assertEqual(outcome.failures, [])
+        success, = outcome.successes
+        self.assertEqual(success.diagnostics, ())
+        self.assertEqual(outcome.total_warnings, 0)
+        report = self.result_dir / "diagnostics" / f"{self.basename}_DIAGNOSTICS.json"
+        self.assertEqual(json.loads(report.read_text(encoding="utf-8"))["warnings"], [])
 
     def test_media_logs_reset_once_each_run_and_keep_all_current_songs(self):
         cfg = replace(self.cfg, midifiles=True, audiofiles=True,
@@ -93,12 +137,13 @@ class WarningLogLifecycleTests(unittest.TestCase):
         for path in (midi_log, audio_log):
             path.write_text("warning: STALE prior-run warning\n", encoding="utf-8")
 
-        for emit_warnings in (True, False):
-            with self.subTest(emit_warnings=emit_warnings):
-                worker = pipeline._JobUI(self.ui, self.job)
+        for emit_warnings, missing_readme in ((True, False), (False, False), (True, True)):
+            with self.subTest(emit_warnings=emit_warnings, missing_readme=missing_readme):
+                media_cfg = replace(cfg, mididir_readme_file=self.root / "missing.md") if missing_readme else cfg
+                diagnostics = JobDiagnostics()
                 staged = []
 
-                def encode(args, emit_warnings=emit_warnings, **kwargs):
+                def encode(args, **kwargs):
                     self.assertTrue(kwargs["append"])
                     self.assertEqual(kwargs["stdout_path"], audio_log)
                     name = Path(args[-1]).name
@@ -108,14 +153,16 @@ class WarningLogLifecycleTests(unittest.TestCase):
                             log.write(f"warning: CURRENT encoder issue for {name}\n")
                     return SimpleNamespace(returncode=0)
 
-                with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()), \
+                output = io.StringIO()
+                with redirect_stdout(output), redirect_stderr(output), \
                         patch.object(pipeline, "run_cmd", side_effect=encode) as command, \
                         patch.object(pipeline, "write_text", wraps=pipeline.write_text) as write:
                     next_step = pipeline.step_midi_audio(
-                        worker, Mock(), cfg, self.job,
+                        self.ui, Mock(), media_cfg, self.job,
                         self.compile_dir / f"{self.basename}.tex", db, 9, staged,
+                        diagnostics=diagnostics,
                     )
-                    count = pipeline.analyze_warnings(worker, cfg, self.job, None, None)
+                    diagnostics.collect_logs()
                 self.assertEqual(next_step, 11)
                 self.assertEqual(command.call_count, 2)
                 self.assertEqual({artifact.kind for artifact in staged}, {ArtifactKind.MIDI, ArtifactKind.AUDIO})
@@ -129,8 +176,17 @@ class WarningLogLifecycleTests(unittest.TestCase):
                 for number in (1, 2):
                     self.assertEqual(midi_text.count(f"Copied MIDI for 'Song {number}'"), 1)
                     self.assertEqual(audio_text.count(f"Encoded CURRENT song-{number}.midi"), 1)
-                self.assertEqual(count, 2 if emit_warnings else 0)
-                self.assertTrue(all("CURRENT" in item.message for item in worker.diagnostics))
+                self.assertEqual(warning_count(diagnostics.records), 2 * emit_warnings + missing_readme)
+                encoder = [item for item in diagnostics.records if item.source == "Audio"]
+                self.assertEqual(len(encoder), 2 if emit_warnings else 0)
+                self.assertTrue(all("CURRENT" in item.message and item.log_path == audio_log for item in encoder))
+                if missing_readme:
+                    readme, = [item for item in diagnostics.records if item.source == "Media"]
+                    self.assertEqual((readme.category, readme.log_path, readme.phase),
+                                     ("missing-readme", midi_log, "media"))
+                    self.assertIn("Warning: Readme for MIDI directories does not exist", midi_text)
+                    self.assertNotIn("missing.md", output.getvalue())
+                    self.assertEqual(self.ui.run_diagnostics, [])
 
     def test_strip_tex_warnings_matches_parser_headers_and_continuations(self):
         warning_records = (
@@ -163,16 +219,15 @@ class WarningLogLifecycleTests(unittest.TestCase):
             "! Fatal error occurred, no output PDF file produced!\n",
             encoding="utf-8",
         )
-        failure = pipeline.JobFailure(self.job, "lilypond-book failed", log_path=log)
+        evidence = read_error_evidence(log, self.compile_dir)
+        failure = pipeline.JobFailure(self.job, "lilypond-book failed", log_path=log, evidence=evidence)
         for verbose in (False, True):
             with self.subTest(verbose=verbose):
                 output = io.StringIO()
-                with redirect_stdout(output), redirect_stderr(output), \
-                        patch.object(pipeline, "strip_tex_warnings", wraps=strip_tex_warnings) as strip:
-                    pipeline._report_failure(
+                with redirect_stdout(output), redirect_stderr(output):
+                    report_job_failure(
                         self.ui, replace(self.cfg, verbose=verbose, max_log_lines=50), failure, {},
                     )
-                strip.assert_called_once_with(log.read_text(encoding="utf-8"))
                 text = output.getvalue()
                 for forbidden in ("EARLY", "Missing character:", "Overfull", "pdf backend"):
                     self.assertNotIn(forbidden, text)
@@ -200,13 +255,14 @@ class WarningLogLifecycleTests(unittest.TestCase):
         previous = []
         commit_attempts = []
 
-        def compile_book(ui, assets, cfg, job, staged):
+        def compile_book(ui, assets, cfg, job, staged, *, diagnostics):
             if job == self.job:
                 staged.extend(ordinary_records)
             return pipeline.CompilationResult(0, 9)
 
-        def package(ui, cfg, job, basename, ordinary_job, step, inventory, staged, ordinary_json):
+        def package(ui, cfg, job, basename, ordinary_job, step, inventory, staged, ordinary_json, *, emit):
             self.assertEqual((job, ordinary_job), (companion, self.job))
+            emit(Diagnostic("MULTIKEY", "test-warning", "Packaging diagnostic", phase="packaging"))
             self.assertEqual(inventory.read().receipts(OrdinaryReceipt), {pdf.name: receipt})
             previous.append(inventory.path.read_bytes())
             self.assertEqual(metadata.read_bytes(), original)
@@ -267,7 +323,11 @@ class WarningLogLifecycleTests(unittest.TestCase):
         self.assertEqual(self.inventory.path.read_bytes(), previous[0])
         diagnostic_report = (self.result_dir / "diagnostics"
                              / (build_job_basename(companion) + "_DIAGNOSTICS.json"))
-        self.assertEqual(json.loads(diagnostic_report.read_text(encoding="utf-8"))["status"], "failed")
+        report_data = json.loads(diagnostic_report.read_text(encoding="utf-8"))
+        self.assertEqual(report_data["status"], "failed")
+        self.assertEqual(outcome.total_warnings, 1)
+        warning, = report_data["warnings"]
+        self.assertEqual(warning["message"], "Packaging diagnostic")
         self.assertNotIn("MULTIKEY packaging successful", output.getvalue())
         lock = JobLock(companion_dir)
         lock.acquire()

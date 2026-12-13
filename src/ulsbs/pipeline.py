@@ -31,13 +31,11 @@ import tempfile
 import threading
 import time
 import traceback
-import warnings
-from collections import Counter, deque
-from contextlib import ExitStack, contextmanager, nullcontext
-from contextvars import ContextVar
+from collections import deque
+from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, List
+from typing import TYPE_CHECKING, Callable, List
 from fnmatch import fnmatch
 
 from .config import Config
@@ -49,14 +47,17 @@ from .constants import (
     JSON_INCLUDE_PLAIN_LOWERCASE_LYRICS,
 )
 from .engine_assets import EngineAssets
-from .diagnostics import Diagnostic, parse_tool_warnings, strip_tex_warnings
+from .diagnostics import (
+    Diagnostic, ErrorEvidence, JobDiagnostics, ToolLog, advisory_count, capture_library_warnings,
+    dispatch_library_warnings, host_text, read_error_evidence, warning_count,
+)
 from .jobs import Job, build_job_basename
 from .lock import JobLock
 from .songdb import build_song_database, SongbookData
 from .synctex import MAP_NAME, publish_sidecar
 from .resultlist import Artifact, ArtifactKind, CompanionReceipt, JobRecord, OrdinaryReceipt, RunInventory, file_sha256
-from .ui import UI
-from .timing import Timings, collect, measure, format_seconds
+from .ui import UI, report_job_diagnostics, report_job_failure, report_job_success
+from .timing import Timings, collect, measure
 from .util import (
     ensure_dir,
     ensure_symlink,
@@ -100,7 +101,6 @@ MULTIKEY_DISABLED_FALLBACK_TEX = r"""\AtBeginDocument{%
 """
 
 ABORT_EVENT = threading.Event()
-_active_job_ui: ContextVar[_JobUI | None] = ContextVar("ulsbs_diagnostic_ui", default=None)
 
 
 class CompileError(RuntimeError):
@@ -111,6 +111,7 @@ class CompileError(RuntimeError):
         super().__init__(message)
         self.log_path = log_path
         self.diagnostics: tuple[Diagnostic, ...] = ()
+        self.evidence: ErrorEvidence | None = None
 
 
 # Result containers for parallel runs
@@ -152,10 +153,11 @@ class JobFailure:
     diagnostics: tuple[Diagnostic, ...] = ()
     log_path: Path | None = None
     blocked: bool = False
+    evidence: ErrorEvidence | None = None
 
     @property
     def warning_count(self) -> int:
-        return _warning_count(self.diagnostics)
+        return warning_count(self.diagnostics)
 
 
 @dataclass
@@ -180,7 +182,7 @@ class ParallelRunResult:
 
     @property
     def total_advisories(self) -> int:
-        return sum(_advisory_count(item.diagnostics) for item in self.successes + self.failures)
+        return sum(advisory_count(item.diagnostics) for item in self.successes + self.failures)
 
 
 @dataclass(frozen=True)
@@ -193,60 +195,8 @@ class PackagingResult:
     metadata: tuple[Path, Path] | None = None
 
 
-class _JobUI:
-    """Collect a worker's warnings without interleaving them with other jobs."""
-
-    def __init__(self, ui: UI, job: Job, diagnostics=()):
-        self.ui, self.job = ui, job
-        self.diagnostics = list(diagnostics)
-        self.last_tex_log: Path | None = None
-        self.tool_logs: dict[Path, str] = {}
-        self.analyzed = False
-
-    def __getattr__(self, name):
-        return getattr(self.ui, name)
-
-    def warning_line(self, message: str, stderr: bool = False, *, source="Compiler",
-                     category="other", log_path=None, affected_count=None, **kwargs):
-        label = str(self.ui.fmt_doc(self.job))
-        message = message.removeprefix(label).strip().removeprefix("Warning: ")
-        self.diagnostics.append(Diagnostic(source, category, message, log_path,
-                                           affected_count=affected_count))
-
-
 def _output_block(ui):
-    if isinstance(ui, _JobUI):
-        ui = ui.ui
     return ui.output_block() if isinstance(ui, UI) else nullcontext()
-
-
-@contextmanager
-def _capture_library_warnings(ui):
-    token = _active_job_ui.set(ui)
-    try:
-        yield
-    finally:
-        _active_job_ui.reset(token)
-
-
-def _warning_count(diagnostics) -> int:
-    return sum(item.occurrences for item in diagnostics if item.severity == "warning")
-
-
-def _advisory_count(diagnostics) -> int:
-    return sum(item.occurrences for item in diagnostics if item.severity == "advisory")
-
-
-def _track_log(ui, path, source):
-    if isinstance(ui, _JobUI):
-        ui.tool_logs[path] = source
-
-
-def _diagnostic_path(path: Path, cfg: Config) -> str:
-    try:
-        return str(path.relative_to(cfg.runtime.project_paths.project_root))
-    except ValueError:
-        return str(path)
 
 
 def _host_path(path: Path, cfg: Config) -> Path:
@@ -257,79 +207,17 @@ def _host_path(path: Path, cfg: Config) -> Path:
         return path
 
 
-def _host_text(text: str, cfg: Config) -> str:
-    paths = cfg.runtime.project_paths
-    return text.replace(str(paths.project_root) + "/", str(paths.host_project_root) + "/")
-
-
-def _tex_error_location(text: str, job: Job) -> tuple[Path, int, str] | None:
-    """Use TeX-reported file/line locations, without guessing original lines."""
-    match = re.search(r"^([^\r\n]+?\.(?:tex|sty|cls)):(\d+):[ \t]*(.+)$", text, re.M)
-    if match is None:
+def _failure_evidence(cfg: Config, job: Job, error: Exception) -> ErrorEvidence | None:
+    """Read the failing invocation once for both the report and terminal output."""
+    log_path = getattr(error, "log_path", None)
+    if log_path is None:
         return None
-    source = (job.compile_dir / match[1]).resolve()
-    return source, int(match[2]), match[3]
-
-
-def _report_warnings(ui, cfg, job, diagnostics, *, show_logs=True):
-    """Report warning and spacing-advisory groups without conflating their totals."""
-    if not diagnostics:
-        return
-    warnings = [item for item in diagnostics if item.severity == "warning"]
-    advisories = [item for item in diagnostics if item.severity == "advisory"]
-    count = _warning_count(diagnostics)
-    if count:
-        ui.warning_line(f"{ui.fmt_doc(job)} {count} warning{'s' if count != 1 else ''}", record=False)
-    if cfg.verbose:
-        for item in warnings:
-            repeated = f" ({item.occurrences} occurrences)" if item.occurrences > 1 else ""
-            ui.space_line(f"{item.source}/{item.category}: {item.message}{repeated}")
-    elif warnings:
-        groups = Counter()
-        overfull = Counter()
-        for item in warnings:
-            groups[(item.source, item.category)] += item.occurrences
-            if item.category == "layout" and re.match(r"Overfull \\[hv]box\b", item.message, re.I):
-                overfull[item.source] += item.occurrences
-        summaries = []
-        for (source, category), count in groups.items():
-            label = f"unclassified warning{'s' if count != 1 else ''}" if category == "other" else category
-            if category == "layout" and overfull[source]:
-                label += f" ({overfull[source]} overfull)"
-            summaries.append(f"{source}: {count} {label}")
-        ui.space_line("; ".join(summaries))
-        # Consequences matter more than raw package chatter in compact output.
-        details = [item for item in warnings if item.source not in ("TeX", "LilyPond")]
-        for item in details[:3]:
-            ui.space_line(item.message)
-        if len(details) > 3:
-            ui.space_line(f"{len(details) - 3} additional warning groups; see diagnostic report or --verbose.")
-    advisory_count = _advisory_count(diagnostics)
-    if advisory_count:
-        label = "advisory" if advisory_count == 1 else "advisories"
-        ui.info_line(f"{ui.fmt_doc(job)} {advisory_count} spacing {label} (not counted as warnings)")
-        if cfg.verbose:
-            for item in advisories:
-                repeated = f" ({item.occurrences} occurrences)" if item.occurrences > 1 else ""
-                ui.space_line(f"{item.source}/{item.category}: {item.message}{repeated}")
-    if show_logs:
-        for path in dict.fromkeys(item.log_path for item in diagnostics if item.log_path is not None):
-            if path.exists():
-                ui.see_line(_diagnostic_path(path, cfg))
-    report = cfg.runtime.project_paths.result_dir / job.edition.diagnostics
-    if report.exists():
-        ui.see_line(_diagnostic_path(report, cfg))
-
-
-def _report_success(ui, cfg, job, diagnostics, *, elapsed_seconds):
-    with _output_block(ui):
-        _report_warnings(ui, cfg, job, diagnostics, show_logs=not cfg.clean_temp)
-        count = _warning_count(diagnostics)
-        suffix = f" with {count} warning{'s' if count != 1 else ''}" if count else ""
-        action = "Compilation and MULTIKEY packaging" if job.multikey else "Compilation"
-        ui.success_line(f"{ui.fmt_doc(job)} {action} successful in {format_seconds(elapsed_seconds)}{suffix}!")
-        path = cfg.runtime.project_paths.result_dir / job.edition.primary
-        ui.space_line(f"{ui.colorize('->', ui.C_LGREEN)} {_diagnostic_path(path, cfg)}")
+    evidence = getattr(error, "evidence", None)
+    if evidence is None:
+        evidence = read_error_evidence(log_path, job.compile_dir, max_lines=cfg.max_log_lines)
+        if isinstance(error, CompileError):
+            error.evidence = evidence
+    return evidence
 
 
 def write_diagnostic_report(cfg, job, diagnostics, status, *, error=None):
@@ -342,23 +230,22 @@ def write_diagnostic_report(cfg, job, diagnostics, status, *, error=None):
     }
     for severity, key in (("warning", "warnings"), ("advisory", "advisories")):
         data[key] = [{"source": item.source, "category": item.category,
-                      "message": _host_text(item.message, cfg), "occurrences": item.occurrences,
+                      "message": host_text(item.message, cfg), "occurrences": item.occurrences,
                       "affected_count": item.affected_count,
-                      "log": str(_host_path(item.log_path, cfg)) if item.log_path else None}
+                      "log": str(_host_path(item.log_path, cfg)) if item.log_path else None,
+                      "phase": item.phase, "tool": item.tool,
+                      "file": str(_host_path(item.file, cfg)) if item.file else None,
+                      "line": item.line, "column": item.column}
                      for item in diagnostics if item.severity == severity]
     if error is not None:
         log_path = getattr(error, "log_path", None)
-        detail = {"message": _host_text(str(error), cfg),
+        detail = {"message": host_text(str(error), cfg),
                   "log": str(_host_path(log_path, cfg)) if log_path else None}
-        if log_path is not None:
-            try:
-                location = _tex_error_location(strip_tex_warnings(read_text(log_path)), job)
-            except OSError:
-                location = None
-            if location is not None:
-                source, line, message = location
-                detail.update(file=str(_host_path(source, cfg)), line=line,
-                              detail=_host_text(message, cfg))
+        evidence = _failure_evidence(cfg, job, error)
+        if evidence is not None and evidence.location is not None:
+            source, line, message = evidence.location
+            detail.update(file=str(_host_path(source, cfg)), line=line,
+                          detail=host_text(message, cfg))
         data["error"] = detail
     write_text(path, json.dumps(data, indent=2) + "\n")
     return path
@@ -688,6 +575,7 @@ def step_lilypond_book(
     step: int,
     *,
     synctex: bool = False,
+    diagnostics: JobDiagnostics | None = None,
 ) -> tuple[Path, Path, int]:
     """
     Process original sources, never a previous build's generated TeX imports.
@@ -704,7 +592,6 @@ def step_lilypond_book(
     ensure_dir(lp_out)
 
     log_path = job.compile_dir / f"{step:02d}_lilypond.log"
-    _track_log(ui, log_path, "LilyPond")
     ui.exec_line(f"{txt_doc} {ui.fmt_step(step)} lilypond-book")
 
     # Generated imports in the job root/content/include shadow real sources on
@@ -747,6 +634,8 @@ def step_lilypond_book(
         str(source_input.resolve()),
     ]
 
+    if diagnostics is not None:
+        diagnostics.track(ToolLog(log_path, "LilyPond", "preprocess", "lilypond-book", source_aliases))
     try:
         run_cmd(args, cwd=source_aliases, stdout_path=log_path,
                 stderr_to_stdout=True, check=True, env=source_env)
@@ -829,6 +718,7 @@ def step_lualatex_pass(
     step: int,
     pass_no: int,
     draftmode: bool,
+    *, diagnostics: JobDiagnostics | None = None,
 ) -> tuple[Path, int]:
     """Run LuaLaTeX, returning its log path and the next per-job step number.
 
@@ -842,8 +732,8 @@ def step_lualatex_pass(
     (cwd / f"{basename}.ulsbs-multikey.json").unlink(missing_ok=True)
     txt_doc = ui.fmt_doc(job)
     log_path = cwd / f"{step:02d}_lualatex-pass{pass_no}.log"
-    if isinstance(ui, _JobUI):
-        ui.last_tex_log = log_path
+    if diagnostics is not None:
+        diagnostics.track(ToolLog(log_path, "TeX", "draft" if draftmode else "typeset", "lualatex", cwd))
     label = f"lualatex (pass {pass_no})"
     ui.exec_line(f"{txt_doc} {ui.fmt_step(step)} {label}")
     args = [
@@ -897,6 +787,7 @@ def step_pdf_fonts(ui: UI, cfg: Config, job: Job, basename: str, step: int) -> i
 @measure("exports.printouts")
 def step_context_printouts(
     ui: UI, cfg: Config, job: Job, basename: str, env: dict[str, str], step: int, staged: list[JobRecord],
+    *, diagnostics: JobDiagnostics,
 ) -> int:
     """Create extra A5-on-A4 printouts with ConTeXt if templates exist."""
     result_dir = cfg.runtime.project_paths.result_dir
@@ -925,7 +816,7 @@ def step_context_printouts(
         data = read_text(template).replace(_PRINTOUT_INPUT_FILE_PLACEHOLDER, f"{basename}.pdf")
         write_text(ctx_out, data)
         logp = cwd / f"{step:02d}_context-{out_base}.log"
-        _track_log(ui, logp, "ConTeXt")
+        diagnostics.track(ToolLog(logp, "ConTeXt", "printouts", Path(context_bin).name, cwd))
         try:
             run_cmd(
                 [context_bin, ctx_out.name],
@@ -965,6 +856,7 @@ def step_context_printouts(
 @measure("exports.covers")
 def step_coverimage_extraction(
     ui: UI, cfg: Config, job: Job, basename: str, env: dict[str, str], step: int, staged: list[JobRecord],
+    *, diagnostics: JobDiagnostics,
 ) -> int:
     """Extract cover image(s) from the compiled PDF using pdftoppm/convert.
 
@@ -985,7 +877,7 @@ def step_coverimage_extraction(
     # Extract cover as PNG with configurable height
     ui.exec_line(f"{txt_doc} {ui.fmt_step(step)} pdftoppm (extract cover as image)")
     log_extract = cwd / f"{step:02d}_coverimage-extract.log"
-    _track_log(ui, log_extract, "Images")
+    diagnostics.track(ToolLog(log_extract, "Images", "covers", "pdftoppm", cwd))
     try:
         run_cmd(
             [
@@ -1022,7 +914,7 @@ def step_coverimage_extraction(
         ui.exec_line(f"{txt_doc} {ui.fmt_step(step)} magick (cover image modified)")
         cover_modified_png = cwd / outputs.modified_cover.name
         log_auto = cwd / f"{step:02d}_coverimage-modified.log"
-        _track_log(ui, log_auto, "Images")
+        diagnostics.track(ToolLog(log_auto, "Images", "covers", "magick", cwd))
 
         # Probe image size using ImageMagick so we can interpret fractional rects
         try:
@@ -1126,6 +1018,7 @@ def step_build_song_db(
     processed_tex: Path,
     include_paths: list[Path],
     step: int,
+    *, emit: Callable[[Diagnostic], None],
 ) -> tuple[SongbookData | None, int]:
     """Build the internal song database from the processed TeX tree.
 
@@ -1150,8 +1043,8 @@ def step_build_song_db(
     if psv_path.is_file():
         ulsbs_psv_file = psv_path
     else:
-        ui.warning_line(f"{txt_doc} PSV file not found: {psv_path.name}",
-                        source="Metadata", category="missing-psv", log_path=log_path)
+        emit(Diagnostic("Metadata", "missing-psv", f"PSV file not found: {psv_path.name}",
+                        log_path, phase="metadata", tool="songdb"))
 
     try:
         db = build_song_database(
@@ -1182,25 +1075,21 @@ def step_build_song_db(
 
         # Warn if missing ids
         if db.songs_with_id < db.total_songs:
-            ui.warning_line(
-                f"{txt_doc} Only {db.songs_with_id}/{db.total_songs} songs have an id",
-                source="Metadata", category="song-ids", log_path=log_path,
+            emit(Diagnostic("Metadata", "song-ids",
+                f"Only {db.songs_with_id}/{db.total_songs} songs have an id", log_path,
                 affected_count=db.total_songs - db.songs_with_id,
-            )
+                phase="metadata", tool="songdb"))
 
         # Also warn about malformed ids (not matching [a-z0-9-]+)
         if bad_id_count > 0:
-            ui.warning_line(
-                f"{txt_doc} Warning: there were {bad_id_count} malformed song ids. "
-                "Run ulsbs-bookmeta --check-song-ids for more info.",
-                source="Metadata", category="song-ids", log_path=log_path,
-                affected_count=bad_id_count,
-            )
+            emit(Diagnostic("Metadata", "song-ids",
+                f"there were {bad_id_count} malformed song ids. Run ulsbs-bookmeta --check-song-ids for more info.",
+                log_path, affected_count=bad_id_count, phase="metadata", tool="songdb"))
     except Exception as e:
         # Do not abort the job: metadata is an optional post-processing step.
         write_text(log_path, f"Song database build failed: {e!r}\n")
-        ui.warning_line(f"{txt_doc} Failed to build internal song database: {e}",
-                        source="Metadata", category="unavailable", log_path=log_path)
+        emit(Diagnostic("Metadata", "unavailable", f"Failed to build internal song database: {e}",
+                        log_path, phase="metadata", tool="songdb"))
         step += 1
         return None, step
 
@@ -1266,6 +1155,7 @@ def step_midi_audio(
     db: SongbookData | None,
     step: int,
     staged: list[JobRecord],
+    *, diagnostics: JobDiagnostics,
 ) -> int:
     """Create MIDI directories and audio encodes based on the TeX tree."""
 
@@ -1278,8 +1168,8 @@ def step_midi_audio(
     txt_doc = ui.fmt_doc(job)
 
     if db is None:
-        ui.warning_line(f"{txt_doc} No internal db; skipping midi/audio",
-                        source="Media", category="skipped")
+        diagnostics.records.append(Diagnostic("Media", "skipped", "No internal db; skipping midi/audio",
+                                              phase="media", tool="ulsbs"))
         return step
 
     result_dir = cfg.runtime.project_paths.result_dir
@@ -1335,9 +1225,9 @@ def step_midi_audio(
                 )
 
         if copy_error_count > 0:
-            ui.warning_line(f"{txt_doc} Failed to copy {copy_error_count} MIDI files",
-                            source="Media", category="missing-midi", log_path=log_midi,
-                            affected_count=copy_error_count)
+            diagnostics.records.append(Diagnostic("Media", "missing-midi",
+                f"Failed to copy {copy_error_count} MIDI files", log_midi, affected_count=copy_error_count,
+                phase="media", tool="ulsbs"))
 
         # Copy midi README, if set in config, into midi result dir
         readme_midi = cfg.mididir_readme_file
@@ -1349,8 +1239,8 @@ def step_midi_audio(
                     log_midi,
                     f"Warning: Readme for MIDI directories does not exist: {readme_midi}\n",
                 )
-                ui.warning_line(f"{txt_doc} Readme for MIDI dir does not exist: {readme_midi}",
-                                source="Media", category="missing-readme", log_path=log_midi)
+                diagnostics.records.append(Diagnostic("Media", "missing-readme",
+                    f"Readme for MIDI dir does not exist: {readme_midi}", log_midi, phase="media", tool="ulsbs"))
         staged.append(Artifact(ArtifactKind.MIDI, cur_res_midi.name))
         step += 1
 
@@ -1362,7 +1252,7 @@ def step_midi_audio(
         ensure_dir(cur_res_audio)
         log_audio = job.compile_dir / f"{step:02d}_encode-audio.log"
         write_text(log_audio, "")
-        _track_log(ui, log_audio, "Audio")
+        diagnostics.track(ToolLog(log_audio, "Audio", "media", "ulsbs-midi2audio", job.compile_dir))
 
         for song in songs_with_midi:
             midi_abs_path = job.compile_dir / song.midi_compile_file_relative
@@ -1461,45 +1351,19 @@ def step_midi_audio(
             else:
                 append_text(
                     log_audio,
-                    f"Warning: Readme for audio directories does not exist: {readme_audio}\n",
+                    f"ULSBS: Readme for audio directories does not exist: {readme_audio}\n",
                 )
-                ui.warning_line(f"{txt_doc} Readme for audio does not exist: {readme_audio}",
-                                source="Media", category="missing-readme", log_path=log_audio)
+                diagnostics.records.append(Diagnostic("Media", "missing-readme",
+                    f"Readme for audio does not exist: {readme_audio}", log_audio, phase="media", tool="ulsbs"))
         staged.append(Artifact(ArtifactKind.AUDIO, cur_res_audio.name))
         step += 1
 
     return step
 
 
-@measure("diagnostics.analyze")
-def analyze_warnings(
-    ui: UI, cfg: Config, job: Job, lilypond_log: Path | None, last_lualatex_log: Path | None
-) -> int:
-    """Collect tool diagnostics, selecting only the final LuaLaTeX invocation."""
-    diagnostics = ui.diagnostics if isinstance(ui, _JobUI) else []
-    logs = dict(ui.tool_logs) if isinstance(ui, _JobUI) else {}
-    if lilypond_log is not None:
-        logs[lilypond_log] = "LilyPond"
-    if last_lualatex_log is not None:
-        logs[last_lualatex_log] = "TeX"
-    for path, source in logs.items():
-        try:
-            text = read_text(path)
-        except OSError as error:
-            diagnostics.append(Diagnostic("Reporting", "unreadable-log",
-                                          f"Cannot inspect {source} log: {error}", path))
-            continue
-        # These package messages already have structured records above.
-        text = re.sub(r"^Warning: Readme for (?:audio|MIDI) directories.*$", "", text, flags=re.M)
-        diagnostics.extend(parse_tool_warnings(text, source, path))
-    if not isinstance(ui, _JobUI):
-        with _output_block(ui):
-            _report_warnings(ui, cfg, job, diagnostics)
-    return _warning_count(diagnostics)
-
-
 def step_lualatex_convergence(
     ui: UI, cfg: Config, job: Job, basename: str, env: dict[str, str], last_tex_log: Path, step: int,
+    *, diagnostics: JobDiagnostics | None = None,
 ) -> tuple[Path, int]:
     """Settle explicit reference/index requests and MULTIKEY resources before publication.
 
@@ -1554,7 +1418,8 @@ def step_lualatex_convergence(
         pass_no = 4 + extra
         ui.info_line(f"{ui.fmt_doc(job)} Rerunning LuaLaTeX pass {pass_no} "
                      "to settle references/resources")
-        last_tex_log, step = step_lualatex_pass(ui, cfg, job, basename, env, step, pass_no, False)
+        last_tex_log, step = step_lualatex_pass(ui, cfg, job, basename, env, step, pass_no, False,
+                                              diagnostics=diagnostics)
     raise AssertionError("Unreachable LuaLaTeX convergence state")
 
 
@@ -1562,6 +1427,7 @@ def step_lualatex_convergence(
 def step_multikey_ranges(
     ui: UI, cfg: Config, job: Job, basename: str, ordinary_job: Job | None, step: int,
     inventory: RunInventory, staged: list[JobRecord], ordinary_json: frozenset[str] = frozenset(),
+    *, emit: Callable[[Diagnostic], None],
 ) -> tuple[Path | None, int, tuple[Path, Path] | None]:
     """Write a validated range family and stage its receipt and JSON replacement.
 
@@ -1630,8 +1496,8 @@ def step_multikey_ranges(
         # Retained debug builds may contain old staged ranges; never reuse them.
         safe_rm_tree(job.compile_dir / "ranges")
         def range_warning(message):
-            ui.warning_line(f"{ui.fmt_doc(job)} {message}", source="Packaging",
-                            category="oversized-range", log_path=log_path)
+            emit(Diagnostic("Packaging", "oversized-range", message, log_path,
+                            phase="packaging", tool="multikey-ranges"))
 
         staged_index = stage_ranges_in_subprocess(
             job.compile_dir / f"{basename}.pdf", canonical, manifest_path,
@@ -1675,7 +1541,7 @@ def _logged_stage(ui, cfg, job, stage, /, *args, **kwargs):
         die_log(ui, cfg, job, cwd=job.compile_dir, message=str(error), log_path=error.log_path)
 
 
-def _publish_ordinary_pdf(ui, cfg, job, input_tex, produced_pdf, dst_pdf):
+def _publish_ordinary_pdf(cfg, job, input_tex, produced_pdf, dst_pdf, *, emit):
     """Publish the sidecar before atomically replacing the viewer's PDF."""
     sidecar = dst_pdf.with_suffix(".synctex.gz")
     fd, temporary = tempfile.mkstemp(dir=dst_pdf.parent)
@@ -1694,7 +1560,8 @@ def _publish_ordinary_pdf(ui, cfg, job, input_tex, produced_pdf, dst_pdf):
                     host_root=cfg.runtime.project_paths.host_project_root,
                 )
             except (OSError, ValueError, EOFError) as error:
-                ui.warning_line(f"{ui.fmt_doc(job)} SyncTeX unavailable: {error}", category="synctex")
+                emit(Diagnostic("Compiler", "synctex", f"SyncTeX unavailable: {error}",
+                                phase="publication", tool="synctex"))
         try:
             os.replace(temporary, dst_pdf)
         except OSError:
@@ -1742,12 +1609,12 @@ class _PreparedCompilation:
     processed_tex: Path
     env: dict[str, str]
     db_include_paths: list[Path]
-    lilypond_log: Path
     next_step: int
     scores: ScoreBatch | None
 
 
-def _compile_one_job(ui, assets, cfg, job, staged: list[JobRecord]) -> CompilationResult | _PreparedCompilation:
+def _compile_one_job(ui, assets, cfg, job, staged: list[JobRecord],
+                     *, diagnostics: JobDiagnostics) -> CompilationResult | _PreparedCompilation:
     """Prepare and draft under the caller's lease; finish immediately without score work."""
     cwd = job.compile_dir
     prepare_compile_dir(ui=ui, assets=assets, cfg=cfg, job=job)
@@ -1762,9 +1629,10 @@ def _compile_one_job(ui, assets, cfg, job, staged: list[JobRecord]) -> Compilati
             path = cwd / _JOB_ULSBS_ASSETS_DIRNAME / "ly" / asset
             write_text(path, read_text(path) + '\n\\include "ulsbs-score-boundaries.ily"\n')
 
-    processed_tex, lp_log, step = _logged_stage(
+    processed_tex, _, step = _logged_stage(
         ui, cfg, job, step_lilypond_book, ui=ui, job=job, input_tex=input_tex, env=env,
         lp_include_args=lp_include_args, step=1, synctex=cfg.synctex and not job.multikey,
+        diagnostics=diagnostics,
     )
     basename = processed_tex.stem
     ensure_dir(cfg.runtime.project_paths.result_dir / job.edition.primary.parent)
@@ -1780,44 +1648,36 @@ def _compile_one_job(ui, assets, cfg, job, staged: list[JobRecord]) -> Compilati
             (cwd / (basename + suffix)).unlink(missing_ok=True)
 
     _, step = _logged_stage(ui, cfg, job, step_lualatex_pass, ui, cfg, job, basename, env, step,
-                            pass_no=1, draftmode=True)
+                            pass_no=1, draftmode=True, diagnostics=diagnostics)
     scores = None
     if score_sources is not None:
         from .lilypond_scores import prepare_score_batch
 
         with measure("scores.generate"):
             scores = prepare_score_batch(
-                ui, job, basename, score_sources, env, lp_include_args, verbose=cfg.verbose)
+                ui, job, basename, score_sources, env, lp_include_args, verbose=cfg.verbose,
+                emit=diagnostics.records.append)
     elif not job.multikey and (cwd / (basename + ".ulsbs-selection-scores.json")).is_file():
         from .lilypond_scores import prepare_selection_score_batch
 
         with measure("scores.generate"):
-            scores = prepare_selection_score_batch(ui, job, basename, env, lp_include_args)
+            scores = prepare_selection_score_batch(ui, job, basename, env, lp_include_args,
+                                                   emit=diagnostics.records.append)
 
-    prepared = _PreparedCompilation(input_tex, processed_tex, env, db_include_paths,
-                                    lp_log, step, scores)
-    return prepared if scores is not None else _finish_compilation(ui, assets, cfg, job, prepared, staged)
+    prepared = _PreparedCompilation(input_tex, processed_tex, env, db_include_paths, step, scores)
+    return prepared if scores is not None else _finish_compilation(
+        ui, assets, cfg, job, prepared, staged, diagnostics=diagnostics)
 
 
-def _assemble_supplemental_scores(ui, job, scores: ScoreBatch) -> None:
+def _assemble_supplemental_scores(job, scores: ScoreBatch, diagnostics: JobDiagnostics) -> None:
     """Install completed bindings before full TeX passes and track accepted engraving logs."""
     with measure("scores.generate"):
-        scores.assemble()
-    if isinstance(ui, _JobUI):
-        results_path = scores.results_path
-        try:
-            score_results = json.loads(read_text(results_path))
-            for score in score_results["scores"]:
-                for offset in score["offsets"]:
-                    if offset["status"] == "transposed" and offset["attempts"]:
-                        _track_log(ui, job.compile_dir / offset["attempts"][-1]["log"], "LilyPond")
-        except (OSError, ValueError, KeyError, TypeError) as error:
-            ui.warning_line(f"Cannot inspect supplemental score diagnostics: {error}",
-                            source="Reporting", category="score-logs", log_path=results_path)
+        for path in scores.assemble():
+            diagnostics.track(ToolLog(path, "LilyPond", "supplemental-scores", "lilypond", job.compile_dir))
 
 
 def _finish_compilation(ui, assets, cfg, job, prepared: _PreparedCompilation,
-                        staged: list[JobRecord]) -> CompilationResult:
+                        staged: list[JobRecord], *, diagnostics: JobDiagnostics) -> CompilationResult:
     """Run full TeX passes and exports; leave multikey masters private for packaging."""
     basename = prepared.processed_tex.stem
     cwd = job.compile_dir
@@ -1825,36 +1685,38 @@ def _finish_compilation(ui, assets, cfg, job, prepared: _PreparedCompilation,
     # Pass 2 allocates image objects; pass 3 resolves those aux references.
     for pass_no in (2, 3):
         last_tex_log, step = _logged_stage(ui, cfg, job, step_lualatex_pass, ui, cfg, job,
-                                          basename, env, step, pass_no=pass_no, draftmode=False)
+                                          basename, env, step, pass_no=pass_no, draftmode=False,
+                                          diagnostics=diagnostics)
 
     produced_pdf = cwd / f"{basename}.pdf"
     if not produced_pdf.exists():
         die_log(ui, cfg, job, cwd=cwd, message="Expected PDF not produced by lualatex.", log_path=last_tex_log)
-    last_tex_log, step = _logged_stage(ui, cfg, job, step_lualatex_convergence, ui, cfg, job,
-                                      basename, env, last_tex_log, step)
+    _, step = _logged_stage(ui, cfg, job, step_lualatex_convergence, ui, cfg, job,
+                            basename, env, last_tex_log, step, diagnostics=diagnostics)
     step = _logged_stage(ui, cfg, job, step_pdf_fonts, ui, cfg, job, basename, step)
 
     outputs = job.outputs(cfg.output_options)
     if outputs.pdf is not None:
         dst_pdf = cfg.runtime.project_paths.result_dir / outputs.pdf
-        _publish_ordinary_pdf(ui, cfg, job, prepared.input_tex, produced_pdf, dst_pdf)
+        _publish_ordinary_pdf(cfg, job, prepared.input_tex, produced_pdf, dst_pdf, emit=diagnostics.records.append)
         staged.append(Artifact(ArtifactKind.PDF, outputs.pdf.name))
 
-    step = _logged_stage(ui, cfg, job, step_context_printouts, ui, cfg, job, basename, env, step, staged)
-    step = _logged_stage(ui, cfg, job, step_coverimage_extraction, ui, cfg, job, basename, env, step, staged)
+    step = _logged_stage(ui, cfg, job, step_context_printouts, ui, cfg, job, basename, env, step, staged,
+                         diagnostics=diagnostics)
+    step = _logged_stage(ui, cfg, job, step_coverimage_extraction, ui, cfg, job, basename, env, step, staged,
+                         diagnostics=diagnostics)
     song_db, step = _logged_stage(
         ui, cfg, job, step_build_song_db, ui=ui, cfg=cfg, job=job,
         processed_tex=prepared.processed_tex, include_paths=prepared.db_include_paths, step=step,
+        emit=diagnostics.records.append,
     )
     # Media export updates file paths in the database, so JSON must follow it.
     step = _logged_stage(ui, cfg, job, step_midi_audio, ui=ui, assets=assets, cfg=cfg, job=job,
-                         processed_tex=prepared.processed_tex, db=song_db, step=step, staged=staged)
+                         processed_tex=prepared.processed_tex, db=song_db, step=step, staged=staged,
+                         diagnostics=diagnostics)
     step = _logged_stage(ui, cfg, job, step_write_song_db_json, ui=ui, cfg=cfg, job=job,
                          processed_tex=prepared.processed_tex, db=song_db, step=step, staged=staged)
 
-    warn_count = analyze_warnings(ui, cfg, job, lilypond_log=prepared.lilypond_log, last_lualatex_log=last_tex_log)
-    if isinstance(ui, _JobUI):
-        ui.analyzed = True
     if job.multikey:
         ui.info_line(f"{ui.fmt_doc(job)} Compilation complete; awaiting MULTIKEY range packaging.")
     else:
@@ -1866,7 +1728,7 @@ def _finish_compilation(ui, assets, cfg, job, prepared: _PreparedCompilation,
             json_sha256=(file_sha256(cwd / outputs.metadata.name)
                          if outputs.metadata is not None and song_db is not None else None),
         ))
-    return CompilationResult(warning_count=warn_count, next_step=step)
+    return CompilationResult(warning_count=0, next_step=step)
 
 
 @dataclass
@@ -1879,7 +1741,7 @@ class _PendingCompilation:
 
     prepared: _PreparedCompilation
     lease: JobLock | None
-    ui: _JobUI
+    diagnostics: JobDiagnostics
     timings: Timings
     started: float
 
@@ -1921,7 +1783,7 @@ class _SupplementalRun:
             if report is None:
                 continue
             child_timings, diagnostics = report
-            self.pending.ui.diagnostics.extend(diagnostics)
+            self.pending.diagnostics.records.extend(diagnostics)
             for name, stage in child_timings.stages.items():
                 target = timings.stages.setdefault(name, {"calls": 0, "elapsed_seconds": 0.0, "failures": 0})
                 for key, value in stage.items():
@@ -1942,7 +1804,8 @@ def compile_one_job(ui: UI, assets: EngineAssets, cfg: Config, job: Job,
                     inventory: RunInventory) -> CompilationResult:
     """Run chains serially; the calling thread owns the ordinary inventory decision."""
     staged: list[JobRecord] = []
-    result = _advance_compilation(ui, assets, cfg, job, staged)
+    with dispatch_library_warnings():
+        result = _advance_compilation(ui, assets, cfg, job, staged)
     if not job.multikey:
         try:
             _commit_job_output(inventory, staged, result)
@@ -1972,7 +1835,8 @@ def _write_compile_timings(job, timings, status):
 def _advance_compilation(ui, assets, cfg, job, staged, *, defer_scores=False, supplemental=None):
     """Run a parent phase with fresh thread-local scopes and explicit lease ownership."""
     pending = supplemental.pending if supplemental else None
-    worker_ui = pending.ui if pending else _JobUI(ui, job)
+    diagnostics = pending.diagnostics if pending else JobDiagnostics()
+    emit = diagnostics.records.append
     timings = pending.timings if pending else Timings()
     status = "interrupted"
     handoff = None
@@ -1980,13 +1844,13 @@ def _advance_compilation(ui, assets, cfg, job, staged, *, defer_scores=False, su
     with ExitStack() as lease_scope:
         lease_scope.callback(lease.release)
         try:
-            with _capture_library_warnings(worker_ui), collect(timings):
+            with capture_library_warnings(emit, "resume" if pending else "compile"), collect(timings):
                 try:
                     with measure("job.compile"):
                         if pending is None:
-                            _announce_compilation(worker_ui, cfg, job)
+                            _announce_compilation(ui, cfg, job)
                             lease.acquire(owner=getattr(cfg.runtime, "unique_id", None))
-                            result = _compile_one_job(worker_ui, assets, cfg, job, staged)
+                            result = _compile_one_job(ui, assets, cfg, job, staged, diagnostics=diagnostics)
                         else:
                             supplemental.merge_reports(failed=supplemental.error is not None)
                             if supplemental.error is not None:
@@ -1996,23 +1860,29 @@ def _advance_compilation(ui, assets, cfg, job, staged, *, defer_scores=False, su
                         if isinstance(result, _PreparedCompilation):
                             if defer_scores:
                                 status = "suspended"
-                                handoff = _PendingCompilation(result, lease, worker_ui, timings, time.perf_counter())
+                                handoff = _PendingCompilation(result, lease, diagnostics, timings, time.perf_counter())
                             else:
                                 scores = result.scores
                                 assert scores is not None
                                 if pending is None:
                                     with measure("scores.generate"):
                                         for chain in scores.chains:
-                                            chain()
-                                _assemble_supplemental_scores(worker_ui, job, scores)
-                                result = _finish_compilation(worker_ui, assets, cfg, job, result, staged)
+                                            with capture_library_warnings(emit, "supplemental-scores"):
+                                                chain()
+                                _assemble_supplemental_scores(job, scores, diagnostics)
+                                result = _finish_compilation(ui, assets, cfg, job, result, staged,
+                                                             diagnostics=diagnostics)
+                        if handoff is None:
+                            with measure("diagnostics.analyze"):
+                                diagnostics.collect_logs()
                 except Exception as error:
-                    lease_scope.close()
                     status = "failed"
-                    if not worker_ui.analyzed:
-                        analyze_warnings(worker_ui, cfg, job, None, worker_ui.last_tex_log)
+                    with measure("diagnostics.analyze"):
+                        diagnostics.collect_logs()
                     failure = error if isinstance(error, CompileError) else CompileError(str(error))
-                    failure.diagnostics = tuple(worker_ui.diagnostics)
+                    _failure_evidence(cfg, job, failure)
+                    lease_scope.close()
+                    failure.diagnostics = tuple(diagnostics.records)
                     write_diagnostic_report(cfg, job, failure.diagnostics, "failed", error=failure)
                     if failure is error:
                         raise
@@ -2021,8 +1891,8 @@ def _advance_compilation(ui, assets, cfg, job, staged, *, defer_scores=False, su
                 if handoff is None:
                     lease_scope.close()
                     assert isinstance(result, CompilationResult)
-                    result = replace(result, diagnostics=tuple(worker_ui.diagnostics), timings=timings,
-                                     warning_count=_warning_count(worker_ui.diagnostics))
+                    result = replace(result, diagnostics=tuple(diagnostics.records), timings=timings,
+                                     warning_count=warning_count(diagnostics.records))
                     status = "compiled" if job.multikey else "success"
                     if not job.multikey:
                         write_diagnostic_report(cfg, job, result.diagnostics, "success")
@@ -2076,30 +1946,26 @@ def _finish_multikey_job(
     sources are skipped, not additional warnings. Packaging failures retain
     compilation diagnostics and release the lock before reaching the coordinator.
     """
-    worker_ui = _JobUI(ui, job, compilation.diagnostics)
-    with _capture_library_warnings(worker_ui):
+    records = list(compilation.diagnostics)
+    with capture_library_warnings(records.append, "packaging"):
         lock = JobLock(job.compile_dir)
         lock.acquire(owner=getattr(cfg.runtime, "unique_id", None))
         try:
             try:
                 output, _, metadata = step_multikey_ranges(
-                    worker_ui, cfg, job, build_job_basename(job), ordinary_job, compilation.next_step,
-                    inventory, staged, ordinary_json,
+                    ui, cfg, job, build_job_basename(job), ordinary_job, compilation.next_step,
+                    inventory, staged, ordinary_json, emit=records.append,
                 )
-                diagnostics = tuple(worker_ui.diagnostics)
-                count = compilation.warning_count + _warning_count(diagnostics[len(compilation.diagnostics):])
+                diagnostics = tuple(records)
+                count = compilation.warning_count + warning_count(diagnostics[len(compilation.diagnostics):])
                 write_diagnostic_report(cfg, job, diagnostics, "skipped" if output is None else "success")
             except Exception as error:
                 failure = error if isinstance(error, CompileError) else CompileError(str(error))
-                failure.diagnostics = tuple(worker_ui.diagnostics)
+                failure.diagnostics = tuple(records)
                 write_diagnostic_report(cfg, job, failure.diagnostics, "failed", error=failure)
                 if failure is error:
                     raise
                 raise failure from error
-            if output is None:
-                with _output_block(ui):
-                    _report_warnings(ui, cfg, job, diagnostics, show_logs=not cfg.clean_temp)
-                    ui.noexec_line(f"{ui.fmt_doc(job)} Multikey companion skipped: source disables PDF layers")
             return PackagingResult(count, diagnostics, skipped=output is None, metadata=metadata)
         finally:
             lock.release()
@@ -2131,23 +1997,23 @@ def _commit_job_output(inventory: RunInventory, staged: list[JobRecord],
 def _report_committed_job(ui, cfg, job, diagnostics, timings):
     """Announce success only after the outcome and its inventory agree."""
     if timings is not None:
-        _report_success(ui, cfg, job, diagnostics,
-                        elapsed_seconds=timings.seconds("job.compile", "job.packaging"))
+        report_job_success(ui, cfg, job, diagnostics,
+                           elapsed_seconds=timings.seconds("job.compile", "job.packaging"))
 
 
-def _run_score_chain(chain, ui, job):
+def _run_score_chain(chain):
     """Execute a quiet chain with private diagnostics/timings for parent assembly."""
-    child_ui = _JobUI(ui, job)
+    records: list[Diagnostic] = []
     timings = Timings()
-    with _capture_library_warnings(child_ui), collect(timings):
+    with capture_library_warnings(records.append, "supplemental-scores"), collect(timings):
         try:
             if ABORT_EVENT.is_set():
                 raise KeyboardInterrupt()
             chain()
         except BaseException as error:
-            error._ulsbs_child_data = (timings, tuple(child_ui.diagnostics))
+            error._ulsbs_child_data = (timings, tuple(records))
             raise
-    return timings, tuple(child_ui.diagnostics)
+    return timings, tuple(records)
 
 
 @dataclass(frozen=True)
@@ -2157,11 +2023,11 @@ class _SupplementalTask:
     batch: _SupplementalRun
     index: int
 
-    def run(self, ui: UI) -> _ChainReport:
+    def run(self) -> _ChainReport:
         """Run only this chain, with private worker diagnostics and timings."""
         scores = self.batch.pending.prepared.scores
         assert scores is not None
-        return _run_score_chain(scores.chains[self.index], ui, self.batch.job)
+        return _run_score_chain(scores.chains[self.index])
 
     def collect(self, future):
         """Store diagnostics even from a failed chain; propagate the exception."""
@@ -2179,43 +2045,6 @@ class _Package:
     job: Job
     ordinary: Job
     compilation: CompilationResult
-
-
-def _report_failure(ui, cfg, failure, seen):
-    excerpt = ""
-    location = None
-    if failure.log_path is not None:
-        try:
-            text = read_text(failure.log_path)
-            # Warnings are rendered from the authoritative final-pass collector,
-            # never from an arbitrary error-tail (e.g. lilypond-book preflight).
-            error_text = strip_tex_warnings(text)
-            lines = error_text.splitlines()
-            # Only a concrete source diagnostic can establish a shared failure.
-            location = _tex_error_location(error_text, failure.job)
-            signature = (failure.job.doc_tex_abs, location) if location else None
-            if not cfg.verbose and signature is not None and signature in seen:
-                source, line, message = location
-                excerpt = (f"Same source error as {ui.fmt_doc(seen[signature])}: "
-                           f"{_diagnostic_path(source, cfg)}:{line}: {message}")
-            else:
-                if signature is not None:
-                    seen[signature] = failure.job
-                if cfg.max_log_lines > 0:
-                    excerpt = "\n".join(lines[-cfg.max_log_lines:])
-        except OSError as error:
-            excerpt = f"Could not read error log: {error}"
-    with _output_block(ui):
-        _report_warnings(ui, cfg, failure.job, failure.diagnostics)
-        ui.fail_line(f"{ui.fmt_doc(failure.job)} {failure.reason}")
-        if location is not None:
-            source, line, message = location
-            ui.space_line(_host_text(message, cfg))
-            ui.see_line(f"{_diagnostic_path(source, cfg)}:{line}")
-        if failure.log_path is not None and failure.log_path.exists():
-            ui.see_line(_diagnostic_path(failure.log_path, cfg))
-        if excerpt:
-            ui.space_line(excerpt)
 
 
 def run_jobs_parallel(
@@ -2271,14 +2100,15 @@ def run_jobs_parallel(
         diagnostics = tuple(getattr(error, "diagnostics", ()))
         if not diagnostics and job in compiled:
             diagnostics = compiled[job].diagnostics
-        failure = JobFailure(job, reason, diagnostics, getattr(error, "log_path", None), blocked)
         if job not in failed or (not blocked and any(f.job == job and f.blocked for f in failures)):
+            evidence = _failure_evidence(cfg, job, error) if error is not None else None
+            failure = JobFailure(job, reason, diagnostics, getattr(error, "log_path", None), blocked, evidence)
             failed.add(job)
             failures[:] = [item for item in failures if item.job != job]
             failures.append(failure)
             write_diagnostic_report(cfg, job, diagnostics, "blocked" if blocked else "failed", error=error)
             if not blocked:
-                _report_failure(ui, cfg, failure, seen_errors)
+                report_job_failure(ui, cfg, failure, seen_errors)
 
     def handle_sigint(signum, frame):
         """Request cooperative job cancellation without raising in the signal handler."""
@@ -2288,21 +2118,7 @@ def run_jobs_parallel(
     old_int = signal.signal(signal.SIGINT, handle_sigint)
 
     try:
-        # Install one run-wide dispatcher, not competing process-global warning
-        # contexts in individual threads. Attribution is worker-context local.
-        with warnings.catch_warnings(), cf.ThreadPoolExecutor(max_workers=cfg.max_parallel) as ex:
-            original_showwarning = warnings.showwarning
-
-            def showwarning(message, category, filename, lineno, file=None, line=None):
-                worker_ui = _active_job_ui.get()
-                if worker_ui is None:
-                    original_showwarning(message, category, filename, lineno, file, line)
-                else:
-                    worker_ui.warning_line(f"{message} ({filename}:{lineno})",
-                                           source="Python", category=category.__name__)
-
-            warnings.showwarning = showwarning
-            warnings.simplefilter("always")
+        with dispatch_library_warnings(), cf.ThreadPoolExecutor(max_workers=cfg.max_parallel) as ex:
             # Admit only runnable work, never a whole executor backlog. Finish
             # started parents first: FIFO continuations, FIFO children, then FIFO
             # new books. Each parent has one finite child batch, so priority work
@@ -2318,7 +2134,7 @@ def run_jobs_parallel(
                     item = lane.popleft()
                     if isinstance(item, _SupplementalTask):
                         job = item.batch.job
-                        function, args = item.run, (ui,)
+                        function, args = item.run, ()
                     elif isinstance(item, _SupplementalRun):
                         job = item.job
                         function, args = _resume_compilation, (ui, assets, cfg, job, item, staged[job])
@@ -2405,7 +2221,11 @@ def run_jobs_parallel(
                         if isinstance(item, _SupplementalRun):
                             supplemental.pop(job)
                         if isinstance(item, _Package):
-                            if not result.skipped:
+                            if result.skipped:
+                                with _output_block(ui):
+                                    report_job_diagnostics(ui, cfg, job, result.diagnostics, show_logs=not cfg.clean_temp)
+                                    ui.noexec_line(f"{ui.fmt_doc(job)} Multikey companion skipped: source disables PDF layers")
+                            else:
                                 _report_committed_job(ui, cfg, job, result.diagnostics, item.compilation.timings)
                             successes.append(JobSuccess(job, result.warning_count,
                                                         result.diagnostics, result.skipped))
@@ -2462,7 +2282,7 @@ def run_jobs_parallel(
     for failure in sorted((item for item in failures if item.blocked),
                           key=lambda item: build_job_basename(item.job)):
         with _output_block(ui):
-            _report_warnings(ui, cfg, failure.job, failure.diagnostics)
+            report_job_diagnostics(ui, cfg, failure.job, failure.diagnostics)
             ui.noexec_line(f"BLOCKED {ui.fmt_doc(failure.job)}: {failure.reason}")
 
     return ParallelRunResult(

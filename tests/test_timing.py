@@ -116,12 +116,13 @@ class EditionTimingTests(unittest.TestCase):
 
     def test_ordinary_success_reports_measured_compilation_duration(self):
         with patch.object(pipeline, "_compile_one_job", return_value=pipeline.CompilationResult(0, 5)), \
-                patch.object(pipeline, "_report_success") as success, \
+                patch.object(pipeline, "report_job_success") as success, \
                 patch.object(pipeline, "write_diagnostic_report"), \
-                patch.object(timing.time, "perf_counter", side_effect=[10, 22.34]):
+                patch.object(timing.time, "perf_counter", side_effect=[10, 20, 21, 22.34]):
             result = pipeline.compile_one_job(self.ui, Mock(), self.cfg, self.job, self.inventory)
         self.assertAlmostEqual(success.call_args.kwargs["elapsed_seconds"], 12.34)
         self.assertAlmostEqual(result.timings.seconds("job.compile"), 12.34)
+        self.assertAlmostEqual(result.timings.seconds("diagnostics.analyze"), 1.0)
         self.assertEqual(self.report()["status"], "success")
 
     def test_multikey_duration_sums_compilation_and_packaging_not_idle_time(self):
@@ -130,7 +131,7 @@ class EditionTimingTests(unittest.TestCase):
         timings.add("job.compile", 12.34)
         compilation = pipeline.CompilationResult(0, 5, timings=timings)
         with patch.object(pipeline, "_finish_multikey_job", return_value=pipeline.PackagingResult(0)), \
-                patch.object(pipeline, "_report_success") as success, \
+                patch.object(pipeline, "report_job_success") as success, \
                 patch.object(timing.time, "perf_counter", side_effect=[100, 102.5]):
             package = pipeline.finish_multikey_job(self.ui, self.cfg, job, self.job, compilation, self.inventory, [])
             success.assert_not_called()
@@ -145,7 +146,6 @@ class EditionTimingTests(unittest.TestCase):
                               (KeyboardInterrupt(), "interrupted")):
             with self.subTest(status=status), \
                     patch.object(pipeline, "_compile_one_job", side_effect=error), \
-                    patch.object(pipeline, "analyze_warnings"), \
                     patch.object(pipeline, "write_diagnostic_report"):
                 with self.assertRaises(type(error)):
                     pipeline.compile_one_job(self.ui, Mock(), self.cfg, self.job, self.inventory)
@@ -156,7 +156,7 @@ class EditionTimingTests(unittest.TestCase):
     def test_skipped_packaging_does_not_report_success(self):
         with patch.object(pipeline, "_finish_multikey_job",
                           return_value=pipeline.PackagingResult(0, skipped=True)), \
-                patch.object(pipeline, "_report_success") as success:
+                patch.object(pipeline, "report_job_success") as success:
             pipeline.finish_multikey_job(self.ui, self.cfg, self.job, self.job,
                                          pipeline.CompilationResult(0, 5), self.inventory, [])
         success.assert_not_called()

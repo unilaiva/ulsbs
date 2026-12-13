@@ -280,7 +280,7 @@ class PartialDeploymentTests(unittest.TestCase):
     def test_failed_ordinary_pdf_is_not_inventoried_or_deployed(self) -> None:
         failed, successful = self.job("failed"), self.job("successful")
 
-        def compile_job(ui, assets, cfg, job, staged):
+        def compile_job(ui, assets, cfg, job, staged, *, diagnostics):
             self.artifact(ArtifactKind.PDF, f"{job.doc_stem}.pdf", staged=staged)
             if job == failed:
                 raise pipeline.CompileError("failure after publishing PDF")
@@ -299,7 +299,7 @@ class PartialDeploymentTests(unittest.TestCase):
     def test_failed_supplemental_step_excludes_all_outputs_of_that_job(self) -> None:
         failed, successful = self.job("supplemental"), self.job("independent")
 
-        def compile_job(ui, assets, cfg, job, staged):
+        def compile_job(ui, assets, cfg, job, staged, *, diagnostics):
             self.artifact(ArtifactKind.PDF, f"{job.doc_stem}.pdf", staged=staged)
             if job == failed:
                 self.artifact(ArtifactKind.JSON, "supplemental.json", "json", staged=staged)
@@ -323,7 +323,7 @@ class PartialDeploymentTests(unittest.TestCase):
         range_name = "book_MULTIKEY_RANGE_1-2.pdf"
         index_name = "book_MULTIKEY_RANGES.json"
 
-        def compile_job(ui, assets, cfg, job, staged):
+        def compile_job(ui, assets, cfg, job, staged, *, diagnostics):
             threads[job] = get_ident()
             self.artifact(ArtifactKind.PDF, provisional if job.multikey else "book.pdf", staged=staged)
             return pipeline.CompilationResult(1, 8)
@@ -375,9 +375,9 @@ class PartialDeploymentTests(unittest.TestCase):
     def test_successful_packaging_uses_packaging_result_and_commits_pending(self) -> None:
         ordinary, companion = self.job("book"), self.job("book", multikey=True)
 
-        def compile_job(ui, assets, cfg, job, staged):
+        def compile_job(ui, assets, cfg, job, staged, *, diagnostics):
             self.artifact(ArtifactKind.PDF, "companion.pdf" if job.multikey else "book.pdf", staged=staged)
-            ui.warning_line("Font warning", source="TeX", category="fonts")
+            diagnostics.records.append(Diagnostic("TeX", "fonts", "Font warning"))
             return pipeline.CompilationResult(1, 8)
 
         def finish_job(ui, cfg, job, source, compilation, inventory, staged, ordinary_json):
@@ -406,7 +406,7 @@ class PartialDeploymentTests(unittest.TestCase):
             with self.subTest(companion_first=companion_first):
                 self.inventory = self.new_inventory(f"blocked-{companion_first}")
 
-                def compile_job(ui, assets, cfg, job, staged):
+                def compile_job(ui, assets, cfg, job, staged, *, diagnostics):
                     self.artifact(ArtifactKind.PDF, build_job_basename(job) + ".pdf", staged=staged)
                     if job == ordinary:
                         raise pipeline.CompileError("ordinary failed")
@@ -447,7 +447,7 @@ class PartialDeploymentTests(unittest.TestCase):
             if Artifact(ArtifactKind.PDF, "successful.pdf") in records:
                 committed.set()
 
-        def compile_job(ui, assets, cfg, job, staged):
+        def compile_job(ui, assets, cfg, job, staged, *, diagnostics):
             self.artifact(ArtifactKind.PDF, job.doc_stem + ".pdf", staged=staged)
             if job == interrupted:
                 self.assertTrue(committed.wait(timeout=5))

@@ -100,7 +100,8 @@ class PackagePublicationTests(unittest.TestCase):
                       runtime=SimpleNamespace(project_paths=SimpleNamespace(result_dir=result_dir)))
         staged = []
         with self.assertRaisesRegex(pipeline.CompileError, "Ordinary PDF no longer matches"):
-            pipeline.step_multikey_ranges(Mock(), cfg, companion, self.master.stem, ordinary, 1, inventory, staged)
+            pipeline.step_multikey_ranges(Mock(), cfg, companion, self.master.stem, ordinary, 1, inventory, staged,
+                                          emit=Mock())
         self.assertFalse(list((result_dir / "multikey").glob("*")))
         self.assertEqual(metadata.read_bytes(), original_metadata)
         self.assertEqual(inventory.path.read_bytes(), ordinary_inventory)
@@ -110,14 +111,15 @@ class PackagePublicationTests(unittest.TestCase):
         shutil.copyfile(self.canonical, canonical)
         metadata.write_text('{"book_info": {"title": "Run B"}}')
         with self.assertRaisesRegex(pipeline.CompileError, "Ordinary JSON no longer matches"):
-            pipeline.step_multikey_ranges(Mock(), cfg, companion, self.master.stem, ordinary, 1, inventory, staged)
+            pipeline.step_multikey_ranges(Mock(), cfg, companion, self.master.stem, ordinary, 1, inventory, staged,
+                                          emit=Mock())
         self.assertFalse(list((result_dir / "multikey").glob("*")))
         self.assertEqual(inventory.path.read_bytes(), ordinary_inventory)
         self.assertEqual(staged, [])
 
         metadata.write_bytes(original_metadata)
         index, _, deferred = pipeline.step_multikey_ranges(
-            Mock(), cfg, companion, self.master.stem, ordinary, 1, inventory, staged,
+            Mock(), cfg, companion, self.master.stem, ordinary, 1, inventory, staged, emit=Mock(),
         )
         self.assertEqual(json.loads(index.read_text())["canonical"]["sha256"],
                          resultlist.file_sha256(self.canonical))

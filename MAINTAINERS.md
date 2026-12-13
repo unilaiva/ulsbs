@@ -87,6 +87,14 @@ Before distributing an engine change:
   mixed work and spare-capacity tails, quiet children, failure/interrupt boundaries
   and descendant-process cleanup. Compare genuine warm hits separately from warm
   builds that still engrave rejected retries, and inspect all twelve key outputs.
+- For [build diagnostics](ARCHITECTURE.md#build-diagnostics), emit a record or
+  register the tool invocation in its owning adapter; never recover the message
+  from a formatted UI line. Scope library warning attribution to the worker and
+  render final job records only at the terminal boundary. Run `test_diagnostics`,
+  `test_compiler_reporting`, `test_warning_log_lifecycle`, `test_ui`, and the
+  supplemental scheduler and staging checks. Use a disposable `--plain-output`
+  build to check separate warning/advisory counts, retained host paths after
+  temp cleanup, and a failed TeX build's clickable file/line link.
 - For inventory or publication changes, see [inventory ownership and failure
   semantics](ARCHITECTURE.md#inventory-ownership-and-failure-semantics). Run
   `test_resultlist_transactions`, `test_partial_deployment`, and `test_multikey_publish`

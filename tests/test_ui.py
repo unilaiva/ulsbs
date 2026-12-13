@@ -11,12 +11,109 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
 from ulsbs import cli, container, ui
 from ulsbs.config import Config
+from ulsbs.diagnostics import Diagnostic
+
+
+class JobReportingTests(unittest.TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        self.log = root / "final.log"
+        self.log.write_text("Not the captured evidence\n", encoding="utf-8")
+        (root / "book_DIAGNOSTICS.json").touch()
+        self.paths = SimpleNamespace(project_root=root, host_project_root=Path("/host/songbook"),
+                                     result_dir=root)
+        self.cfg = SimpleNamespace(verbose=False, clean_temp=False, max_log_lines=1,
+                                   runtime=SimpleNamespace(project_paths=self.paths))
+        self.job = SimpleNamespace(doc_tex_abs=root / "book.tex", multikey=False,
+                                   edition=SimpleNamespace(label_parts=("book", "default"),
+                                                           diagnostics="book_DIAGNOSTICS.json",
+                                                           primary="book.pdf"))
+        self.stdout, self.stderr = io.StringIO(), io.StringIO()
+        self.enterContext(patch.object(sys, "stdout", self.stdout))
+        self.enterContext(patch.object(sys, "stderr", self.stderr))
+        self.enterContext(patch.dict(os.environ, {"ULSBS_CLIUI_COLS": "120"}))
+        self.ui = ui.UI(use_colors=False, use_spinner=False)
+        self.diagnostics = (
+            Diagnostic("TeX", "layout", r"Overfull \hbox example", self.log, occurrences=2),
+            Diagnostic("TeX", "spacing", "Underfull example", self.log, occurrences=3,
+                       severity="advisory"),
+        )
+
+    def test_compact_success_keeps_warning_and_advisory_totals_separate(self):
+        ui.report_job_success(self.ui, self.cfg, self.job, self.diagnostics, elapsed_seconds=1.25)
+
+        self.assertEqual(self.stdout.getvalue(),
+                         "WARNING  [book:default] 2 warnings\n"
+                         "         TeX: 2 layout (2 overfull)\n"
+                         "INFO     [book:default] 3 spacing advisories (not counted as warnings)\n"
+                         "SEE      final.log\n"
+                         "SEE      book_DIAGNOSTICS.json\n"
+                         "SUCCESS  [book:default] Compilation successful in 1,25 s with 2 warnings!\n"
+                         "         -> book.pdf\n")
+        self.assertEqual(self.ui.run_diagnostics, [])
+        self.assertEqual(self.stderr.getvalue(), "")
+
+    def test_verbose_multikey_success_keeps_report_link_when_logs_are_cleaned(self):
+        self.cfg.verbose = self.cfg.clean_temp = self.job.multikey = True
+        self.job.edition.primary = "multikey/book_RANGES.json"
+        ui.report_job_success(self.ui, self.cfg, self.job, self.diagnostics, elapsed_seconds=1.25)
+
+        output = self.stdout.getvalue()
+        self.assertIn("TeX/layout: Overfull \\hbox example (2 occurrences)", output)
+        self.assertIn("TeX/spacing: Underfull example (3 occurrences)", output)
+        self.assertIn("Compilation and MULTIKEY packaging successful", output)
+        self.assertIn("-> multikey/book_RANGES.json", output)
+        self.assertIn("SEE      book_DIAGNOSTICS.json", output)
+        self.assertNotIn("final.log", output)
+
+    def test_failure_uses_captured_tail_and_links_shared_log_once(self):
+        evidence = SimpleNamespace(location=None, lines=("Earlier line", "Captured tail"), read_error=None)
+        failure = SimpleNamespace(job=self.job, reason="Failed", diagnostics=self.diagnostics,
+                                  log_path=self.log, evidence=evidence)
+        with patch.object(Path, "open", side_effect=AssertionError("unexpected file read")):
+            ui.report_job_failure(self.ui, self.cfg, failure, {})
+
+        output = self.stdout.getvalue()
+        self.assertEqual(output.count("SEE      final.log\n"), 1)
+        self.assertIn("Captured tail", output)
+        self.assertNotIn("Earlier line", output)
+        self.assertEqual(self.stderr.getvalue(), "FAIL     [book:default] Failed\n")
+
+    def test_failure_maps_source_detail_and_deduplicates_across_variants(self):
+        source = self.paths.project_root / "content/song.tex"
+        evidence = SimpleNamespace(location=(source, 42, f"Error in {source}"),
+                                   lines=("Captured tail",), read_error=None)
+        failure = SimpleNamespace(job=self.job, reason="Failed", diagnostics=(), log_path=None,
+                                  evidence=evidence)
+        seen = {}
+        ui.report_job_failure(self.ui, self.cfg, failure, seen)
+        failure.job = SimpleNamespace(doc_tex_abs=self.job.doc_tex_abs,
+                                      edition=SimpleNamespace(label_parts=("book", "lyric")))
+        ui.report_job_failure(self.ui, self.cfg, failure, seen)
+
+        output = self.stdout.getvalue()
+        self.assertEqual(output.count("Captured tail"), 1)
+        self.assertEqual(output.count("         Error in /host/songbook/content/song.tex\n"), 2)
+        self.assertEqual(output.count("SEE      content/song.tex:42\n"), 2)
+        self.assertIn("Same source error as [book:default]: content/song.tex:42:", output)
+
+    def test_failure_accepts_missing_evidence_and_displays_capture_errors_without_a_tail(self):
+        self.cfg.max_log_lines = 0
+        failure = SimpleNamespace(job=self.job, reason="Failed", diagnostics=(), log_path=None,
+                                  evidence=None)
+        ui.report_job_failure(self.ui, self.cfg, failure, {})
+        self.assertEqual(self.stdout.getvalue(), "")
+
+        failure.evidence = SimpleNamespace(location=None, lines=(), read_error="Bad log")
+        ui.report_job_failure(self.ui, self.cfg, failure, {})
+        self.assertEqual(self.stdout.getvalue(), "         Could not read error log: Bad log\n")
 
 
 class SpinnerOutputTests(unittest.TestCase):

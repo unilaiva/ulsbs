@@ -28,6 +28,7 @@ from unittest.mock import patch
 
 from ulsbs import pipeline, timing, util
 from ulsbs.config import Config
+from ulsbs.diagnostics import Diagnostic
 from ulsbs.jobs import Job, build_job_basename
 from ulsbs.lilypond_scores import ScoreBatch
 from ulsbs.lock import JobLock
@@ -145,7 +146,7 @@ class SupplementalSchedulerTests(unittest.TestCase):
                                        compile_dir=ordinary.compile_dir.with_name(owner + "-mk"))
                     failed = self.job(owner + "-failed")
 
-                    def compile_job(ui, assets, cfg, job, staged, *, failed=failed, multikey=multikey,
+                    def compile_job(ui, assets, cfg, job, staged, *, diagnostics, failed=failed, multikey=multikey,
                                     keep_temp=keep_temp, package_fails=package_fails):
                         self.assert_locked(job)
                         (job.compile_dir / "diagnostic.log").write_text("reproducible build state")
@@ -182,7 +183,7 @@ class SupplementalSchedulerTests(unittest.TestCase):
                       runtime=SimpleNamespace(**vars(self.cfg.runtime), unique_id="interrupted-run"))
         finished, interrupted = self.job("finished"), self.job("interrupted")
 
-        def compile_job(ui, assets, cfg, job, staged):
+        def compile_job(ui, assets, cfg, job, staged, *, diagnostics):
             self.assert_locked(job)
             (job.compile_dir / "build.log").write_text("tool output")
             staged.append(Artifact(ArtifactKind.PDF, f"{job.doc_stem}.pdf"))
@@ -200,19 +201,19 @@ class SupplementalSchedulerTests(unittest.TestCase):
         report = interrupted.compile_dir / (build_job_basename(interrupted) + ".ulsbs-timings.json")
         self.assertEqual(json.loads(report.read_text())["status"], "interrupted")
 
-    def draft(self, ui, job, chains, assemble=lambda: None, *, next_step=1):
+    def draft(self, job, chains, assemble=lambda: (), *, next_step=1):
         """Return realistic draft state without invoking TeX or LilyPond."""
         report = job.compile_dir / "scores.json"
 
         def finish_scores():
             self.assert_locked(job)
-            self.assertIs(pipeline._active_job_ui.get(), ui)
-            assemble()
+            logs = assemble()
             report.write_text('{"scores": []}')
+            return logs
 
         return pipeline._PreparedCompilation(
             job.doc_tex_abs, job.compile_dir / job.doc_tex_abs.name, {}, [],
-            job.compile_dir / "lilypond.log", next_step, ScoreBatch(tuple(chains), finish_scores, report),
+            next_step, ScoreBatch(tuple(chains), finish_scores, report),
         )
 
     def run_scheduler(self, jobs, stages, *, capacity=3, control=None):
@@ -247,7 +248,7 @@ class SupplementalSchedulerTests(unittest.TestCase):
                     super().release()
                     test.closed.add(job)
 
-        def finish(ui, assets, cfg, job, prepared, staged):
+        def finish(ui, assets, cfg, job, prepared, staged, *, diagnostics):
             self.assert_locked(job)
             staged.append(Artifact(ArtifactKind.PDF, f"{job.doc_stem}.pdf"))
             return pipeline.CompilationResult(0, prepared.next_step)
@@ -287,16 +288,15 @@ class SupplementalSchedulerTests(unittest.TestCase):
 
         draft_artifact = Artifact(ArtifactKind.JSON, "parent.json")
 
-        def stages(ui, assets, cfg, job, staged):
+        def stages(ui, assets, cfg, job, staged, *, diagnostics):
             with self.phase(job.doc_stem + ":initial"):
                 if job == parent:
-                    ui.warning_line("parent-only-warning")
+                    diagnostics.records.append(Diagnostic("Scheduler", "fixture", "parent-only-warning"))
                     staged.append(draft_artifact)
 
             def child():
                 with self.phase("child"):
                     self.assert_locked(parent)
-                    self.assertIsNot(pipeline._active_job_ui.get(), ui)
                     self.assertEqual(self.inventory.read().artifacts, ())
 
             def resume():
@@ -304,9 +304,10 @@ class SupplementalSchedulerTests(unittest.TestCase):
                     self.assert_locked(job)
                     if job == parent:
                         self.assertNotIn(draft_artifact, self.inventory.read().artifacts)
+                return ()
 
             if job in (parent, empty):
-                return self.draft(ui, job, (child,) if job == parent else (), resume, next_step=7)
+                return self.draft(job, (child,) if job == parent else (), resume, next_step=7)
             return pipeline.CompilationResult(0, 7)
 
         self.run_scheduler([parent, empty, normal], stages, capacity=1)
@@ -323,7 +324,7 @@ class SupplementalSchedulerTests(unittest.TestCase):
     def test_fifo_children_drain_then_fifo_normals_make_progress(self):
         jobs = [self.job("parent")] + [self.job(f"normal{i}") for i in range(8)]
 
-        def stages(ui, assets, cfg, job, staged):
+        def stages(ui, assets, cfg, job, staged, *, diagnostics):
             with self.phase(job.doc_stem):
                 pass
             if job == jobs[0]:
@@ -336,8 +337,9 @@ class SupplementalSchedulerTests(unittest.TestCase):
                 def resume():
                     with self.phase("parent:resume"):
                         pass
+                    return ()
 
-                return self.draft(ui, job, (child(i) for i in range(8)), resume)
+                return self.draft(job, (child(i) for i in range(8)), resume)
             return pipeline.CompilationResult(0, 1)
 
         self.run_scheduler(jobs, stages, capacity=1)
@@ -356,8 +358,9 @@ class SupplementalSchedulerTests(unittest.TestCase):
             with self.phase(name):
                 if name in gates:
                     self.wait(gates[name])
+            return ()
 
-        def stages(ui, assets, cfg, job, staged):
+        def stages(ui, assets, cfg, job, staged, *, diagnostics):
             name = job.doc_stem
             stage(name + ":initial")
             if name in ("a", "b"):
@@ -366,7 +369,7 @@ class SupplementalSchedulerTests(unittest.TestCase):
                         self.assert_locked(job)
                         stage(f"{name}:child{index}")
                     return run
-                return self.draft(ui, job, (child(i) for i in range(1 if name == "a" else 2)),
+                return self.draft(job, (child(i) for i in range(1 if name == "a" else 2)),
                                   lambda: stage(name + ":resume"))
             return pipeline.CompilationResult(0, 1)
 
@@ -395,7 +398,7 @@ class SupplementalSchedulerTests(unittest.TestCase):
         normals = self.gate()
         children = self.gate()
 
-        def stages(ui, assets, cfg, job, staged):
+        def stages(ui, assets, cfg, job, staged, *, diagnostics):
             with self.phase(job.doc_stem):
                 if job != jobs[0]:
                     self.wait(normals)
@@ -406,7 +409,7 @@ class SupplementalSchedulerTests(unittest.TestCase):
                             self.assert_locked(job)
                             self.wait(children)
                     return run
-                return self.draft(ui, job, (child(i) for i in range(6)))
+                return self.draft(job, (child(i) for i in range(6)))
             return pipeline.CompilationResult(0, 1)
 
         def control():
@@ -428,18 +431,19 @@ class SupplementalSchedulerTests(unittest.TestCase):
         completion = []
         original = pipeline._run_score_chain
 
-        def observed(chain, ui, job):
-            result = original(chain, ui, job)
+        def observed(chain):
+            result = original(chain)
             completion.append(chain.index)
             if chain.index == 1:
                 second_returned.set()
             return result
 
-        def stages(ui, assets, cfg, job, staged):
-            ui.warning_line(job.doc_stem + "-before")
+        def stages(ui, assets, cfg, job, staged, *, diagnostics):
+            diagnostics.records.append(Diagnostic("Scheduler", "fixture", job.doc_stem + "-before"))
 
             def after():
-                ui.warning_line(job.doc_stem + "-after")
+                diagnostics.records.append(Diagnostic("Scheduler", "fixture", job.doc_stem + "-after"))
+                return ()
 
             if job == parent:
                 def child(index):
@@ -452,7 +456,7 @@ class SupplementalSchedulerTests(unittest.TestCase):
                             timing._active.get().add("synthetic.child", index + 1)
                     run.index = index
                     return run
-                return self.draft(ui, job, (child(i) for i in range(2)), after, next_step=23)
+                return self.draft(job, (child(i) for i in range(2)), after, next_step=23)
             after()
             return pipeline.CompilationResult(999, 23)
 
@@ -480,6 +484,40 @@ class SupplementalSchedulerTests(unittest.TestCase):
         self.assertNotIn("synthetic.child", json.loads((other.compile_dir /
                          (build_job_basename(other) + ".ulsbs-timings.json")).read_text())["stages"])
 
+    def test_only_accepted_supplemental_logs_reach_the_parent_report(self):
+        parent, other = self.job("parent"), self.job("other")
+        accepted = parent.compile_dir / "accepted.log"
+        rejected = parent.compile_dir / "rejected.log"
+        calls = []
+
+        def stages(ui, assets, cfg, job, staged, *, diagnostics):
+            if job == other:
+                return pipeline.CompilationResult(0, 7)
+
+            def child():
+                accepted.write_text("score.ly:7:2: warning: accepted score warning\n")
+                rejected.write_text("score.ly:8:2: warning: rejected score warning\n")
+
+            def assemble():
+                self.assertTrue(accepted.is_file())
+                calls.append(job)
+                return (accepted,)
+
+            return self.draft(job, (child,), assemble, next_step=7)
+
+        self.run_scheduler([parent, other], stages)
+        self.assert_successes([parent, other], 3)
+        self.assertEqual(calls, [parent])
+        results = {item.job: item for item in self.outcome.successes}
+        self.assertEqual(results[other].diagnostics, ())
+        record, = results[parent].diagnostics
+        self.assertEqual((record.source, record.phase, record.tool, record.log_path),
+                         ("LilyPond", "supplemental-scores", "lilypond", accepted))
+        self.assertEqual((record.file, record.line, record.column), (parent.compile_dir / "score.ly", 7, 2))
+        self.assertEqual(self.outcome.total_warnings, 1)
+        self.assertEqual(self.output.count("accepted score warning"), 1)
+        self.assertNotIn("rejected score warning", self.output)
+
     def test_unexpected_child_error_drops_unadmitted_siblings_and_drains_before_unlock(self):
         parent = self.job("parent")
         running, release, failed = self.gate(), self.gate(), self.gate()
@@ -494,8 +532,8 @@ class SupplementalSchedulerTests(unittest.TestCase):
                 failed.set()
                 raise
 
-        def stages(ui, assets, cfg, job, staged):
-            ui.warning_line("retained-parent-warning")
+        def stages(ui, assets, cfg, job, staged, *, diagnostics):
+            diagnostics.records.append(Diagnostic("Scheduler", "fixture", "retained-parent-warning"))
             staged.append(Artifact(ArtifactKind.JSON, "failed-parent.json"))
 
             def child(index):
@@ -513,7 +551,7 @@ class SupplementalSchedulerTests(unittest.TestCase):
                         drained.set()
                 return run
 
-            return self.draft(ui, job, (child(i) for i in range(6)),
+            return self.draft(job, (child(i) for i in range(6)),
                               lambda: self.fail("Failed parent resumed as success"))
 
         self.before_release[parent] = lambda: self.assertTrue(drained.is_set(), "Parent unlocked before child drained")
@@ -549,7 +587,7 @@ class SupplementalSchedulerTests(unittest.TestCase):
                 started = set()
                 old_handler = signal.getsignal(signal.SIGINT)
 
-                def stages(ui, assets, cfg, job, staged, *, normal=normal, parent=parent,
+                def stages(ui, assets, cfg, job, staged, *, diagnostics, normal=normal, parent=parent,
                            started=started, child_started=child_started,
                            interrupt=interrupt, drained=drained):
                     started.add(job)
@@ -569,7 +607,7 @@ class SupplementalSchedulerTests(unittest.TestCase):
                                 self.wait(pipeline.ABORT_EVENT)
                                 self.assert_locked(parent)
                                 drained.set()
-                        return self.draft(ui, job, (child,) * 5,
+                        return self.draft(job, (child,) * 5,
                                           lambda: self.fail("Interrupted parent must not resume"))
                     self.fail("Pending normal admitted after interruption")
 
@@ -610,10 +648,10 @@ class SupplementalSchedulerTests(unittest.TestCase):
 
         self.addCleanup(cleanup_retained)
 
-        def stages(ui, assets, cfg, job, staged):
+        def stages(ui, assets, cfg, job, staged, *, diagnostics):
             # Request abort while the initial worker still owns the lease.
             signal.getsignal(signal.SIGINT)(signal.SIGINT, None)
-            return self.draft(ui, job, (child_started.set,),
+            return self.draft(job, (child_started.set,),
                               lambda: self.fail("Unconsumed interrupted draft resumed normally"))
 
         with patch.object(pipeline, "_start_compilation", retain_handoff):
@@ -652,13 +690,14 @@ class SupplementalSchedulerTests(unittest.TestCase):
                 successful_reports.append(report_path.read_bytes())
             return result
 
-        def stages(ui, assets, cfg, job, staged):
+        def stages(ui, assets, cfg, job, staged, *, diagnostics):
             def resume():
                 with self.phase("finishing-resume"):
                     self.assert_locked(job)
                     # Stop consumption but allow the already-running resume to finish.
                     signal.getsignal(signal.SIGINT)(signal.SIGINT, None)
-            return self.draft(ui, job, (), resume, next_step=9)
+                return ()
+            return self.draft(job, (), resume, next_step=9)
 
         with patch.object(pipeline, "_advance_compilation", observe_advance):
             with self.assertRaises(KeyboardInterrupt):
@@ -683,8 +722,8 @@ class SupplementalSchedulerTests(unittest.TestCase):
         run_phase = pipeline._run_job_phase
         pending = []
 
-        def stages(ui, assets, cfg, job, staged):
-            return self.draft(ui, job, (child_ran.set,),
+        def stages(ui, assets, cfg, job, staged, *, diagnostics):
+            return self.draft(job, (child_ran.set,),
                               lambda: self.fail("Aborted resume must not assemble bindings"))
 
         def interrupt_resume(function, *args):
@@ -753,7 +792,7 @@ class SupplementalSchedulerTests(unittest.TestCase):
 
         self.addCleanup(emergency_cleanup)
 
-        def stages(ui, assets, cfg, job, staged):
+        def stages(ui, assets, cfg, job, staged, *, diagnostics):
             self.assertEqual(job, parent, "Pending normal started after abort")
 
             def child():
@@ -768,7 +807,7 @@ class SupplementalSchedulerTests(unittest.TestCase):
                         self.wait(release_child)
                         raise
 
-            return self.draft(ui, job, (child,), lambda: self.fail("Interrupted parent resumed"))
+            return self.draft(job, (child,), lambda: self.fail("Interrupted parent resumed"))
 
         def before_release():
             self.assertTrue(command_drained.is_set())
