@@ -305,7 +305,7 @@ class PartialDeploymentTests(unittest.TestCase):
                 raise pipeline.CompileError("failure after publishing PDF")
             return pipeline.CompilationResult(2, 8)
 
-        with patch.object(pipeline, "compile_one_job", side_effect=compile_job):
+        with patch.object(pipeline, "_start_compilation", side_effect=compile_job):
             outcome = pipeline.run_jobs_parallel(self.ui, [failed, successful], Mock(), self.cfg)
         self.assertEqual([item.job for item in outcome.errors], [failed])
         self.assertEqual([item.job for item in outcome.successes], [successful])
@@ -325,7 +325,7 @@ class PartialDeploymentTests(unittest.TestCase):
                 raise pipeline.CompileError("supplemental metadata step failed")
             return pipeline.CompilationResult(0, 8)
 
-        with patch.object(pipeline, "compile_one_job", side_effect=compile_job):
+        with patch.object(pipeline, "_start_compilation", side_effect=compile_job):
             outcome = pipeline.run_jobs_parallel(self.ui, [failed, successful], Mock(), self.cfg)
         self.assertTrue((self.result_dir / "json/supplemental.json").exists())
         self.assertTrue((self.result_dir / "supplemental.pdf").exists())
@@ -375,7 +375,7 @@ class PartialDeploymentTests(unittest.TestCase):
                 self.compilation.shutdown(wait=True)
                 self.packaging.shutdown(wait=True)
 
-        with patch.object(pipeline, "compile_one_job", side_effect=compile_job), \
+        with patch.object(pipeline, "_start_compilation", side_effect=compile_job), \
                 patch.object(pipeline, "finish_multikey_job", side_effect=finish_job) as finish_mock, \
                 patch.object(pipeline.cf, "ThreadPoolExecutor", PhaseExecutor):
             outcome = pipeline.run_jobs_parallel(self.ui, [companion, ordinary], Mock(), self.cfg)
@@ -402,7 +402,7 @@ class PartialDeploymentTests(unittest.TestCase):
             self.assertIn(self.record(RESULT_TYPE_MAIN_PDF, "companion.pdf"), resultlist.lines())
             return pipeline.PackagingResult(2)
 
-        with patch.object(pipeline, "compile_one_job", side_effect=compile_job), \
+        with patch.object(pipeline, "_start_compilation", side_effect=compile_job), \
                 patch.object(pipeline, "finish_multikey_job", side_effect=finish_job):
             outcome = pipeline.run_jobs_parallel(self.ui, [companion, ordinary], Mock(), self.cfg)
         self.assertEqual(outcome.failures, [])
@@ -432,7 +432,7 @@ class PartialDeploymentTests(unittest.TestCase):
                     return pipeline.CompilationResult(0, 8)
 
                 pair = [companion, ordinary] if companion_first else [ordinary, companion]
-                with patch.object(pipeline, "compile_one_job", side_effect=compile_job), \
+                with patch.object(pipeline, "_start_compilation", side_effect=compile_job), \
                         patch.object(pipeline, "finish_multikey_job") as finish:
                     outcome = pipeline.run_jobs_parallel(
                         self.ui, pair + [independent], Mock(), replace(self.cfg, max_parallel=1),
@@ -473,7 +473,7 @@ class PartialDeploymentTests(unittest.TestCase):
                 raise KeyboardInterrupt()
             return pipeline.CompilationResult(0, 8)
 
-        with patch.object(pipeline, "compile_one_job", side_effect=compile_job), \
+        with patch.object(pipeline, "_start_compilation", side_effect=compile_job), \
                 patch.object(resultlist, "commit_job", side_effect=commit_and_signal):
             with self.assertRaises(KeyboardInterrupt):
                 pipeline.run_jobs_parallel(

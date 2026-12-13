@@ -1437,7 +1437,7 @@ different level in the variant hierarchy. Main-source availability and generic
 selection determine the identities, independently of TeX feature visibility.
 
 Ordinary and multikey compilations run independently in the same bounded
-worker pool, including for a single book. `compile_one_job` returns a
+worker pool, including for a single book. Completed compilation returns a
 `CompilationResult` containing its warning count and next numbered step;
 multikey compilation leaves the optimized master private and does not yet
 report job success. Once both matching compilations succeed, including ordinary
@@ -1489,15 +1489,19 @@ renamed into place. Finalization retires predecessors only after the rename;
 ones before attempting deployment. This is not a transaction for all result
 files: a hard stop can leave uninventoried artifacts.
 
-At the supplemental-score boundary, compilation returns a private resumable
-handoff and releases its executor worker. The suspended generator retains its
-job lock and local files, but no execution-context scope or worker allocation.
-The coordinator admits independent score/offset chains to the SAME executor and
-`max_parallel`/container-memory budget as normal stages. Each chain keeps its
-preferred/octave retries sequential. Chains have private results, diagnostics
-and timing collectors; only the resumed parent assembles bindings and reports
-actionable warnings/debug information, in original request/offset order. Child
-work emits no compiler progress, start, completion or success output.
+The initial compile worker acquires the job lock before preparing inputs. If
+the draft needs supplemental scores, it returns the prepared inputs and artifact
+paths, next numbered log step, score batch, diagnostics, timings, and the live
+job lease to the coordinator. No worker or worker-local scope is retained. The
+coordinator admits the batch's quiet chains to the same executor and
+`max_parallel`/container-memory budget as normal stages. Children borrow the
+job's files without taking the lease, use private results and collectors, and
+keep preferred/octave retries sequential. Once the batch drains, the resume
+worker takes the same lease without unlocking or reacquiring it. It merges
+child reports and assembles bindings in request/offset order before running the
+full TeX passes, font optimization and exports. Without a score batch these
+stages run in the initial worker. Direct `compile_one_job` callers run all
+stages serially under one lease. Child work emits no progress or completion output.
 
 An ordinary build uses the same handoff only if its draft pass requests a score
 for a selected song with a changed key. The initial `lilypond-book` pass is
@@ -1510,13 +1514,19 @@ Admission is bounded to active capacity, not an eagerly submitted whole-book
 backlog. Ready parent resumptions and packaging have FIFO priority, followed by
 FIFO children, then FIFO unstarted books. Each parent yields a finite child batch
 with finite retries, so started work drains and unstarted books eventually
-progress; admission does not preempt already running stages. At one slot, parents
-suspend, children run serially, then parents resume without a waiting worker.
-Unexpected child errors cancel unadmitted siblings and drain admitted siblings
-before the parent unwinds/releases its lock. SIGINT stops admission, cancels queued
-work, terminates/reaps scoped command process groups (including descendants), joins
-workers, and closes even handoffs returned at the interrupt boundary. Tests live
-in `test_supplemental_scheduler.py` and `test_lilypond_scores_staged.py`.
+progress; admission does not preempt already running stages. At one slot, the
+draft returns, children run serially, and the parent resumes without a waiting
+worker. On an unexpected child error, the coordinator drops unadmitted siblings
+and drains admitted siblings before the resume worker releases the lease and
+reports the failure without assembling bindings or running final passes. SIGINT
+stops admission, cancels queued work, and terminates/reaps scoped command process
+groups (including descendants). After joining workers, the coordinator releases
+any lease not taken by a resume worker, including drafts returned at the interrupt
+boundary, and writes interrupted timings without re-running final stages. Ordinary
+temp can retire after successful compilation; companion temp can retire only
+after packaging finishes successfully (including a deliberate skip). Failed and
+interrupted job trees are retained. Tests live in `test_supplemental_scheduler.py`
+and `test_lilypond_scores_staged.py`.
 
 The queue rejects duplicate publication paths before starting jobs: independent
 locks cannot prevent two sources/editions from overwriting the same artifact.

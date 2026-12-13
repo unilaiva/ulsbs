@@ -33,13 +33,11 @@ import time
 import traceback
 import warnings
 from collections import Counter, deque
-from collections.abc import Generator
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from types import GeneratorType
-from typing import List
+from typing import TYPE_CHECKING, List
 from fnmatch import fnmatch
 
 from .config import Config
@@ -93,6 +91,9 @@ from .util import (
     cancelling_commands,
 )
 
+if TYPE_CHECKING:
+    from .lilypond_scores import ScoreBatch
+
 # The subdirectory name into which asset subdirs 'assets/{tex, ly, img}' from
 # ulsbs package will be copied under in each job's directory. The subdirs are
 # added to TeX/Ly include paths as appropriate.
@@ -119,7 +120,6 @@ MULTIKEY_DISABLED_FALLBACK_TEX = r"""\AtBeginDocument{%
 
 ABORT_EVENT = threading.Event()
 _active_job_ui: ContextVar[_JobUI | None] = ContextVar("ulsbs_diagnostic_ui", default=None)
-_coordinator_stages = ContextVar("ulsbs_coordinator_stages", default=False)
 
 
 class CompileError(RuntimeError):
@@ -1702,33 +1702,53 @@ def step_multikey_ranges(
     return output_index, step + 1
 
 
-def _compile_job_stages(
-    ui: UI,
-    assets: EngineAssets,
-    cfg: Config,
-    job: Job,
-) -> Generator[list, None, CompilationResult]:
-    """Yield independent supplemental chains, then finish the private compilation.
+def _logged_stage(ui, cfg, job, stage, /, *args, **kwargs):
+    """Run a stage and apply the compiler's numbered-log error policy."""
+    try:
+        return stage(*args, **kwargs)
+    except CompileError as error:
+        die_log(ui, cfg, job, cwd=job.compile_dir, message=str(error), log_path=error.log_path)
 
-    Hold the existing job lock through preparation, engraving, final pagination,
-    font deduplication, optional exports, and warning analysis, releasing it on
-    every exit. Ordinary PDF/media/JSON outputs are published in this phase.
-    MULTIKEY jobs suppress those exports and report compilation completion, not
-    final success; their master and fresh sidecar remain in the compile directory.
 
-    Yield one finite batch of quiet score/offset callables at the draft boundary.
-    No execution-context scope spans that yield. The scheduler resumes only once
-    children drain, or throws their error into this generator to release the lock.
-    Return compiler warnings and the next log number in ``CompilationResult``.
-    The scheduler supplies that small handoff to a separate packaging task once
-    both matching compilations succeed. Failures retain the usual numbered-log
-    diagnostics and raise ``CompileError`` rather than returning a result.
-    """
+def _publish_ordinary_pdf(ui, cfg, job, input_tex, produced_pdf, pdf_dir):
+    """Publish the sidecar before atomically replacing the viewer's PDF."""
+    dst_pdf = pdf_dir / produced_pdf.name
+    sidecar = dst_pdf.with_suffix(".synctex.gz")
+    fd, temporary = tempfile.mkstemp(dir=pdf_dir)
+    os.close(fd)
+    try:
+        shutil.copy2(produced_pdf, temporary)
+        sidecar.unlink(missing_ok=True)
+        dst_pdf.with_suffix(".synctex").unlink(missing_ok=True)
+        if cfg.synctex:
+            try:
+                publish_sidecar(
+                    produced_pdf.with_suffix(".synctex.gz"), sidecar,
+                    compile_dir=job.compile_dir, staged_main=job.compile_dir / "_lp-source" / input_tex.name,
+                    original_main=job.doc_tex_abs,
+                    project_root=cfg.runtime.project_paths.project_root,
+                    host_root=cfg.runtime.project_paths.host_project_root,
+                )
+            except (OSError, ValueError, EOFError) as error:
+                ui.warning_line(f"{ui.fmt_doc(job)} SyncTeX unavailable: {error}", category="synctex")
+        try:
+            os.replace(temporary, dst_pdf)
+        except OSError:
+            sidecar.unlink(missing_ok=True)
+            raise
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+    resultlist.append_line(RESULT_TYPE_MAIN_PDF, produced_pdf.name)
+
+
+def _announce_compilation(ui, cfg, job):
+    """Report the start and optionally the planned output paths and settings."""
     txt_doc = ui.fmt_doc(job)
-    result_dir = cfg.runtime.project_paths.result_dir
-    pdf_dir = result_dir / RESULT_MULTIKEY_SUBDIRNAME if job.multikey else result_dir
     settings = None
     if cfg.verbose:
+        pdf_dir = cfg.runtime.project_paths.result_dir
+        if job.multikey:
+            pdf_dir /= RESULT_MULTIKEY_SUBDIRNAME
         basename = build_job_basename(job)
         midi, audio = _midi_audio_enabled(cfg, job)
         layers = cfg.multikey_books and job.multikey
@@ -1755,347 +1775,300 @@ def _compile_job_stages(
         if settings is not None:
             ui.debug_line(settings)
 
-    lock = JobLock(job.compile_dir)
-    lock.acquire(owner=getattr(cfg.runtime, "unique_id", None))
 
-    try:
-        prepare_compile_dir(ui=ui, assets=assets, cfg=cfg, job=job)
-        input_tex = make_variant_tex(job, cfg)
-        env: dict[str, str]
-        lp_include_args: list[str]
-        env, lp_include_args, db_include_paths = build_include_paths(cfg=cfg, job=job)
-        if job.multikey and cfg.multikey_books and cfg.multikey_lilypond_scores:
-            # Capture the authoritative breaks while engraving t00, not in a
-            # second approximation of the original's layout.
-            # Heads cover explicit assemblies without tails; tails reinstall
-            # capture after source-defined layout callbacks. The listener records
-            # each physical system once even when both includes are present.
-            for asset in ("ulsbs-internal-common-head.ly", "ulsbs-internal-common-tail.ly"):
-                path = job.compile_dir / _JOB_ULSBS_ASSETS_DIRNAME / "ly" / asset
-                write_text(path, read_text(path) + '\n\\include "ulsbs-score-boundaries.ily"\n')
+@dataclass(frozen=True)
+class _PreparedCompilation:
+    """Draft outputs and the inputs needed by final passes, with continuous log numbering."""
 
-        # Step counter for log numbering
-        step = 1
+    input_tex: Path
+    processed_tex: Path
+    env: dict[str, str]
+    db_include_paths: list[Path]
+    pdf_dir: Path
+    lilypond_log: Path
+    next_step: int
+    scores: ScoreBatch | None
 
-        # 1) lilypond-book (+ overlay to job root)
-        try:
-            processed_tex, lp_log, step = step_lilypond_book(
-                ui=ui,
-                job=job,
-                input_tex=input_tex,
-                env=env,
-                lp_include_args=lp_include_args,
-                step=step,
-                synctex=cfg.synctex and not job.multikey,
-            )
-        except CompileError as ce:
-            die_log(ui, cfg, job, cwd=job.compile_dir, message=str(ce), log_path=ce.log_path)
 
-        basename = processed_tex.stem
-        cwd = job.compile_dir
-        ensure_dir(pdf_dir)
+def _compile_one_job(ui, assets, cfg, job) -> CompilationResult | _PreparedCompilation:
+    """Prepare and draft under the caller's lease; finish immediately without score work."""
+    cwd = job.compile_dir
+    pdf_dir = cfg.runtime.project_paths.result_dir
+    if job.multikey:
+        pdf_dir /= RESULT_MULTIKEY_SUBDIRNAME
+    prepare_compile_dir(ui=ui, assets=assets, cfg=cfg, job=job)
+    input_tex = make_variant_tex(job, cfg)
+    env, lp_include_args, db_include_paths = build_include_paths(cfg=cfg, job=job)
+    score_layers = job.multikey and cfg.multikey_books and cfg.multikey_lilypond_scores
+    if score_layers:
+        # Capture authoritative t00 breaks during original engraving. The head
+        # covers assemblies without tails; the tail reinstalls capture after
+        # source layout callbacks. Each physical system is recorded only once.
+        for asset in ("ulsbs-internal-common-head.ly", "ulsbs-internal-common-tail.ly"):
+            path = cwd / _JOB_ULSBS_ASSETS_DIRNAME / "ly" / asset
+            write_text(path, read_text(path) + '\n\\include "ulsbs-score-boundaries.ily"\n')
 
-        score_sources = None
-        if job.multikey and cfg.multikey_books and cfg.multikey_lilypond_scores:
-            from .lilypond_scores import prepare_scores
+    processed_tex, lp_log, step = _logged_stage(
+        ui, cfg, job, step_lilypond_book, ui=ui, job=job, input_tex=input_tex, env=env,
+        lp_include_args=lp_include_args, step=1, synctex=cfg.synctex and not job.multikey,
+    )
+    basename = processed_tex.stem
+    ensure_dir(pdf_dir)
 
-            score_sources = prepare_scores(cwd, basename)
-        if not job.multikey:
-            for suffix in (".ulsbs-selection-scores.json", ".ulsbs-selection-score-variants.tex",
-                           ".ulsbs-selection-score-results.json"):
-                (cwd / (basename + suffix)).unlink(missing_ok=True)
+    score_sources = None
+    if score_layers:
+        from .lilypond_scores import prepare_scores
 
-        # 2) lualatex pass 1 (draftmode)
-        try:
-            last_tex_log, step = step_lualatex_pass(
-                ui, cfg, job, basename, env, step, pass_no=1, draftmode=True
-            )
-        except CompileError as ce:
-            die_log(ui, cfg, job, cwd=cwd, message=str(ce), log_path=ce.log_path)
+        score_sources = prepare_scores(cwd, basename)
+    if not job.multikey:
+        for suffix in (".ulsbs-selection-scores.json", ".ulsbs-selection-score-variants.tex",
+                       ".ulsbs-selection-score-results.json"):
+            (cwd / (basename + suffix)).unlink(missing_ok=True)
 
-        score_results_suffix = None
-        if score_sources is not None:
-            from .lilypond_scores import generate_scores_staged
+    _, step = _logged_stage(ui, cfg, job, step_lualatex_pass, ui, cfg, job, basename, env, step,
+                            pass_no=1, draftmode=True)
+    scores = None
+    if score_sources is not None:
+        from .lilypond_scores import prepare_score_batch
 
-            generation = generate_scores_staged(
+        with measure("scores.generate"):
+            scores = prepare_score_batch(
                 ui, job, basename, score_sources, env, lp_include_args, verbose=cfg.verbose)
-            score_results_suffix = ".ulsbs-score-results.json"
-        elif not job.multikey and (cwd / (basename + ".ulsbs-selection-scores.json")).is_file():
-            from .lilypond_scores import generate_selection_scores_staged
+    elif not job.multikey and (cwd / (basename + ".ulsbs-selection-scores.json")).is_file():
+        from .lilypond_scores import prepare_selection_score_batch
 
-            generation = generate_selection_scores_staged(ui, job, basename, env, lp_include_args)
-            score_results_suffix = ".ulsbs-selection-score-results.json"
+        with measure("scores.generate"):
+            scores = prepare_selection_score_batch(ui, job, basename, env, lp_include_args)
 
-        if score_results_suffix is not None:
-            try:
-                with measure("scores.generate"):
-                    chains = next(generation)
-                yield chains
-                with measure("scores.generate"):
-                    try:
-                        next(generation)
-                    except StopIteration:
-                        pass
-                    else:
-                        raise RuntimeError("Supplemental generation yielded more than one batch")
-            finally:
-                generation.close()
-            if isinstance(ui, _JobUI):
-                results_path = cwd / (basename + score_results_suffix)
-                try:
-                    score_results = json.loads(read_text(results_path))
-                    for score in score_results["scores"]:
-                        for offset in score["offsets"]:
-                            if offset["status"] == "transposed" and offset["attempts"]:
-                                _track_log(ui, cwd / offset["attempts"][-1]["log"], "LilyPond")
-                except (OSError, ValueError, KeyError, TypeError) as error:
-                    ui.warning_line(f"Cannot inspect supplemental score diagnostics: {error}",
-                                    source="Reporting", category="score-logs", log_path=results_path)
+    prepared = _PreparedCompilation(input_tex, processed_tex, env, db_include_paths, pdf_dir,
+                                    lp_log, step, scores)
+    return prepared if scores is not None else _finish_compilation(ui, assets, cfg, job, prepared)
 
-        # 3) lualatex pass 2 (full PDF, including image object allocation)
+
+def _assemble_supplemental_scores(ui, job, scores: ScoreBatch) -> None:
+    """Install completed bindings before full TeX passes and track accepted engraving logs."""
+    with measure("scores.generate"):
+        scores.assemble()
+    if isinstance(ui, _JobUI):
+        results_path = scores.results_path
         try:
-            last_tex_log, step = step_lualatex_pass(
-                ui, cfg, job, basename, env, step, pass_no=2, draftmode=False
-            )
-        except CompileError as ce:
-            die_log(ui, cfg, job, cwd=cwd, message=str(ce), log_path=ce.log_path)
+            score_results = json.loads(read_text(results_path))
+            for score in score_results["scores"]:
+                for offset in score["offsets"]:
+                    if offset["status"] == "transposed" and offset["attempts"]:
+                        _track_log(ui, job.compile_dir / offset["attempts"][-1]["log"], "LilyPond")
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            ui.warning_line(f"Cannot inspect supplemental score diagnostics: {error}",
+                            source="Reporting", category="score-logs", log_path=results_path)
 
-        # 4) Full pass 3 resolves aux resource references from the first full pass.
-        try:
-            last_tex_log, step = step_lualatex_pass(
-                ui, cfg, job, basename, env, step, pass_no=3, draftmode=False
-            )
-        except CompileError as ce:
-            die_log(ui, cfg, job, cwd=cwd, message=str(ce), log_path=ce.log_path)
 
-        # Ensure PDF exists before post-processing or publication.
-        produced_pdf = cwd / f"{basename}.pdf"
-        if not produced_pdf.exists():
-            die_log(
-                ui,
-                cfg,
-                job,
-                cwd=cwd,
-                message="Expected PDF not produced by lualatex.",
-                log_path=last_tex_log,
-            )
-        try:
-            last_tex_log, step = step_lualatex_convergence(
-                ui, cfg, job, basename, env, last_tex_log, step,
-            )
-        except CompileError as ce:
-            die_log(ui, cfg, job, cwd=cwd, message=str(ce), log_path=ce.log_path)
-        try:
-            step = step_pdf_fonts(ui, cfg, job, basename, step)
-        except CompileError as ce:
-            die_log(ui, cfg, job, cwd=cwd, message=str(ce), log_path=ce.log_path)
+def _finish_compilation(ui, assets, cfg, job, prepared: _PreparedCompilation) -> CompilationResult:
+    """Run full TeX passes and exports; leave multikey masters private for packaging."""
+    basename = prepared.processed_tex.stem
+    cwd = job.compile_dir
+    env, step = prepared.env, prepared.next_step
+    # Pass 2 allocates image objects; pass 3 resolves those aux references.
+    for pass_no in (2, 3):
+        last_tex_log, step = _logged_stage(ui, cfg, job, step_lualatex_pass, ui, cfg, job,
+                                          basename, env, step, pass_no=pass_no, draftmode=False)
 
-        if not job.multikey:
-            dst_pdf = pdf_dir / produced_pdf.name
-            sidecar = dst_pdf.with_suffix(".synctex.gz")
-            # Publish the complete PDF in one rename, with the new sidecar in
-            # place before the viewer sees the replacement PDF.
-            fd, temporary = tempfile.mkstemp(dir=pdf_dir)
-            os.close(fd)
-            try:
-                shutil.copy2(produced_pdf, temporary)
-                sidecar.unlink(missing_ok=True)
-                dst_pdf.with_suffix(".synctex").unlink(missing_ok=True)
-                if cfg.synctex:
-                    try:
-                        publish_sidecar(
-                            produced_pdf.with_suffix(".synctex.gz"), sidecar,
-                            compile_dir=cwd, staged_main=cwd / "_lp-source" / input_tex.name,
-                            original_main=job.doc_tex_abs,
-                            project_root=cfg.runtime.project_paths.project_root,
-                            host_root=cfg.runtime.project_paths.host_project_root,
-                        )
-                    except (OSError, ValueError, EOFError) as error:
-                        ui.warning_line(f"{txt_doc} SyncTeX unavailable: {error}",
-                                        category="synctex")
-                try:
-                    os.replace(temporary, dst_pdf)
-                except OSError:
-                    sidecar.unlink(missing_ok=True)
-                    raise
-            finally:
-                Path(temporary).unlink(missing_ok=True)
-            resultlist.append_line(RESULT_TYPE_MAIN_PDF, produced_pdf.name)
+    produced_pdf = cwd / f"{basename}.pdf"
+    if not produced_pdf.exists():
+        die_log(ui, cfg, job, cwd=cwd, message="Expected PDF not produced by lualatex.", log_path=last_tex_log)
+    last_tex_log, step = _logged_stage(ui, cfg, job, step_lualatex_convergence, ui, cfg, job,
+                                      basename, env, last_tex_log, step)
+    step = _logged_stage(ui, cfg, job, step_pdf_fonts, ui, cfg, job, basename, step)
 
-        # 6) Optional printouts
-        try:
-            step = step_context_printouts(ui, cfg, job, basename, env, step)
-        except CompileError as ce:
-            die_log(ui, cfg, job, cwd=cwd, message=str(ce), log_path=ce.log_path)
+    if not job.multikey:
+        _publish_ordinary_pdf(ui, cfg, job, prepared.input_tex, produced_pdf, prepared.pdf_dir)
 
-        # 7) Optional cover image extraction
-        try:
-            step = step_coverimage_extraction(ui, cfg, job, basename, env, step)
-        except CompileError as ce:
-            die_log(ui, cfg, job, cwd=cwd, message=str(ce), log_path=ce.log_path)
+    step = _logged_stage(ui, cfg, job, step_context_printouts, ui, cfg, job, basename, env, step)
+    step = _logged_stage(ui, cfg, job, step_coverimage_extraction, ui, cfg, job, basename, env, step)
+    song_db, step = _logged_stage(
+        ui, cfg, job, step_build_song_db, ui=ui, cfg=cfg, job=job,
+        processed_tex=prepared.processed_tex, include_paths=prepared.db_include_paths, step=step,
+    )
+    # Media export updates file paths in the database, so JSON must follow it.
+    step = _logged_stage(ui, cfg, job, step_midi_audio, ui=ui, assets=assets, cfg=cfg, job=job,
+                         processed_tex=prepared.processed_tex, db=song_db, step=step)
+    step = _logged_stage(ui, cfg, job, step_write_song_db_json, ui=ui, cfg=cfg, job=job,
+                         processed_tex=prepared.processed_tex, db=song_db, step=step)
 
-        # 8) Build song database (in-memory only)
-        try:
-            song_db, step = step_build_song_db(
-                ui=ui,
-                cfg=cfg,
-                job=job,
-                processed_tex=processed_tex,
-                include_paths=db_include_paths,
-                step=step,
-            )
-        except CompileError as ce:
-            die_log(ui, cfg, job, cwd=cwd, message=str(ce), log_path=ce.log_path)
-
-        # 9) MIDI/audio assets (may update db with result file paths)
-        try:
-            step = step_midi_audio(
-                ui=ui,
-                assets=assets,
-                cfg=cfg,
-                job=job,
-                processed_tex=processed_tex,
-                db=song_db,
-                step=step,
-            )
-        except CompileError as ce:
-            die_log(ui, cfg, job, cwd=cwd, message=str(ce), log_path=ce.log_path)
-
-        # 10) Optional JSON output (write after midi/audio so paths are included)
-        try:
-            step = step_write_song_db_json(
-                ui=ui,
-                cfg=cfg,
-                job=job,
-                processed_tex=processed_tex,
-                db=song_db,
-                step=step,
-            )
-        except CompileError as ce:
-            die_log(ui, cfg, job, cwd=cwd, message=str(ce), log_path=ce.log_path)
-
-        # Analyze warnings using lilypond log and the last lualatex log
-        warn_count = analyze_warnings(
-            ui, cfg, job, lilypond_log=lp_log, last_lualatex_log=last_tex_log
+    warn_count = analyze_warnings(ui, cfg, job, lilypond_log=prepared.lilypond_log, last_lualatex_log=last_tex_log)
+    if isinstance(ui, _JobUI):
+        ui.analyzed = True
+    if job.multikey:
+        ui.info_line(f"{ui.fmt_doc(job)} Compilation complete; awaiting MULTIKEY range packaging.")
+    else:
+        export = cwd / f"{basename}.json"
+        resultlist.record_edition(
+            RESULT_TYPE_EDITION, produced_pdf.name,
+            variant=job.variant if job.is_songbook else None,
+            pdf_sha256=resultlist.file_sha256(produced_pdf),
+            json_sha256=resultlist.file_sha256(export) if cfg.json and song_db is not None else None,
         )
-        if isinstance(ui, _JobUI):
-            ui.analyzed = True
-
-        if job.multikey:
-            ui.info_line(f"{txt_doc} Compilation complete; awaiting MULTIKEY range packaging.")
-        else:
-            export = job.compile_dir / f"{processed_tex.stem}.json"
-            resultlist.record_edition(
-                RESULT_TYPE_EDITION, produced_pdf.name,
-                variant=job.variant if job.is_songbook else None,
-                pdf_sha256=resultlist.file_sha256(produced_pdf),
-                json_sha256=resultlist.file_sha256(export) if cfg.json and song_db is not None else None,
-            )
-        return CompilationResult(warning_count=warn_count, next_step=step)
-    finally:
-        lock.release()
-
-
-def _compile_one_job(ui, assets, cfg, job):
-    """Return resumable work to the coordinator, or drive it serially for direct callers."""
-    stages = _compile_job_stages(ui, assets, cfg, job)
-    if _coordinator_stages.get():
-        return stages
-    while True:
-        try:
-            chains = next(stages)
-        except StopIteration as done:
-            return done.value
-        try:
-            with measure("scores.generate"):
-                for chain in chains:
-                    chain()
-        except BaseException:
-            stages.close()
-            raise
+    return CompilationResult(warning_count=warn_count, next_step=step)
 
 
 @dataclass
-class _CompilationHandoff:
-    """Suspended parent state, with no worker or context-variable scope retained.
+class _PendingCompilation:
+    """A drafted job with a lease in transit to the coordinator, then the resume worker.
 
-    The generator owns its job lock until completion/close. Only the coordinator
-    resumes or closes it, after all admitted children have released their files.
+    Children borrow the job's files, never the lease. Only a drained batch can
+    take the lease to finish or abort. No worker-local scope survives the return.
     """
 
+    prepared: _PreparedCompilation
+    lease: JobLock | None
     ui: _JobUI
     timings: Timings
-    stages: Generator
-    chains: tuple
     started: float
-    results: dict = field(default_factory=dict)
-    error: BaseException | None = None
+
+    def take_lease(self) -> JobLock:
+        """Remove and return the lease exactly once, after all child work has drained."""
+        assert self.lease is not None
+        lease, self.lease = self.lease, None
+        return lease
 
 
-def compile_one_job(ui: UI, assets: EngineAssets, cfg: Config, job: Job) -> CompilationResult | _CompilationHandoff:
-    """Start compilation; coordinated callers may receive a worker-free handoff."""
+_ChainReport = tuple[Timings, tuple[Diagnostic, ...]]
+
+
+@dataclass
+class _SupplementalRun:
+    """Coordinator-owned batch progress; record reports by request, not completion order."""
+
+    job: Job
+    pending: _PendingCompilation
+    remaining: int
+    reports: list[_ChainReport | None]
+    error: Exception | None = None
+
+    @classmethod
+    def from_draft(cls, job: Job, pending: _PendingCompilation) -> _SupplementalRun:
+        """Allocate one report slot per prepared chain, including empty batches."""
+        scores = pending.prepared.scores
+        assert scores is not None
+        size = len(scores.chains)
+        return cls(job, pending, size, [None] * size)
+
+    def merge_reports(self, *, failed: bool) -> None:
+        """Account for the worker-free interval and merge drained child reports once."""
+        elapsed = time.perf_counter() - self.pending.started
+        timings = self.pending.timings
+        timings.add("scores.generate", elapsed, failed=failed)
+        timings.add("job.compile", elapsed, failed=failed)
+        for report in self.reports:
+            if report is None:
+                continue
+            child_timings, diagnostics = report
+            self.pending.ui.diagnostics.extend(diagnostics)
+            for name, stage in child_timings.stages.items():
+                target = timings.stages.setdefault(name, {"calls": 0, "elapsed_seconds": 0.0, "failures": 0})
+                for key, value in stage.items():
+                    target[key] += value
+
+    def interrupt(self) -> None:
+        """After executor shutdown, release an unclaimed lease without running final stages."""
+        if self.pending.lease is None:
+            return  # The resume worker already took it and wrote its own terminal report.
+        try:
+            self.merge_reports(failed=True)
+        finally:
+            self.pending.take_lease().release()
+            _write_compile_timings(self.job, self.pending.timings, "interrupted")
+
+
+def compile_one_job(ui: UI, assets: EngineAssets, cfg: Config, job: Job) -> CompilationResult:
+    """Compile directly, running any supplemental chains serially under one lease."""
     return _advance_compilation(ui, assets, cfg, job)
 
 
-def _advance_compilation(ui, assets, cfg, job, handoff=None):
-    """Run one parent stage with fresh thread-local scopes and normal reporting."""
-    worker_ui = handoff.ui if handoff else _JobUI(ui, job)
-    timings = handoff.timings if handoff else Timings()
+def _start_compilation(ui, assets, cfg, job) -> CompilationResult | _PendingCompilation:
+    """Compile a job or return a drafted job and its lease for shared-pool score work."""
+    return _advance_compilation(ui, assets, cfg, job, defer_scores=True)
+
+
+def _resume_compilation(ui, assets, cfg, job, supplemental: _SupplementalRun) -> CompilationResult:
+    """Resume a fully drained batch or report its first unexpected child error."""
+    return _advance_compilation(ui, assets, cfg, job, supplemental=supplemental)
+
+
+def _write_compile_timings(job, timings, status):
+    """Persist the current compile phase's timings before retirement can run."""
+    timings.write(job.compile_dir / (build_job_basename(job) + ".ulsbs-timings.json"),
+                  elapsed_seconds=timings.seconds("job.compile"), kind="job", status=status)
+
+
+def _advance_compilation(ui, assets, cfg, job, *, defer_scores=False, supplemental=None):
+    """Run a parent phase with fresh thread-local scopes and explicit lease ownership."""
+    pending = supplemental.pending if supplemental else None
+    worker_ui = pending.ui if pending else _JobUI(ui, job)
+    timings = pending.timings if pending else Timings()
     status = "interrupted"
-    try:
-        with resultlist.job_scope(job), _capture_library_warnings(worker_ui), collect(timings):
-            try:
-                with measure("job.compile"):
-                    if handoff:
-                        elapsed = time.perf_counter() - handoff.started
-                        timings.add("scores.generate", elapsed, failed=handoff.error is not None)
-                        timings.add("job.compile", elapsed, failed=handoff.error is not None)
-                        for index in sorted(handoff.results):
-                            child_timings, diagnostics = handoff.results[index]
-                            worker_ui.diagnostics.extend(diagnostics)
-                            for name, stage in child_timings.stages.items():
-                                target = timings.stages.setdefault(name, {
-                                    "calls": 0, "elapsed_seconds": 0.0, "failures": 0})
-                                for key, value in stage.items():
-                                    target[key] += value
-                        stages = handoff.stages
-                    else:
-                        stages = _compile_one_job(worker_ui, assets, cfg, job)
-                    if isinstance(stages, GeneratorType):
-                        try:
-                            chains = (stages.throw(handoff.error) if handoff and handoff.error
-                                      else next(stages))
-                        except StopIteration as done:
-                            result = done.value
+    handoff = None
+    lease = pending.take_lease() if pending else JobLock(job.compile_dir)
+    with ExitStack() as lease_scope:
+        lease_scope.callback(lease.release)
+        try:
+            with resultlist.job_scope(job), _capture_library_warnings(worker_ui), collect(timings):
+                try:
+                    with measure("job.compile"):
+                        if pending is None:
+                            _announce_compilation(worker_ui, cfg, job)
+                            lease.acquire(owner=getattr(cfg.runtime, "unique_id", None))
+                            result = _compile_one_job(worker_ui, assets, cfg, job)
                         else:
-                            status = "suspended"
-                            return _CompilationHandoff(worker_ui, timings, stages,
-                                                       tuple(chains), time.perf_counter())
-                    else:
-                        result = stages
-            except Exception as error:
-                status = "failed"
-                if not worker_ui.analyzed:
-                    analyze_warnings(worker_ui, cfg, job, None, worker_ui.last_tex_log)
-                failure = error if isinstance(error, CompileError) else CompileError(str(error))
-                failure.diagnostics = tuple(worker_ui.diagnostics)
-                resultlist.discard_job(job)
-                write_diagnostic_report(cfg, job, failure.diagnostics, "failed", error=failure)
-                if failure is error:
-                    raise
-                raise failure from error
-            result = replace(result, diagnostics=tuple(worker_ui.diagnostics), timings=timings,
-                             warning_count=_warning_count(worker_ui.diagnostics))
-            status = "compiled" if job.multikey else "success"
-            if not job.multikey:
-                write_diagnostic_report(cfg, job, result.diagnostics, "success")
-                resultlist.commit_job(job)
-                _report_success(ui, cfg, job, result.diagnostics,
-                                elapsed_seconds=timings.seconds("job.compile"))
-            return result
-    finally:
-        timings.write(job.compile_dir / (build_job_basename(job) + ".ulsbs-timings.json"),
-                      elapsed_seconds=timings.seconds("job.compile"), kind="job", status=status)
+                            supplemental.merge_reports(failed=supplemental.error is not None)
+                            if supplemental.error is not None:
+                                raise supplemental.error
+                            result = pending.prepared
+
+                        if isinstance(result, _PreparedCompilation):
+                            if defer_scores:
+                                status = "suspended"
+                                handoff = _PendingCompilation(result, lease, worker_ui, timings, time.perf_counter())
+                            else:
+                                scores = result.scores
+                                assert scores is not None
+                                if pending is None:
+                                    with measure("scores.generate"):
+                                        for chain in scores.chains:
+                                            chain()
+                                _assemble_supplemental_scores(worker_ui, job, scores)
+                                result = _finish_compilation(worker_ui, assets, cfg, job, result)
+                except Exception as error:
+                    lease_scope.close()
+                    status = "failed"
+                    if not worker_ui.analyzed:
+                        analyze_warnings(worker_ui, cfg, job, None, worker_ui.last_tex_log)
+                    failure = error if isinstance(error, CompileError) else CompileError(str(error))
+                    failure.diagnostics = tuple(worker_ui.diagnostics)
+                    resultlist.discard_job(job)
+                    write_diagnostic_report(cfg, job, failure.diagnostics, "failed", error=failure)
+                    if failure is error:
+                        raise
+                    raise failure from error
+
+                if handoff is None:
+                    lease_scope.close()
+                    result = replace(result, diagnostics=tuple(worker_ui.diagnostics), timings=timings,
+                                     warning_count=_warning_count(worker_ui.diagnostics))
+                    status = "compiled" if job.multikey else "success"
+                    if not job.multikey:
+                        write_diagnostic_report(cfg, job, result.diagnostics, "success")
+                        resultlist.commit_job(job)
+                        _report_success(ui, cfg, job, result.diagnostics,
+                                        elapsed_seconds=timings.seconds("job.compile"))
+                    return result
+        finally:
+            if handoff is None:
+                lease_scope.close()
+            _write_compile_timings(job, timings, status)
+
+        # Transfer only after worker scopes and the suspended timing write have exited.
+        lease_scope.pop_all()
+        return handoff
 
 
 def finish_multikey_job(
@@ -2178,14 +2151,10 @@ def _finish_multikey_job(
 
 def _run_job_phase(function, job, *args):
     # Also scopes callers that replace a worker (e.g. tests or alternate runners).
-    token = _coordinator_stages.set(True)
-    try:
-        with resultlist.job_scope(job), cancelling_commands(ABORT_EVENT):
-            if ABORT_EVENT.is_set():
-                raise KeyboardInterrupt()
-            return function(*args)
-    finally:
-        _coordinator_stages.reset(token)
+    with resultlist.job_scope(job), cancelling_commands(ABORT_EVENT):
+        if ABORT_EVENT.is_set():
+            raise KeyboardInterrupt()
+        return function(*args)
 
 
 def _run_score_chain(chain, ui, job):
@@ -2201,6 +2170,37 @@ def _run_score_chain(chain, ui, job):
             error._ulsbs_child_data = (timings, tuple(child_ui.diagnostics))
             raise
     return timings, tuple(child_ui.diagnostics)
+
+
+@dataclass(frozen=True)
+class _SupplementalTask:
+    """One indexed chain borrowing a prepared parent's files."""
+
+    batch: _SupplementalRun
+    index: int
+
+    def run(self, ui: UI) -> _ChainReport:
+        """Run only this chain, with private worker diagnostics and timings."""
+        scores = self.batch.pending.prepared.scores
+        assert scores is not None
+        return _run_score_chain(scores.chains[self.index], ui, self.batch.job)
+
+    def collect(self, future):
+        """Store diagnostics even from a failed chain; propagate the exception."""
+        try:
+            self.batch.reports[self.index] = future.result()
+        except BaseException as error:
+            self.batch.reports[self.index] = getattr(error, "_ulsbs_child_data", None)
+            raise
+
+
+@dataclass(frozen=True)
+class _Package:
+    """A compiled companion whose ordinary edition has completed its exports."""
+
+    job: Job
+    ordinary: Job
+    compilation: CompilationResult
 
 
 def _report_failure(ui, cfg, failure, seen):
@@ -2272,11 +2272,9 @@ def run_jobs_parallel(
     failed: set[Job] = set()
     compiled: dict[Job, CompilationResult] = {}
     packaging_started: set[Job] = set()
-    stop_requested = {"value": False}
     seen_errors = {}
-    handoffs: dict[Job, _CompilationHandoff] = {}
-    remaining: dict[Job, int] = {}
-    fut_map = {}
+    supplemental: dict[Job, _SupplementalRun] = {}
+    in_flight: dict[cf.Future, Job | _SupplementalTask | _SupplementalRun | _Package] = {}
 
     def clean_completed_job(job: Job) -> None:
         owner = getattr(cfg.runtime, "unique_id", None)
@@ -2304,12 +2302,9 @@ def run_jobs_parallel(
     def handle_sigint(signum, frame):
         """Request cooperative job cancellation without raising in the signal handler."""
         ABORT_EVENT.set()
-        stop_requested["value"] = True
-        # Don't raise here; let the main loop notice and cancel futures.
-
-    old_int = signal.signal(signal.SIGINT, handle_sigint)
 
     ABORT_EVENT.clear()
+    old_int = signal.signal(signal.SIGINT, handle_sigint)
 
     try:
         # Install one run-wide dispatcher, not competing process-global warning
@@ -2335,28 +2330,25 @@ def run_jobs_parallel(
             children = deque()
             continuations = deque()
 
-            def enqueue(job, kind, payload=None):
-                lane = children if kind == "child" else continuations
-                lane.append((job, kind, payload))
-
             def admit():
-                while (len(fut_map) < cfg.max_parallel and (normal or children or continuations)
+                while (len(in_flight) < cfg.max_parallel and (normal or children or continuations)
                        and not ABORT_EVENT.is_set()):
                     lane = continuations or children or normal
                     item = lane.popleft()
-                    job, kind, payload = item
-                    if kind == "child":
-                        index, chain = payload
-                        function, args = _run_score_chain, (chain, ui, job)
-                    elif kind == "resume":
-                        function, args = _advance_compilation, (ui, assets, cfg, job, payload)
-                    elif kind == "package":
-                        source = ordinary[(job.doc_tex_abs, job.variant)]
-                        function, args = finish_multikey_job, (ui, cfg, job, source, compiled[job])
+                    if isinstance(item, _SupplementalTask):
+                        job = item.batch.job
+                        function, args = item.run, (ui,)
+                    elif isinstance(item, _SupplementalRun):
+                        job = item.job
+                        function, args = _resume_compilation, (ui, assets, cfg, job, item)
+                    elif isinstance(item, _Package):
+                        job = item.job
+                        function, args = finish_multikey_job, (ui, cfg, job, item.ordinary, item.compilation)
                     else:
-                        function, args = compile_one_job, (ui, assets, cfg, job)
+                        job = item
+                        function, args = _start_compilation, (ui, assets, cfg, job)
                     future = ex.submit(_run_job_phase, function, job, *args)
-                    fut_map[future] = item
+                    in_flight[future] = item
 
             ordinary = {(job.doc_tex_abs, job.variant): job for job in jobs if not job.multikey}
             companions = {(job.doc_tex_abs, job.variant): job for job in jobs if job.multikey}
@@ -2364,75 +2356,64 @@ def run_jobs_parallel(
                 if job.multikey and (job.doc_tex_abs, job.variant) not in ordinary:
                     record_failure(job, "No matching ordinary edition in this run", blocked=True)
                 else:
-                    normal.append((job, "compile", None))
+                    normal.append(job)
 
             # Compilation and packaging use the same bounded pool. Only this
             # coordinator waits on futures; workers never wait on one another.
             admit()
-            while fut_map:
-                completed, _ = cf.wait(fut_map, return_when=cf.FIRST_COMPLETED)
-                if stop_requested["value"]:
-                    break
+            while in_flight and not ABORT_EVENT.is_set():
+                completed, _ = cf.wait(in_flight, return_when=cf.FIRST_COMPLETED)
                 # Stable admission order breaks simultaneous-completion ties.
-                for fut in [future for future in fut_map if future in completed]:
-                    job, kind, payload = fut_map.pop(fut)
-                    if kind == "child":
-                        state = handoffs[job]
+                for fut in [future for future in in_flight if future in completed]:
+                    if ABORT_EVENT.is_set():
+                        break
+                    item = in_flight.pop(fut)
+                    if isinstance(item, _SupplementalTask):
+                        batch = item.batch
                         try:
-                            state.results[payload[0]] = fut.result()
+                            item.collect(fut)
                         except KeyboardInterrupt:
-                            error = fut.exception()
-                            if hasattr(error, "_ulsbs_child_data"):
-                                state.results[payload[0]] = error._ulsbs_child_data
-                            stop_requested["value"] = True
                             ABORT_EVENT.set()
                             break
                         except Exception as error:
-                            if hasattr(error, "_ulsbs_child_data"):
-                                state.results[payload[0]] = error._ulsbs_child_data
-                            if state.error is None:
-                                state.error = error
-                            # Let admitted siblings finish before throwing into
-                            # the parent; unadmitted children need never start.
-                            queued = [item for item in children if item[0] == job]
-                            children_copy = [item for item in children if item[0] != job]
-                            children.clear()
-                            children.extend(children_copy)
-                            remaining[job] -= len(queued)
-                        remaining[job] -= 1
-                        if remaining[job] == 0:
-                            enqueue(job, "resume", state)
+                            if batch.error is None:
+                                batch.error = error
+                                # Drop unadmitted siblings; keep the lease until admitted siblings drain.
+                                ready = deque(child for child in children if child.batch is not batch)
+                                batch.remaining -= len(children) - len(ready)
+                                children = ready
+                        batch.remaining -= 1
+                        if batch.remaining == 0:
+                            continuations.append(batch)
                         continue
+                    job = item if isinstance(item, Job) else item.job
                     try:
                         result = fut.result()
                     except KeyboardInterrupt:
-                        stop_requested["value"] = True
                         ABORT_EVENT.set()
                         break
                     except Exception as error:
                         if ABORT_EVENT.is_set():
                             continue
-                        if kind == "resume":
-                            handoffs.pop(job, None)
-                            remaining.pop(job, None)
+                        if isinstance(item, _SupplementalRun):
+                            supplemental.pop(job)
                         record_failure(job, str(error), error=error)
                         if not job.multikey:
                             companion = companions.get((job.doc_tex_abs, job.variant))
                             if companion is not None:
                                 record_failure(companion, "Matching ordinary edition failed", blocked=True)
                     else:
-                        if isinstance(result, _CompilationHandoff):
-                            handoffs[job] = result
-                            remaining[job] = len(result.chains)
-                            if result.chains:
-                                for index, chain in enumerate(result.chains):
-                                    enqueue(job, "child", (index, chain))
+                        if isinstance(result, _PendingCompilation):
+                            batch = _SupplementalRun.from_draft(job, result)
+                            supplemental[job] = batch
+                            if batch.remaining:
+                                children.extend(_SupplementalTask(batch, index) for index in range(batch.remaining))
                             else:
-                                enqueue(job, "resume", result)
+                                continuations.append(batch)
                             continue
-                        handoffs.pop(job, None)
-                        remaining.pop(job, None)
-                        if kind == "package":
+                        if isinstance(item, _SupplementalRun):
+                            supplemental.pop(job)
+                        if isinstance(item, _Package):
                             resultlist.commit_job(job)
                             successes.append(JobSuccess(job, result.warning_count,
                                                         result.diagnostics, result.skipped))
@@ -2456,48 +2437,38 @@ def run_jobs_parallel(
                         if (companion is not None and companion not in failed
                                 and companion not in packaging_started
                                 and companion in compiled and source in compiled):
-                            enqueue(companion, "package")
+                            continuations.append(_Package(companion, source, compiled[companion]))
                             packaging_started.add(companion)
-                if stop_requested["value"]:
-                    break
                 admit()
 
-            if stop_requested["value"]:
-                for future in fut_map:
+            if ABORT_EVENT.is_set():
+                for future in in_flight:
                     future.cancel()
-                # Let executor shut down; any running jobs may finish, but we will exit politely.
                 raise KeyboardInterrupt()
 
     finally:
-        # Executor shutdown above joins admitted workers first. A suspended
-        # generator may still own its job lock; closing it cannot race children.
-        # Include handoffs returned just as SIGINT stopped result consumption.
-        for future, (job, kind, payload) in fut_map.items():
-            if future.cancelled():
-                continue
-            try:
-                result = future.result()
-            except BaseException as error:
-                if kind == "child" and hasattr(error, "_ulsbs_child_data") and job in handoffs:
-                    handoffs[job].results[payload[0]] = error._ulsbs_child_data
-            else:
-                if isinstance(result, _CompilationHandoff):
-                    handoffs[job] = result
-                elif kind == "child" and job in handoffs:
-                    handoffs[job].results[payload[0]] = result
-        for job, state in handoffs.items():
-            if state.stages.gi_frame is None:
-                continue
-            state.error = KeyboardInterrupt()
-            try:
-                _advance_compilation(ui, assets, cfg, job, state)
-            except (KeyboardInterrupt, Exception):
-                pass
-            finally:
-                state.stages.close()
-        signal.signal(signal.SIGINT, old_int)
-        for job in jobs:
-            resultlist.discard_job(job)
+        # The executor has joined admitted workers, including child commands.
+        # Adopt even drafts returned just as SIGINT stopped result consumption.
+        try:
+            for future, item in in_flight.items():
+                if future.cancelled():
+                    continue
+                try:
+                    if isinstance(item, _SupplementalTask):
+                        item.collect(future)
+                    elif isinstance(item, Job):
+                        result = future.result()
+                        if isinstance(result, _PendingCompilation):
+                            supplemental[item] = _SupplementalRun.from_draft(item, result)
+                except BaseException:
+                    # The interrupted run only needs child reports and outstanding leases.
+                    continue
+            for batch in supplemental.values():
+                batch.interrupt()
+        finally:
+            signal.signal(signal.SIGINT, old_int)
+            for job in jobs:
+                resultlist.discard_job(job)
 
     for failure in sorted((item for item in failures if item.blocked),
                           key=lambda item: build_job_basename(item.job)):

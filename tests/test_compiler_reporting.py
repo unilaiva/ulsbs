@@ -587,8 +587,6 @@ class CompilerReportingTests(unittest.TestCase):
         return output.getvalue()
 
     def test_start_and_verbose_settings_are_atomic_without_locking_preparation(self):
-        worker = pipeline._JobUI(self.ui, self.job)
-
         def render(other_finished):
             def prepare(**kwargs):
                 self.assertTrue(other_finished.wait(timeout=5), "Preparation holds the output lock")
@@ -596,8 +594,8 @@ class CompilerReportingTests(unittest.TestCase):
 
             with patch.object(pipeline, "prepare_compile_dir", side_effect=prepare), \
                     patch.object(pipeline, "which", return_value=None):
-                with self.assertRaisesRegex(RuntimeError, "stop after preparation"):
-                    pipeline._compile_one_job(worker, object(), replace(self.cfg, verbose=True), self.job)
+                with self.assertRaisesRegex(pipeline.CompileError, "stop after preparation"):
+                    pipeline.compile_one_job(self.ui, object(), replace(self.cfg, verbose=True), self.job)
 
         text = self._render_with_competing_exec(render, self.ui.PRETXT_START)
         self.assertEqual(text.count(self.ui.PRETXT_START), 1)

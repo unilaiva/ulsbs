@@ -367,14 +367,13 @@ class LilyPondScoreTests(unittest.TestCase):
             dict(schema_version=1, requests=requests)))
         with patch.object(scores, "run_cmd", side_effect=engrave) as command, \
                 patch.object(scores.cache, "toolchain_fingerprint", return_value=None):
-            generation = scores.generate_selection_scores_staged(self.ui, self.job, "book", {}, [])
-            tasks = next(generation)
+            batch = scores.prepare_selection_score_batch(self.ui, self.job, "book", {}, [])
             command.assert_not_called()
-            for task in tasks:
-                task()
-            with self.assertRaises(StopIteration):
-                next(generation)
-        report = json.loads((self.root / "book.ulsbs-selection-score-results.json").read_text())
+            for chain in batch.chains:
+                chain()
+            batch.assemble()
+        self.assertEqual(batch.results_path, self.root / "book.ulsbs-selection-score-results.json")
+        report = json.loads(batch.results_path.read_text())
         dispatch = (self.root / "book.ulsbs-selection-score-variants.tex").read_text()
         return report, dispatch, command
 

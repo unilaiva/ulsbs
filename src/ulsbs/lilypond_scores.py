@@ -18,6 +18,7 @@ import math
 import re
 import shlex
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from fractions import Fraction
 from functools import partial
@@ -273,14 +274,23 @@ def _valid_key(key: object, *, mode: bool = False) -> bool:
             and (not mode or type(key.get("minor")) is int and key["minor"] in (0, 1)))
 
 
+@dataclass(frozen=True)
+class ScoreBatch:
+    """Independent quiet chains and their ordered assembly, which runs only after they drain."""
+
+    chains: tuple[Callable[[], None], ...]
+    assemble: Callable[[], None]
+    results_path: Path
+
+
 @measure("scores.generate")
 def generate_scores(ui, job, basename: str, scores: dict[str, Score],
                     env: dict[str, str], include_args: list[str], *, verbose: bool = False) -> None:
     """Run staged score generation synchronously, including its timing scope."""
-    for tasks in generate_scores_staged(ui, job, basename, scores, env, include_args,
-                                       verbose=verbose):
-        for task in tasks:
-            task()
+    batch = prepare_score_batch(ui, job, basename, scores, env, include_args, verbose=verbose)
+    for chain in batch.chains:
+        chain()
+    batch.assemble()
 
 
 def _engrave_chain(score, key, target, offset, dimensions, directory, env, include_args,
@@ -301,14 +311,9 @@ def _engrave_chain(score, key, target, offset, dimensions, directory, env, inclu
             break
 
 
-def generate_scores_staged(ui, job, basename: str, scores: dict[str, Score],
-                           env: dict[str, str], include_args: list[str], *, verbose: bool = False):
-    """Prepare independent score/offset chains, then assemble their ordered results.
-
-    First advance yields zero-argument callables. The coordinator must execute each
-    exactly once and wait for all to finish before advancing again. Chains own their
-    result/statistics storage and emit no UI output; the coordinator supplies child
-    timing scopes and propagates child exceptions. No timing scope spans the yield.
+def prepare_score_batch(ui, job, basename: str, scores: dict[str, Score],
+                        env: dict[str, str], include_args: list[str], *, verbose: bool = False) -> ScoreBatch:
+    """Resolve draft requests into quiet score/offset chains and a separate assembly step.
 
     The generated bindings carry ``LILYPOND_SCORE_MIN_SCALE`` alongside accepted graphics,
     keeping TeX's physical-box checks consistent with engraving and cache checks.
@@ -333,8 +338,6 @@ def generate_scores_staged(ui, job, basename: str, scores: dict[str, Score],
         ui.warning_line(f"{ui.fmt_doc(job)} Multikey LilyPond: no active score requests; using originals",
                         source="Scores", category="requests", log_path=result_file)
 
-    dispatch, results = [], []
-    warnings = {}
     chains, tasks, prepared = {}, [], []
     fingerprints = {}
     asset_directory = directory / "ulsbs-assets/ly"
@@ -402,8 +405,15 @@ def generate_scores_staged(ui, job, basename: str, scores: dict[str, Score],
                     directory, env, include_args, fingerprints[score.identity], result,
                 ))
 
-    yield tasks
+    return ScoreBatch(tuple(tasks), partial(_assemble_scores, ui, job, basename, result_file,
+                                            prepared, chains, started, verbose), result_file)
 
+
+def _assemble_scores(ui, job, basename, result_file, prepared, chains, started, verbose):
+    """Write multikey bindings and diagnostics in original request/offset order."""
+    dispatch, results = [], []
+    warnings = {}
+    directory = job.compile_dir
     statistics = {name: sum(result["statistics"][name] for result in chains.values())
                   for name in ("engravings", "cache_hits")}
     attempts = sum(len(result["rendered"]) for result in chains.values())
@@ -597,11 +607,11 @@ def _selection_chains(score, chains, directory, env, include_args, toolchain):
                        fingerprint, result)
 
 
-def generate_selection_scores_staged(ui, job, basename, env, include_args):
-    """Yield one batch of selection engraving tasks, then write direct bindings and results."""
+def prepare_selection_score_batch(ui, job, basename, env, include_args) -> ScoreBatch:
+    """Resolve selection requests and group work that shares original boundary capture."""
     directory = job.compile_dir
     result_file = directory / (basename + ".ulsbs-selection-score-results.json")
-    requests, results, groups, work, dispatch = [], [], {}, {}, {}
+    requests, groups, work = [], {}, {}
     try:
         envelope = json.loads(read_text(directory / (basename + ".ulsbs-selection-scores.json")))
         if (not isinstance(envelope, dict) or envelope.get("schema_version") != 1
@@ -671,9 +681,16 @@ def generate_selection_scores_staged(ui, job, basename, env, include_args):
         prepared.append((score, signature, record, offset, target, target_label, reason, chain))
 
     toolchain = cache.toolchain_fingerprint(env=env, cwd=directory) if work else None
-    yield [partial(_selection_chains, score, chains, directory, env, include_args, toolchain)
-           for score, chains in work.items()]
+    tasks = tuple(partial(_selection_chains, score, chains, directory, env, include_args, toolchain)
+                  for score, chains in work.items())
+    return ScoreBatch(tasks, partial(_assemble_selection_scores, ui, job, basename, result_file,
+                                     prepared), result_file)
 
+
+def _assemble_selection_scores(ui, job, basename, result_file, prepared):
+    """Write selection bindings and diagnostics in original request order."""
+    directory = job.compile_dir
+    results, dispatch = [], {}
     for score, signature, record, offset, target, target_label, reason, chain in prepared:
         outcome = {"offset": offset, "target": target, "attempts": [], "status": "fallback", "reason": reason}
         if chain is not None:

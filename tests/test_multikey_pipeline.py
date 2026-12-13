@@ -40,6 +40,7 @@ from ulsbs.deploy import deploy_results
 from ulsbs.diagnostics import Diagnostic
 from ulsbs.engine_assets import EngineAssets
 from ulsbs.jobs import Job, build_job_basename
+from ulsbs.lilypond_scores import ScoreBatch
 from ulsbs.lock import JobLock
 from ulsbs.multikey_publish import PublishedPackage
 
@@ -594,7 +595,8 @@ class MultikeyPipelineTests(unittest.TestCase):
         pipeline.prepare_compile_dir(self.ui, EngineAssets(), self.cfg, job)
         basename = build_job_basename(job)
         manifest = job.compile_dir / f"{basename}.ulsbs-multikey.json"
-        (job.compile_dir / f"{basename}.ulsbs-score-results.json").write_text('{"scores": []}')
+        results_path = job.compile_dir / f"{basename}.ulsbs-score-results.json"
+        results_path.write_text('{"scores": []}')
 
         def latex(*args, **kwargs):
             manifest.write_text('{"has_multikey_info": true, "multikey_info": {"songs": []}}')
@@ -604,6 +606,8 @@ class MultikeyPipelineTests(unittest.TestCase):
         resultlist.initialize(self.result, "score-verbosity")
         self.addCleanup(resultlist.delete)
         for verbose in (False, True):
+            assemble = Mock()
+            batch = ScoreBatch(chains=(), assemble=assemble, results_path=results_path)
             with self.subTest(verbose=verbose), \
                     patch.object(pipeline, "prepare_compile_dir"), \
                     patch.object(pipeline, "build_include_paths", return_value=({}, [], [])), \
@@ -615,16 +619,16 @@ class MultikeyPipelineTests(unittest.TestCase):
                     patch.object(pipeline, "step_multikey_ranges", return_value=(self.result / "ranges.json", 6)), \
                     patch.object(pipeline, "analyze_warnings", return_value=0), \
                     patch("ulsbs.lilypond_scores.prepare_scores", return_value={}), \
-                    patch("ulsbs.lilypond_scores.generate_scores_staged",
-                          side_effect=lambda *args, **kwargs: (batch for batch in [()])) as generate:
+                    patch("ulsbs.lilypond_scores.prepare_score_batch", return_value=batch) as prepare:
                 cfg = replace(self.cfg, multikey_lilypond_scores=True, verbose=verbose)
                 compilation = pipeline.compile_one_job(self.ui, Mock(), cfg, job)
                 self.assertEqual(compilation, pipeline.CompilationResult(0, 5))
-                generate.assert_called_once()
-                args = generate.call_args.args
+                prepare.assert_called_once()
+                args = prepare.call_args.args
                 self.assertIs(args[0].ui, self.ui)
                 self.assertEqual(args[1:], (job, basename, {}, {}, []))
-                self.assertEqual(generate.call_args.kwargs, {"verbose": verbose})
+                self.assertEqual(prepare.call_args.kwargs, {"verbose": verbose})
+                assemble.assert_called_once_with()
 
     def test_final_status_is_required_before_any_multikey_publication(self) -> None:
         payload = {"songs": []}
@@ -747,7 +751,7 @@ class MultikeyPipelineTests(unittest.TestCase):
                         return pipeline.CompilationResult(0, 5)
 
                     with self.packaging() as (package, publish), \
-                            patch.object(pipeline, "compile_one_job", side_effect=compile_job):
+                            patch.object(pipeline, "_start_compilation", side_effect=compile_job):
                         outcome = pipeline.run_jobs_parallel(self.ui, [ordinary, multikey], Mock(), self.cfg)
                     package.assert_not_called()
                     publish.assert_not_called()
@@ -853,7 +857,7 @@ class MultikeyPipelineTests(unittest.TestCase):
                 resultlist.initialize(self.result, f"parallel-{variant}-{enabled}")
                 try:
                     with self.packaging() as (package, publish), \
-                            patch.object(pipeline, "compile_one_job", side_effect=compile_job):
+                            patch.object(pipeline, "_start_compilation", side_effect=compile_job):
                         package.side_effect = package_ranges
                         publish.side_effect = publish_package
                         cfg = replace(self.cfg, json=enabled, max_parallel=1,
@@ -953,7 +957,7 @@ class MultikeyPipelineTests(unittest.TestCase):
                     packaged.set()
                     return pipeline.PackagingResult(result.warning_count + 1, result.diagnostics)
 
-                with patch.object(pipeline, "compile_one_job", side_effect=compile_job) as compile_mock, \
+                with patch.object(pipeline, "_start_compilation", side_effect=compile_job) as compile_mock, \
                         patch.object(pipeline, "finish_multikey_job", side_effect=finish) as finish_mock, \
                         patch.object(pipeline.cf, "wait", side_effect=wait), \
                         patch.object(pipeline, "JobSuccess", side_effect=success) as success_record:
@@ -1001,7 +1005,7 @@ class MultikeyPipelineTests(unittest.TestCase):
                     return completed, pending
 
                 with self.packaging() as (package, publish), \
-                        patch.object(pipeline, "compile_one_job", side_effect=compile_job), \
+                        patch.object(pipeline, "_start_compilation", side_effect=compile_job), \
                         patch.object(pipeline, "finish_multikey_job") as finish, \
                         patch.object(pipeline.cf, "wait", side_effect=wait):
                     outcome = pipeline.run_jobs_parallel(
@@ -1037,7 +1041,7 @@ class MultikeyPipelineTests(unittest.TestCase):
                     return pipeline.CompilationResult(0, 5)
 
                 try:
-                    with patch.object(pipeline, "compile_one_job", side_effect=compile_job), \
+                    with patch.object(pipeline, "_start_compilation", side_effect=compile_job), \
                             patch.object(pipeline, "finish_multikey_job", side_effect=KeyboardInterrupt) as finish:
                         with self.assertRaises(KeyboardInterrupt):
                             pipeline.run_jobs_parallel(
@@ -1136,7 +1140,7 @@ class MultikeyPipelineTests(unittest.TestCase):
 
                     jobs = [multikey] if mode == "absent" else [ordinary, multikey]
                     with self.packaging() as (package, publish), \
-                            patch.object(pipeline, "compile_one_job", side_effect=compile_job):
+                            patch.object(pipeline, "_start_compilation", side_effect=compile_job):
                         outcome = pipeline.run_jobs_parallel(
                             self.ui, jobs, Mock(), replace(self.cfg, json=enabled),
                         )
@@ -1193,7 +1197,7 @@ class MultikeyPipelineTests(unittest.TestCase):
             return PublishedPackage([], False)
 
         with self.packaging() as (_, publisher), \
-                patch.object(pipeline, "compile_one_job", side_effect=compile_job):
+                patch.object(pipeline, "_start_compilation", side_effect=compile_job):
             publisher.side_effect = publish
             outcome = pipeline.run_jobs_parallel(
                 self.ui, [multikey, ordinary, unrelated], Mock(),
@@ -1229,7 +1233,7 @@ class MultikeyPipelineTests(unittest.TestCase):
                         return pipeline.CompilationResult(0, 5)
 
                     with self.packaging() as (_, publish), \
-                            patch.object(pipeline, "compile_one_job", side_effect=compile_job):
+                            patch.object(pipeline, "_start_compilation", side_effect=compile_job):
                         publish.return_value = PublishedPackage([], False)
                         outcome = pipeline.run_jobs_parallel(
                             self.ui, multikey + ordinary, Mock(), replace(self.cfg, max_parallel=1),
@@ -1255,7 +1259,7 @@ class MultikeyPipelineTests(unittest.TestCase):
             return pipeline.CompilationResult(2, 5)
 
         with self.packaging() as (package, publish), \
-                patch.object(pipeline, "compile_one_job", side_effect=compile_job):
+                patch.object(pipeline, "_start_compilation", side_effect=compile_job):
             outcome = pipeline.run_jobs_parallel(self.ui, [ordinary, multikey], Mock(), self.cfg)
         package.assert_not_called()
         publish.assert_not_called()
@@ -1284,7 +1288,7 @@ class MultikeyPipelineTests(unittest.TestCase):
             inspected.set()
             return pipeline.CompilationResult(0, 5)
 
-        with patch.object(pipeline, "compile_one_job", side_effect=compile_job):
+        with patch.object(pipeline, "_start_compilation", side_effect=compile_job):
             outcome = pipeline.run_jobs_parallel(
                 self.ui, [failed, successful], Mock(), replace(self.cfg, max_parallel=2),
             )
@@ -1315,7 +1319,7 @@ class MultikeyPipelineTests(unittest.TestCase):
             return pipeline.CompilationResult(3, 5)
 
         with self.packaging() as (package, publish), \
-                patch.object(pipeline, "compile_one_job", side_effect=compile_job):
+                patch.object(pipeline, "_start_compilation", side_effect=compile_job):
             publish.return_value = PublishedPackage([build_job_basename(multikey) + "_RANGES.json"], True)
             outcome = pipeline.run_jobs_parallel(self.ui, [ordinary, multikey], Mock(), self.cfg)
         package.assert_called_once()
@@ -1354,7 +1358,7 @@ class MultikeyPipelineTests(unittest.TestCase):
                 resultlist.initialize(self.result, "packaging-error")
                 try:
                     with self.packaging() as (package, publish), \
-                            patch.object(pipeline, "compile_one_job", side_effect=compile_job):
+                            patch.object(pipeline, "_start_compilation", side_effect=compile_job):
                         failing = package if failure_stage == "package" else publish
                         failing.side_effect = ValueError("invalid range package")
                         outcome = pipeline.run_jobs_parallel(self.ui, [ordinary, multikey], Mock(), self.cfg)
@@ -1507,11 +1511,8 @@ class MultikeyPipelineTests(unittest.TestCase):
                 job = Job(root / self.doc.name, self.doc.stem, "default",
                           root / "temp" / "book" / "default", multikey)
                 self.ui.reset_mock()
-                with patch.object(pipeline, "JobLock"), patch.object(pipeline, "prepare_compile_dir"), \
-                        patch.object(pipeline, "which", return_value=None), \
-                        patch.object(pipeline, "make_variant_tex", side_effect=RuntimeError("stop")):
-                    with self.assertRaisesRegex(RuntimeError, "stop"):
-                        pipeline._compile_one_job(self.ui, Mock(), cfg, job)
+                with patch.object(pipeline, "which", return_value=None):
+                    pipeline._announce_compilation(self.ui, cfg, job)
                 settings, = self.ui.debug_line.call_args.args
                 lines = settings.splitlines()
                 self.assertEqual(len(lines), 3)

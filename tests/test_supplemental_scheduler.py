@@ -3,8 +3,8 @@
 
 """Qualify shared score scheduling with synthetic stages and real job locks.
 
-Only the expensive compilation generator is replaced. The public worker,
-handoffs, child execution, reporting, and coordinator remain real. Events bound
+Only the expensive draft and final stages are replaced. Worker scopes, lease
+transfer, child execution, reporting, and the coordinator remain real. Events bound
 all waits; no ordering assertion depends on a sleep or an elapsed-time threshold.
 """
 
@@ -29,6 +29,7 @@ from unittest.mock import patch
 from ulsbs import pipeline, resultlist, timing, util
 from ulsbs.config import Config
 from ulsbs.jobs import Job, build_job_basename
+from ulsbs.lilypond_scores import ScoreBatch
 from ulsbs.lock import JobLock
 from ulsbs.ui import UI
 
@@ -56,6 +57,7 @@ class SupplementalSchedulerTests(unittest.TestCase):
         self.maximum = 0
         self.gates = []
         self.closed = set()
+        self.before_release = {}
 
     def job(self, name):
         """Give each ordinary job its own source and lock directory."""
@@ -81,7 +83,7 @@ class SupplementalSchedulerTests(unittest.TestCase):
 
     @contextmanager
     def phase(self, name):
-        """Count actual running stages, excluding suspended generator frames."""
+        """Count actual running stages, excluding drafted parents waiting on children."""
         with self.condition:
             self.assertNotIn(name, self.active)
             self.active.add(name)
@@ -105,7 +107,7 @@ class SupplementalSchedulerTests(unittest.TestCase):
             probe.release()
 
     def assert_unlocked(self, job):
-        """Reacquisition proves the generator's finally block released its lock."""
+        """Reacquisition proves the worker or coordinator released its lease."""
         probe = JobLock(job.compile_dir)
         try:
             probe.acquire()
@@ -144,16 +146,12 @@ class SupplementalSchedulerTests(unittest.TestCase):
 
                     def compile_job(ui, assets, cfg, job, *, failed=failed, multikey=multikey,
                                     keep_temp=keep_temp, package_fails=package_fails):
-                        lock = JobLock(job.compile_dir)
-                        lock.acquire(owner=cfg.runtime.unique_id)
-                        try:
-                            (job.compile_dir / "diagnostic.log").write_text("reproducible build state")
-                            if job == failed:
-                                self.assertEqual(multikey.compile_dir.exists(), keep_temp or package_fails)
-                                raise pipeline.CompileError("intentional compile failure")
-                            return pipeline.CompilationResult(0, 7)
-                        finally:
-                            lock.release()
+                        self.assert_locked(job)
+                        (job.compile_dir / "diagnostic.log").write_text("reproducible build state")
+                        if job == failed:
+                            self.assertEqual(multikey.compile_dir.exists(), keep_temp or package_fails)
+                            raise pipeline.CompileError("intentional compile failure")
+                        return pipeline.CompilationResult(0, 7)
 
                     def package(ui, cfg, job, ordinary_job, compilation, *, keep_temp=keep_temp,
                                 package_fails=package_fails):
@@ -183,15 +181,11 @@ class SupplementalSchedulerTests(unittest.TestCase):
         finished, interrupted = self.job("finished"), self.job("interrupted")
 
         def compile_job(ui, assets, cfg, job):
-            lock = JobLock(job.compile_dir)
-            lock.acquire(owner=cfg.runtime.unique_id)
-            try:
-                (job.compile_dir / "build.log").write_text("tool output")
-                if job == interrupted:
-                    raise KeyboardInterrupt()
-                return pipeline.CompilationResult(0, 7)
-            finally:
-                lock.release()
+            self.assert_locked(job)
+            (job.compile_dir / "build.log").write_text("tool output")
+            if job == interrupted:
+                raise KeyboardInterrupt()
+            return pipeline.CompilationResult(0, 7)
 
         with redirect_stdout(io.StringIO()), patch.object(pipeline, "_compile_one_job", compile_job):
             with self.assertRaises(KeyboardInterrupt):
@@ -202,16 +196,20 @@ class SupplementalSchedulerTests(unittest.TestCase):
         report = interrupted.compile_dir / (build_job_basename(interrupted) + ".ulsbs-timings.json")
         self.assertEqual(json.loads(report.read_text())["status"], "interrupted")
 
-    @contextmanager
-    def locked(self, job):
-        """Keep the production lock alive across a synthetic generator's yield."""
-        lock = JobLock(job.compile_dir)
-        lock.acquire()
-        try:
-            yield
-        finally:
-            lock.release()
-            self.closed.add(job)
+    def draft(self, ui, job, chains, assemble=lambda: None, *, next_step=1):
+        """Return realistic draft state without invoking TeX or LilyPond."""
+        report = job.compile_dir / "scores.json"
+
+        def finish_scores():
+            self.assert_locked(job)
+            self.assertIs(pipeline._active_job_ui.get(), ui)
+            assemble()
+            report.write_text('{"scores": []}')
+
+        return pipeline._PreparedCompilation(
+            job.doc_tex_abs, job.compile_dir / job.doc_tex_abs.name, {}, [], self.root / "result",
+            job.compile_dir / "lilypond.log", next_step, ScoreBatch(tuple(chains), finish_scores, report),
+        )
 
     def run_scheduler(self, jobs, stages, *, capacity=3, control=None):
         """Run on the main thread, surfacing controller errors after safe cleanup."""
@@ -228,9 +226,33 @@ class SupplementalSchedulerTests(unittest.TestCase):
 
         controller = threading.Thread(target=supervise) if control else None
         output = io.StringIO()
+        by_dir = {job.compile_dir: job for job in jobs}
+        test = self
+
+        class ObservedLock(JobLock):
+            def release(lock):
+                if lock._fd is None:
+                    return
+                job = by_dir[lock.lock_path]
+                try:
+                    if job in test.before_release:
+                        test.before_release[job]()
+                except BaseException as error:
+                    errors.append(error)
+                finally:
+                    super().release()
+                    test.closed.add(job)
+
+        def finish(ui, assets, cfg, job, prepared):
+            self.assert_locked(job)
+            return pipeline.CompilationResult(0, prepared.next_step)
+
         try:
             with redirect_stdout(output), redirect_stderr(output), \
-                    patch.object(pipeline, "_compile_one_job", stages):
+                    patch.object(pipeline, "JobLock", ObservedLock), \
+                    patch.object(pipeline, "_announce_compilation"), \
+                    patch.object(pipeline, "_compile_one_job", stages), \
+                    patch.object(pipeline, "_finish_compilation", finish):
                 if controller:
                     controller.start()
                 self.outcome = pipeline.run_jobs_parallel(
@@ -256,27 +278,30 @@ class SupplementalSchedulerTests(unittest.TestCase):
             self.assert_unlocked(job)
 
     def test_one_slot_handoff_keeps_lock_without_keeping_worker(self):
-        parent, normal = self.job("parent"), self.job("normal")
+        parent, empty, normal = self.job("parent"), self.job("empty"), self.job("normal")
 
         def stages(ui, assets, cfg, job):
-            with self.locked(job):
-                with self.phase(job.doc_stem + ":initial"):
-                    if job == parent:
-                        ui.warning_line("parent-only-warning")
+            with self.phase(job.doc_stem + ":initial"):
                 if job == parent:
-                    def child():
-                        with self.phase("child"):
-                            self.assert_locked(parent)
-                            self.assertIsNot(pipeline._active_job_ui.get(), ui)
-                    yield (child,)
-                    # Empty supplemental batches must also resume with one slot.
-                    yield ()
+                    ui.warning_line("parent-only-warning")
+
+            def child():
+                with self.phase("child"):
+                    self.assert_locked(parent)
+                    self.assertIsNot(pipeline._active_job_ui.get(), ui)
+
+            def resume():
                 with self.phase(job.doc_stem + ":resume"):
                     self.assert_locked(job)
-                return pipeline.CompilationResult(0, 7)
 
-        self.run_scheduler([parent, normal], stages, capacity=1)
-        self.assert_successes([parent, normal], 1)
+            if job in (parent, empty):
+                return self.draft(ui, job, (child,) if job == parent else (), resume, next_step=7)
+            return pipeline.CompilationResult(0, 7)
+
+        self.run_scheduler([parent, empty, normal], stages, capacity=1)
+        self.assert_successes([parent, empty, normal], 1)
+        self.assertEqual(self.history, ["parent:initial", "child", "parent:resume",
+                                       "empty:initial", "empty:resume", "normal:initial"])
         self.assertEqual(self.maximum, 1)
         self.assertEqual(self.output.count("parent-only-warning"), 1)
         self.assertNotIn("child", self.output)
@@ -285,19 +310,21 @@ class SupplementalSchedulerTests(unittest.TestCase):
         jobs = [self.job("parent")] + [self.job(f"normal{i}") for i in range(8)]
 
         def stages(ui, assets, cfg, job):
-            with self.locked(job):
-                with self.phase(job.doc_stem):
-                    pass
-                if job == jobs[0]:
-                    def child(index):
-                        def run():
-                            with self.phase(f"child{index}"):
-                                self.assert_locked(job)
-                        return run
-                    yield tuple(child(i) for i in range(8))
+            with self.phase(job.doc_stem):
+                pass
+            if job == jobs[0]:
+                def child(index):
+                    def run():
+                        with self.phase(f"child{index}"):
+                            self.assert_locked(job)
+                    return run
+
+                def resume():
                     with self.phase("parent:resume"):
                         pass
-                return pipeline.CompilationResult(0, 1)
+
+                return self.draft(ui, job, (child(i) for i in range(8)), resume)
+            return pipeline.CompilationResult(0, 1)
 
         self.run_scheduler(jobs, stages, capacity=1)
         self.assert_successes(jobs, 1)
@@ -318,17 +345,16 @@ class SupplementalSchedulerTests(unittest.TestCase):
 
         def stages(ui, assets, cfg, job):
             name = job.doc_stem
-            with self.locked(job):
-                stage(name + ":initial")
-                if name in ("a", "b"):
-                    def child(index):
-                        def run():
-                            self.assert_locked(job)
-                            stage(f"{name}:child{index}")
-                        return run
-                    yield tuple(child(i) for i in range(1 if name == "a" else 2))
-                    stage(name + ":resume")
-                return pipeline.CompilationResult(0, 1)
+            stage(name + ":initial")
+            if name in ("a", "b"):
+                def child(index):
+                    def run():
+                        self.assert_locked(job)
+                        stage(f"{name}:child{index}")
+                    return run
+                return self.draft(ui, job, (child(i) for i in range(1 if name == "a" else 2)),
+                                  lambda: stage(name + ":resume"))
+            return pipeline.CompilationResult(0, 1)
 
         def control():
             self.until(lambda: self.active == {"a:initial", "b:initial", "c:initial"})
@@ -356,19 +382,18 @@ class SupplementalSchedulerTests(unittest.TestCase):
         children = self.gate()
 
         def stages(ui, assets, cfg, job):
-            with self.locked(job):
-                with self.phase(job.doc_stem):
-                    if job != jobs[0]:
-                        self.wait(normals)
-                if job == jobs[0]:
-                    def child(index):
-                        def run():
-                            with self.phase(f"child{index}"):
-                                self.assert_locked(job)
-                                self.wait(children)
-                        return run
-                    yield tuple(child(i) for i in range(6))
-                return pipeline.CompilationResult(0, 1)
+            with self.phase(job.doc_stem):
+                if job != jobs[0]:
+                    self.wait(normals)
+            if job == jobs[0]:
+                def child(index):
+                    def run():
+                        with self.phase(f"child{index}"):
+                            self.assert_locked(job)
+                            self.wait(children)
+                    return run
+                return self.draft(ui, job, (child(i) for i in range(6)))
+            return pipeline.CompilationResult(0, 1)
 
         def control():
             self.until(lambda: "normal0" in self.active and "normal1" in self.active
@@ -397,22 +422,25 @@ class SupplementalSchedulerTests(unittest.TestCase):
             return result
 
         def stages(ui, assets, cfg, job):
-            with self.locked(job):
-                ui.warning_line(job.doc_stem + "-before")
-                if job == parent:
-                    def child(index):
-                        def run():
-                            with self.phase(f"child{index}"):
-                                if index == 0:
-                                    self.wait(second_returned)
-                                self.assert_locked(parent)
-                                warnings.warn(f"private-{index}", UserWarning, stacklevel=2)
-                                timing._active.get().add("synthetic.child", index + 1)
-                        run.index = index
-                        return run
-                    yield tuple(child(i) for i in range(2))
+            ui.warning_line(job.doc_stem + "-before")
+
+            def after():
                 ui.warning_line(job.doc_stem + "-after")
-                return pipeline.CompilationResult(999, 23)
+
+            if job == parent:
+                def child(index):
+                    def run():
+                        with self.phase(f"child{index}"):
+                            if index == 0:
+                                self.wait(second_returned)
+                            self.assert_locked(parent)
+                            warnings.warn(f"private-{index}", UserWarning, stacklevel=2)
+                            timing._active.get().add("synthetic.child", index + 1)
+                    run.index = index
+                    return run
+                return self.draft(ui, job, (child(i) for i in range(2)), after, next_step=23)
+            after()
+            return pipeline.CompilationResult(999, 23)
 
         with patch.object(pipeline, "_run_score_chain", observed):
             self.run_scheduler([parent, other], stages)
@@ -433,7 +461,8 @@ class SupplementalSchedulerTests(unittest.TestCase):
         self.assertEqual(report["status"], "success")
         self.assertEqual(report["stages"]["synthetic.child"],
                          {"calls": 2, "elapsed_seconds": 3.0, "failures": 0})
-        self.assertEqual(report["stages"]["scores.generate"]["calls"], 1)
+        # This fixture skips real request preparation, but includes the batch and assembly.
+        self.assertEqual(report["stages"]["scores.generate"]["calls"], 2)
         self.assertNotIn("synthetic.child", json.loads((other.compile_dir /
                          (build_job_basename(other) + ".ulsbs-timings.json")).read_text())["stages"])
 
@@ -442,31 +471,37 @@ class SupplementalSchedulerTests(unittest.TestCase):
         running, release, failed = self.gate(), self.gate(), self.gate()
         drained = threading.Event()
         started = []
+        collect = pipeline._SupplementalTask.collect
+
+        def observe_failure(task, future):
+            try:
+                collect(task, future)
+            except ValueError:
+                failed.set()
+                raise
 
         def stages(ui, assets, cfg, job):
-            with self.locked(job):
-                ui.warning_line("retained-parent-warning")
-                try:
-                    def child(index):
-                        def run():
-                            with self.phase(f"child{index}"):
-                                started.append(index)
-                                self.assert_locked(job)
-                                if index == 0:
-                                    self.wait(running)
-                                    failed.set()
-                                    raise ValueError("unexpected-score-error")
-                                self.assertEqual(index, 1, "Unadmitted sibling started after failure")
-                                running.set()
-                                self.wait(release)
-                                self.assert_locked(job)
-                                drained.set()
-                        return run
-                    yield tuple(child(i) for i in range(6))
-                    self.fail("Failed parent resumed as success")
-                finally:
-                    self.assertTrue(drained.is_set(), "Parent closed before running child drained")
-            return pipeline.CompilationResult(0, 1)
+            ui.warning_line("retained-parent-warning")
+
+            def child(index):
+                def run():
+                    with self.phase(f"child{index}"):
+                        started.append(index)
+                        self.assert_locked(job)
+                        if index == 0:
+                            self.wait(running)
+                            raise ValueError("unexpected-score-error")
+                        self.assertEqual(index, 1, "Unadmitted sibling started after failure")
+                        running.set()
+                        self.wait(release)
+                        self.assert_locked(job)
+                        drained.set()
+                return run
+
+            return self.draft(ui, job, (child(i) for i in range(6)),
+                              lambda: self.fail("Failed parent resumed as success"))
+
+        self.before_release[parent] = lambda: self.assertTrue(drained.is_set(), "Parent unlocked before child drained")
 
         def control():
             self.wait(failed)
@@ -474,7 +509,8 @@ class SupplementalSchedulerTests(unittest.TestCase):
             self.assertNotIn(parent, self.closed)
             release.set()
 
-        self.run_scheduler([parent], stages, capacity=2, control=control)
+        with patch.object(pipeline._SupplementalTask, "collect", observe_failure):
+            self.run_scheduler([parent], stages, capacity=2, control=control)
         self.assertEqual(sorted(started), [0, 1])
         self.assertEqual(self.outcome.successes, [])
         self.assertEqual(len(self.outcome.failures), 1)
@@ -501,31 +537,27 @@ class SupplementalSchedulerTests(unittest.TestCase):
                            started=started, child_started=child_started,
                            interrupt=interrupt, drained=drained):
                     started.add(job)
-                    with self.locked(job):
-                        if job == normal:
-                            with self.phase("interrupt-normal"):
-                                self.wait(child_started)
-                                if interrupt == "sigint":
-                                    signal.getsignal(signal.SIGINT)(signal.SIGINT, None)
-                                else:
-                                    raise KeyboardInterrupt()
-                        elif job == parent:
-                            try:
-                                def child():
-                                    with self.phase("interrupt-child"):
-                                        self.assert_locked(parent)
-                                        child_started.set()
-                                        self.wait(pipeline.ABORT_EVENT)
-                                        self.assert_locked(parent)
-                                        drained.set()
-                                yield (child,) * 5
-                                self.fail("Interrupted parent must not resume")
-                            finally:
-                                self.assertTrue(drained.is_set())
-                        else:
-                            self.fail("Pending normal admitted after interruption")
+                    if job == normal:
+                        with self.phase("interrupt-normal"):
+                            self.wait(child_started)
+                            if interrupt == "sigint":
+                                signal.getsignal(signal.SIGINT)(signal.SIGINT, None)
+                            else:
+                                raise KeyboardInterrupt()
                         return pipeline.CompilationResult(0, 1)
+                    if job == parent:
+                        def child():
+                            with self.phase("interrupt-child"):
+                                self.assert_locked(parent)
+                                child_started.set()
+                                self.wait(pipeline.ABORT_EVENT)
+                                self.assert_locked(parent)
+                                drained.set()
+                        return self.draft(ui, job, (child,) * 5,
+                                          lambda: self.fail("Interrupted parent must not resume"))
+                    self.fail("Pending normal admitted after interruption")
 
+                self.before_release[parent] = lambda drained=drained: self.assertTrue(drained.is_set())
                 with self.assertRaises(KeyboardInterrupt):
                     self.run_scheduler([parent, normal, pending], stages, capacity=2)
                 self.assertEqual(started, {parent, normal})
@@ -543,51 +575,37 @@ class SupplementalSchedulerTests(unittest.TestCase):
         parent = self.job("unconsumed-parent")
         returned = []
         child_started = threading.Event()
-        interrupted = threading.Event()
         old_handler = signal.getsignal(signal.SIGINT)
-        original = pipeline.compile_one_job
+        original = pipeline._start_compilation
 
         def retain_handoff(ui, assets, cfg, job):
             state = original(ui, assets, cfg, job)
-            self.assertIsInstance(state, pipeline._CompilationHandoff)
+            self.assertIsInstance(state, pipeline._PendingCompilation)
             self.assertTrue(pipeline.ABORT_EVENT.is_set())
             self.assert_locked(parent)
-            # Retain a strong reference beyond executor shutdown: GC must not be
-            # what closes this generator or releases the suspended parent's lock.
+            # Retain a reference beyond shutdown to prove the coordinator took the lease.
             returned.append(state)
             return state
 
         def cleanup_retained():
             for state in returned:
-                state.stages.close()
+                if state.lease is not None:
+                    state.take_lease().release()
 
         self.addCleanup(cleanup_retained)
 
         def stages(ui, assets, cfg, job):
-            with self.locked(job):
-                def child():
-                    child_started.set()
+            # Request abort while the initial worker still owns the lease.
+            signal.getsignal(signal.SIGINT)(signal.SIGINT, None)
+            return self.draft(ui, job, (child_started.set,),
+                              lambda: self.fail("Unconsumed interrupted draft resumed normally"))
 
-                # The future cannot be consumed yet: its worker is still inside
-                # next(stages), and has not constructed/returned the handoff.
-                signal.getsignal(signal.SIGINT)(signal.SIGINT, None)
-                try:
-                    yield (child,)
-                    self.fail("Unconsumed interrupted handoff resumed normally")
-                except KeyboardInterrupt:
-                    self.assertIs(pipeline._active_job_ui.get(), ui)
-                    self.assert_locked(job)
-                    interrupted.set()
-                    raise
-            return pipeline.CompilationResult(0, 1)
-
-        with patch.object(pipeline, "compile_one_job", retain_handoff):
+        with patch.object(pipeline, "_start_compilation", retain_handoff):
             with self.assertRaises(KeyboardInterrupt):
                 self.run_scheduler([parent], stages, capacity=1)
         self.assertEqual(len(returned), 1)
-        self.assertTrue(interrupted.is_set(), "Cleanup did not throw into the suspended parent")
         self.assertFalse(child_started.is_set())
-        self.assertIsNone(returned[0].stages.gi_frame)
+        self.assertIsNone(returned[0].lease)
         self.assertEqual(self.closed, {parent})
         self.assert_unlocked(parent)
         report = json.loads((parent.compile_dir /
@@ -604,37 +622,35 @@ class SupplementalSchedulerTests(unittest.TestCase):
         states, calls, successful_reports = [], [], []
         report_path = parent.compile_dir / (build_job_basename(parent) + ".ulsbs-timings.json")
 
-        def observe_advance(ui, assets, cfg, job, handoff=None):
-            calls.append(handoff)
-            result = original(ui, assets, cfg, job, handoff)
-            if handoff is None:
-                self.assertIsInstance(result, pipeline._CompilationHandoff)
+        def observe_advance(ui, assets, cfg, job, *, defer_scores=False, supplemental=None):
+            calls.append(supplemental)
+            result = original(ui, assets, cfg, job, defer_scores=defer_scores, supplemental=supplemental)
+            if supplemental is None:
+                self.assertIsInstance(result, pipeline._PendingCompilation)
                 states.append(result)
             else:
                 self.assertIsInstance(result, pipeline.CompilationResult)
                 self.assertTrue(pipeline.ABORT_EVENT.is_set())
-                self.assertIsNone(handoff.stages.gi_frame)
+                self.assertIsNone(supplemental.pending.lease)
                 self.assert_unlocked(parent)
                 successful_reports.append(report_path.read_bytes())
             return result
 
         def stages(ui, assets, cfg, job):
-            with self.locked(job):
-                yield ()
+            def resume():
                 with self.phase("finishing-resume"):
                     self.assert_locked(job)
-                    # Stop consumption before this resume future can complete,
-                    # while allowing its already-running generator to finish.
+                    # Stop consumption but allow the already-running resume to finish.
                     signal.getsignal(signal.SIGINT)(signal.SIGINT, None)
-                return pipeline.CompilationResult(0, 9)
+            return self.draft(ui, job, (), resume, next_step=9)
 
         with patch.object(pipeline, "_advance_compilation", observe_advance):
             with self.assertRaises(KeyboardInterrupt):
                 self.run_scheduler([parent], stages, capacity=1)
-        self.assertEqual(len(calls), 2, "Abort cleanup advanced an exhausted generator")
+        self.assertEqual(len(calls), 2, "Abort cleanup re-ran a completed resume")
         self.assertIsNone(calls[0])
-        self.assertIs(calls[1], states[0])
-        self.assertIsNone(states[0].stages.gi_frame)
+        self.assertIs(calls[1].pending, states[0])
+        self.assertIsNone(states[0].lease)
         self.assertEqual(len(successful_reports), 1)
         self.assertEqual(report_path.read_bytes(), successful_reports[0])
         self.assertEqual(json.loads(successful_reports[0])["status"], "success")
@@ -643,6 +659,33 @@ class SupplementalSchedulerTests(unittest.TestCase):
         self.assertFalse(self.active)
         self.assertEqual(signal.getsignal(signal.SIGINT), old_handler)
         self.assertEqual(self.output.count("successful"), 1)
+
+    def test_abort_before_resume_worker_claims_the_lease(self):
+        parent = self.job("ready-to-resume")
+        child_ran = threading.Event()
+        run_phase = pipeline._run_job_phase
+        pending = []
+
+        def stages(ui, assets, cfg, job):
+            return self.draft(ui, job, (child_ran.set,),
+                              lambda: self.fail("Aborted resume must not assemble bindings"))
+
+        def interrupt_resume(function, job, *args):
+            if function is pipeline._resume_compilation:
+                self.assertTrue(child_ran.is_set())
+                pending.append(args[-1].pending)
+                self.assert_locked(parent)
+                signal.getsignal(signal.SIGINT)(signal.SIGINT, None)
+            return run_phase(function, job, *args)
+
+        with patch.object(pipeline, "_run_job_phase", interrupt_resume):
+            with self.assertRaises(KeyboardInterrupt):
+                self.run_scheduler([parent], stages, capacity=1)
+        self.assertEqual(len(pending), 1)
+        self.assertIsNone(pending[0].lease)
+        self.assertEqual(self.closed, {parent})
+        self.assert_unlocked(parent)
+        self.assertNotIn("successful", self.output)
 
     def test_subprocess_abort_reaps_live_descendant_before_parent_unlock(self):
         parent, pending = self.job("process-parent"), self.job("process-pending")
@@ -695,26 +738,27 @@ class SupplementalSchedulerTests(unittest.TestCase):
 
         def stages(ui, assets, cfg, job):
             self.assertEqual(job, parent, "Pending normal started after abort")
-            with self.locked(job):
-                try:
-                    def child():
-                        with self.phase("subprocess-child"):
-                            try:
-                                util.run_cmd([sys.executable, "-c", leader, descendant, str(port)])
-                                self.fail("Aborted command returned normally")
-                            except KeyboardInterrupt:
-                                self.assert_locked(parent)
-                                assert_reaped()
-                                command_drained.set()
-                                self.wait(release_child)
-                                raise
-                    yield (child,)
-                    self.fail("Interrupted parent resumed")
-                finally:
-                    self.assertTrue(command_drained.is_set())
-                    self.assert_locked(parent)
-                    assert_reaped()
-            return pipeline.CompilationResult(0, 1)
+
+            def child():
+                with self.phase("subprocess-child"):
+                    try:
+                        util.run_cmd([sys.executable, "-c", leader, descendant, str(port)])
+                        self.fail("Aborted command returned normally")
+                    except KeyboardInterrupt:
+                        self.assert_locked(parent)
+                        assert_reaped()
+                        command_drained.set()
+                        self.wait(release_child)
+                        raise
+
+            return self.draft(ui, job, (child,), lambda: self.fail("Interrupted parent resumed"))
+
+        def before_release():
+            self.assertTrue(command_drained.is_set())
+            self.assert_locked(parent)
+            assert_reaped()
+
+        self.before_release[parent] = before_release
 
         def control():
             connection, _ = listener.accept()

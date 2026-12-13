@@ -91,10 +91,9 @@ class StagedScoreTests(unittest.TestCase):
                     parent = Timings()
                     with collect(parent):
                         if staged:
-                            generator = scores.generate_scores_staged(
+                            batch = scores.prepare_score_batch(
                                 self.ui, self.job, "book", self.prepared, {}, [], verbose=verbose)
-                            tasks = next(generator)
-                            self.assertEqual(len(tasks), 12)
+                            self.assertEqual(len(batch.chains), 12)
                             self.assertEqual(calls, [])
                             self.ui.assert_not_called()
                             self.ui.debug_line.assert_not_called()
@@ -104,7 +103,7 @@ class StagedScoreTests(unittest.TestCase):
                             before = list(self.ui.mock_calls)
                             # Complete in reverse submission order on worker threads.
                             with ThreadPoolExecutor(max_workers=1) as pool:
-                                for task in reversed(tasks):
+                                for task in reversed(batch.chains):
                                     child = Timings()
 
                                     def run(task=task, child=child):
@@ -115,8 +114,7 @@ class StagedScoreTests(unittest.TestCase):
                                     self.assertGreater(child.stages["scores.candidate"]["calls"], 0)
                             self.assertEqual(parent.stages, {})
                             self.assertEqual(self.ui.mock_calls, before)
-                            with self.assertRaises(StopIteration):
-                                next(generator)
+                            batch.assemble()
                         else:
                             scores.generate_scores(self.ui, self.job, "book", self.prepared,
                                                    {}, [], verbose=verbose)
@@ -156,20 +154,18 @@ class StagedScoreTests(unittest.TestCase):
                 patch.object(scores.cache, "toolchain_fingerprint", return_value=None), \
                 patch.object(scores.cache, "source_fingerprint", return_value=None), \
                 patch.object(scores, "run_cmd", side_effect=command) as tool:
-            generator = scores.generate_scores_staged(
+            batch = scores.prepare_score_batch(
                 self.ui, self.job, "book", self.prepared, {}, [], verbose=True)
-            tasks = next(generator)
             self.ui.reset_mock()
             stdout = io.StringIO()
             with redirect_stdout(stdout), ThreadPoolExecutor(max_workers=4) as pool:
-                for future in [pool.submit(task) for task in tasks]:
+                for future in [pool.submit(task) for task in batch.chains]:
                     future.result()
             self.assertEqual(stdout.getvalue(), "")
             self.assertEqual(self.ui.mock_calls, [])
             self.assertEqual(tool.call_count, 28)
             self.assertFalse((self.root / "book.ulsbs-score-results.json").exists())
-            with self.assertRaises(StopIteration):
-                next(generator)
+            batch.assemble()
         report, dispatch = self.output()
         self.assertFalse(report["scores"][0]["cache_eligible"])
         self.assertEqual(report["attempts"], 28)
@@ -178,15 +174,15 @@ class StagedScoreTests(unittest.TestCase):
         self.assertEqual(self.ui.debug_line.call_count, 29)
         self.ui.warning_line.assert_called_once()
 
-    def test_empty_tasks_still_require_resume_to_write_results(self):
+    def test_empty_batch_still_requires_assembly_to_write_results(self):
         self.write_requests([])
         with patch.object(scores.cache, "toolchain_fingerprint") as tools:
-            generator = scores.generate_scores_staged(self.ui, self.job, "book", {}, {}, [])
-            self.assertEqual(next(generator), [])
+            batch = scores.prepare_score_batch(self.ui, self.job, "book", {}, {}, [])
+            self.assertEqual(batch.chains, ())
             tools.assert_not_called()
-            self.assertFalse((self.root / "book.ulsbs-score-results.json").exists())
-            with self.assertRaises(StopIteration):
-                next(generator)
+            self.assertEqual(batch.results_path, self.root / "book.ulsbs-score-results.json")
+            self.assertFalse(batch.results_path.exists())
+            batch.assemble()
         report, dispatch = self.output()
         self.assertEqual(report["scores"], [])
         self.assertEqual(report["attempts"], 0)
@@ -198,12 +194,11 @@ class StagedScoreTests(unittest.TestCase):
                 patch.object(scores.cache, "toolchain_fingerprint", return_value=None), \
                 patch.object(scores.cache, "source_fingerprint", return_value=None), \
                 patch.object(scores, "_engrave", side_effect=RuntimeError("child failed")):
-            generator = scores.generate_scores_staged(
+            batch = scores.prepare_score_batch(
                 self.ui, self.job, "book", self.prepared, {}, [])
-            task = next(generator)[0]
+            task = batch.chains[0]
             with self.assertRaisesRegex(RuntimeError, "child failed"):
                 task()
-            generator.close()
             self.assertFalse((self.root / "book.ulsbs-score-results.json").exists())
             with self.assertRaisesRegex(RuntimeError, "child failed"):
                 scores.generate_scores(self.ui, self.job, "book", self.prepared, {}, [])

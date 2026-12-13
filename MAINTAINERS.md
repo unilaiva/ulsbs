@@ -80,7 +80,8 @@ Before distributing an engine change:
   with `--keep-temp` to locate expensive stages; nested stage totals are inclusive.
 - For supplemental-score scheduling changes, run `test_supplemental_scheduler`
   and `test_lilypond_scores_staged` as well as score/cache, pipeline/reporting and
-  real score/range integrations. Preserve one shared capacity/memory policy,
+  real score/range integrations. See [build jobs and publication](ARCHITECTURE.md#build-jobs-and-publication)
+  for phase transitions and lease ownership. Preserve one shared capacity/memory policy,
   worker-free locked parent handoffs, FIFO continuation/child/main admission,
   deterministic deduplication and sequential retries. Qualify one-slot saturation,
   mixed work and spare-capacity tails, quiet children, failure/interrupt boundaries
