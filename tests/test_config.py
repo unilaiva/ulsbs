@@ -679,7 +679,7 @@ class MultikeyConfigTests(unittest.TestCase):
                 queue = stack.enter_context(patch("ulsbs.cli.build_job_queue", side_effect=ValueError("bad selector")))
                 effects = [stack.enter_context(patch("ulsbs.cli." + name)) for name in (
                     "setup_temp_dir", "run_self_in_container", "require_tools", "ensure_dir",
-                    "resultlist.initialize", "resultlist.write_header", "run_jobs_parallel",
+                    "resultlist.RunInventory", "run_jobs_parallel",
                 )]
                 rc = _run_cli(UI(use_colors=False), SimpleNamespace(), [*flags, str(self.root)])
                 self.assertEqual(rc, 1)

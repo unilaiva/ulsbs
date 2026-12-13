@@ -362,17 +362,18 @@ def _run_project(ui: UI, assets: EngineAssets, cfg: Config, ns: argparse.Namespa
     def acquire() -> None:
         lease.enter_context(project_run_lock(proj.project_root, delegate=ticket, worker=worker))
 
-    def post_compile() -> int:
+    def post_compile(inventory: resultlist.InventoryFile | None = None) -> int:
         """Return the status of any host-side deployment after a successful build."""
         if cfg.runtime.in_container:
             return 0
         status = 0
         if cfg.deploy and not cfg.shell:
-            resultlist.initialize(proj.result_dir, unique_id)
+            if inventory is None:  # The container published the same run ID on the shared mount.
+                inventory = resultlist.InventoryFile(proj.result_dir / f"{RESULTLIST_BASENAME}_{unique_id}.txt")
             ui.plain("")
             ui.start_spinner(ui.colorize("", ui.C_DGRAY))
             try:
-                status = int(not deploy_results(ui=ui, cfg=cfg).successful)
+                status = int(not deploy_results(ui=ui, cfg=cfg, inventory=inventory).successful)
             finally:
                 # Restore the cursor even if deployment is interrupted or fails.
                 ui.stop_spinner()
@@ -398,12 +399,11 @@ def _run_project(ui: UI, assets: EngineAssets, cfg: Config, ns: argparse.Namespa
                 # An aborted run can leave older inventories alongside its own.
                 # Never deploy those against files overwritten by a newer run.
                 reslist = max(resultlist_files, key=lambda path: (path.stat().st_mtime_ns, path.name))
-                resultlist.initialize_with_file(reslist)
-                records = resultlist.lines()
+                inventory = resultlist.InventoryFile(reslist)
                 incomplete = any(
-                    "Compilation ABORTED" in line
-                    or re.search(r"Jobs (?:failed|blocked): [1-9]\d*", line)
-                    for line in records
+                    "Compilation ABORTED" in record.text
+                    or re.search(r"Jobs (?:failed|blocked): [1-9]\d*", record.text)
+                    for record in inventory.read().records if isinstance(record, resultlist.RunNote)
                 )
                 if incomplete:
                     ui.info_line("Explicit partial deployment: only inventoried successful jobs "
@@ -413,7 +413,7 @@ def _run_project(ui: UI, assets: EngineAssets, cfg: Config, ns: argparse.Namespa
                 for obsolete in resultlist_files:
                     if obsolete != reslist:
                         obsolete.unlink(missing_ok=True)
-                status = int(not deploy_results(ui=ui, cfg=cfg).successful)
+                status = int(not deploy_results(ui=ui, cfg=cfg, inventory=inventory).successful)
             else:
                 ui.nodeploy_line("Nothing to deploy!")
         ui.plain("")
@@ -536,9 +536,8 @@ def _run_project(ui: UI, assets: EngineAssets, cfg: Config, ns: argparse.Namespa
     ensure_dir(cfg.runtime.project_paths.temp_dir)
     ensure_dir(cfg.runtime.project_paths.result_dir)
 
-    # initialize resultfile in temp
-    resultlist.initialize(cfg.runtime.project_paths.temp_dir, cfg.runtime.unique_id)
-    resultlist.write_header()
+    inventory = resultlist.RunInventory(proj.temp_dir, unique_id)
+    inventory.write_header()
 
     print_plan_summary(ui=ui, cfg=cfg, jobs_count=len(jobs))
     print_variant_selections(ui=ui, cfg=cfg, jobs=jobs)
@@ -551,6 +550,7 @@ def _run_project(ui: UI, assets: EngineAssets, cfg: Config, ns: argparse.Namespa
                 jobs=jobs,
                 assets=assets,
                 cfg=cfg,
+                inventory=inventory,
             )
         ui.stop_spinner()
     except KeyboardInterrupt:
@@ -560,7 +560,7 @@ def _run_project(ui: UI, assets: EngineAssets, cfg: Config, ns: argparse.Namespa
         # Mark result list and copy the resultlist into result/ so host-side
         # deploy tooling can see it, and exit quietly
         try:
-            resultlist.abort(proj.result_dir)
+            inventory.abort(proj.result_dir)
         except Exception:
             pass
 
@@ -570,13 +570,13 @@ def _run_project(ui: UI, assets: EngineAssets, cfg: Config, ns: argparse.Namespa
 
         return 130
 
-    resultlist.finalize(dst_dir=proj.result_dir, runresult=result, delete_existing_resultlists_in_dst=True)
+    published_inventory = inventory.finalize(proj.result_dir, result)
 
     if cfg.clean_temp and not result.failures:
         # The scheduler already retired its successful job trees. Remove only
         # this run's temp inventory, never another run's jobs or diagnostics.
         try:
-            (proj.temp_dir / f"{RESULTLIST_BASENAME}_{unique_id}.txt").unlink(missing_ok=True)
+            inventory.path.unlink(missing_ok=True)
         except OSError as error:
             ui.warning_line(f"Could not remove temporary result list: {error}")
     elif cfg.clean_temp:
@@ -599,7 +599,7 @@ def _run_project(ui: UI, assets: EngineAssets, cfg: Config, ns: argparse.Namespa
         ui.plain("")
         return 1
 
-    return post_compile()
+    return post_compile(published_inventory)
 
 
 def main(argv: List[str] | None = None) -> int:

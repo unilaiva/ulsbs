@@ -1,48 +1,89 @@
 # SPDX-FileCopyrightText: 2016-2026 Lari Natri <lari.natri@iki.fi>
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""
-Maintain a text file listing compilation results for deploy steps.
-This file is part of the 'ulsbs' package.
-"""
+"""Read retained deployment inventories and write one compiler run's records."""
 
 from __future__ import annotations
 
 from collections.abc import Iterable
-from contextlib import contextmanager
-from contextvars import ContextVar
-from functools import wraps
+from dataclasses import asdict, dataclass
+from enum import Enum
 import hashlib
 import json
 import os
 from pathlib import Path
 import shutil
 import tempfile
-from threading import RLock
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypeVar
 
-from .constants import (
-    RESULTLIST_SEPARATOR,
-    RESULT_TYPE_INFO,
-    RESULTLIST_BASENAME,
-)
-from .util import ensure_dir, read_text, create_unique_id, current_time_human_readable
+from . import constants as c
+from .util import create_unique_id, current_time_human_readable, read_text
 
 if TYPE_CHECKING:
     from .pipeline import ParallelRunResult
 
-# Module-level variables, all initialized by initialize()
-_initialized: bool = False
-_unique_id: str | None = None
-_dir: Path | None = None
-_resultlist_file: Path | None = None  # with path
-_resultlist_filename: Path | None = None
-_finalized: bool = False
-_moved: bool = False
-_lock = RLock()
-_unscoped = object()
-_job_key: ContextVar[object] = ContextVar("resultlist_job_key", default=_unscoped)
-_pending: dict[object, list[str]] = {}
+
+class ArtifactKind(str, Enum):
+    """Deployable kinds in the historical result-list format (not SyncTeX)."""
+
+    PDF = c.RESULT_TYPE_MAIN_PDF
+    JSON = c.RESULT_TYPE_JSON
+    RANGE = c.RESULT_TYPE_MULTIKEY_PDF
+    INDEX = c.RESULT_TYPE_MULTIKEY_JSON
+    PRINTOUT = c.RESULT_TYPE_PRINTOUT_PDF
+    IMAGE = c.RESULT_TYPE_IMAGE
+    MIDI = c.RESULT_TYPE_MIDIDIR
+    AUDIO = c.RESULT_TYPE_AUDIODIR
+    COMMON_ICON = c.RESULT_TYPE_COMMONICON
+    COMMON_SOCIAL = c.RESULT_TYPE_COMMONSOCIAL
+    COMMON_METADATA = c.RESULT_TYPE_COMMONMETADATA
+    COMMON_OTHER = c.RESULT_TYPE_COMMONOTHER
+
+
+@dataclass(frozen=True)
+class Artifact:
+    """An output name, or a source path for common assets."""
+
+    kind: ArtifactKind
+    name: str
+
+
+@dataclass(frozen=True)
+class OrdinaryReceipt:
+    """Ordinary edition eligibility and fingerprints before companion linking."""
+
+    pdf: str
+    variant: str | None
+    pdf_sha256: str | None
+    json_sha256: str | None = None
+
+
+@dataclass(frozen=True)
+class CompanionReceipt:
+    """Fingerprints of the range index and the linked ordinary metadata."""
+
+    pdf: str
+    index_sha256: str | None
+    json_sha256: str | None = None
+
+
+@dataclass(frozen=True)
+class RunNote:
+    """Human-readable status, not an artifact."""
+
+    text: str
+
+
+@dataclass(frozen=True)
+class UnrecognizedLine:
+    """Keep unknown or malformed lines verbatim when adding common records."""
+
+    text: str
+
+
+JobRecord = Artifact | OrdinaryReceipt | CompanionReceipt
+InventoryRecord = JobRecord | RunNote | UnrecognizedLine
+Receipt = TypeVar("Receipt", OrdinaryReceipt, CompanionReceipt)
 
 
 def file_sha256(path: Path) -> str:
@@ -51,311 +92,183 @@ def file_sha256(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def record_edition(kind: str, pdf: str, **fields) -> None:
-    """Buffer the fingerprints for an ordinary or completed companion job."""
-    append_line(kind, json.dumps({"pdf": pdf, **fields}, separators=(",", ":")))
-
-
-def edition_records(records: list[str], kind: str) -> dict[str, dict]:
-    """Read edition receipts from this run only; ambiguous duplicates are unusable."""
-    editions = {}
-    ambiguous = set()
-    for line in records:
-        record_kind, _, payload = line.partition(RESULTLIST_SEPARATOR)
-        if record_kind != kind:
-            continue
+def _decode(line: str) -> InventoryRecord:
+    kind, sep, payload = line.partition(c.RESULTLIST_SEPARATOR)
+    if sep and kind == c.RESULT_TYPE_INFO:
+        return RunNote(payload)
+    if sep and kind in (c.RESULT_TYPE_EDITION, c.RESULT_TYPE_EDITION_MULTIKEY):
         try:
-            receipt = json.loads(payload)
-            pdf = receipt["pdf"]
-        except (ValueError, TypeError, KeyError):
-            continue
-        if isinstance(pdf, str):
-            if pdf in editions:
-                ambiguous.add(pdf)
-            editions[pdf] = receipt
-    return {pdf: receipt for pdf, receipt in editions.items() if pdf not in ambiguous}
+            data = json.loads(payload)
+            pdf = data["pdf"]
+            if not isinstance(pdf, str):
+                return UnrecognizedLine(line)
+            def digest(key: str) -> str | None:
+                value = data.get(key)
+                return value if isinstance(value, str) else None
+            if kind == c.RESULT_TYPE_EDITION:
+                # Count even invalid receipts for duplicate detection. An empty
+                # variant is invalid, unlike null (a document, not a songbook).
+                variant = data.get("variant", "")
+                if variant is not None and not isinstance(variant, str):
+                    variant = ""
+                return OrdinaryReceipt(pdf, variant, digest("pdf_sha256"), digest("json_sha256"))
+            else:
+                return CompanionReceipt(pdf, digest("index_sha256"), digest("json_sha256"))
+        except (ValueError, KeyError, TypeError):
+            pass
+    elif sep:
+        try:
+            return Artifact(ArtifactKind(kind), payload)
+        except ValueError:
+            pass
+    return UnrecognizedLine(line)
 
 
-def _synchronized(function):
-    @wraps(function)
-    def locked(*args, **kwargs):
-        with _lock:
-            return function(*args, **kwargs)
-
-    return locked
-
-
-@contextmanager
-def job_scope(job_key: object):
-    """Expose committed records plus this job's provisional records locally.
-
-    Keys must be hashable. Leaving the scope does not commit or discard records,
-    so separate compilation and packaging workers can share the same key.
-    """
-    hash(job_key)
-    token = _job_key.set(job_key)
-    try:
-        yield
-    finally:
-        _job_key.reset(token)
-
-
-@_synchronized
-def commit_job(job_key: object) -> None:
-    """Publish a job's buffered records once, atomically to inventory readers."""
-    if not _initialized:
-        raise RuntimeError("resultlist not initialized. Call initialize() first.")
-    records = _pending.get(job_key)
-    if records:
-        with _resultlist_file.open("a", encoding="utf-8") as f:
-            f.write("".join(f"{line}\n" for line in records))
-        del _pending[job_key]
-
-
-@_synchronized
-def discard_job(job_key: object) -> None:
-    """Drop all provisional records belonging to a failed or blocked job."""
-    _pending.pop(job_key, None)
-
-
-@_synchronized
-def initialize(directory: Path, unique_id: str = "") -> None:
-    """Initialize the result list under 'directory'."""
-
-    global _initialized, _dir, _unique_id
-    global _resultlist_file, _resultlist_filename
-    global _finalized, _moved
-
-    _dir = directory
-    if unique_id is None or unique_id == "":
-        _unique_id = create_unique_id()
+def _encode(record: InventoryRecord) -> str:
+    if isinstance(record, UnrecognizedLine):
+        return record.text
+    if isinstance(record, RunNote):
+        kind, payload = c.RESULT_TYPE_INFO, record.text
+    elif isinstance(record, Artifact):
+        kind, payload = record.kind.value, record.name
     else:
-        _unique_id = unique_id
-
-    _resultlist_filename = f"{RESULTLIST_BASENAME}_{_unique_id}.txt"
-    _resultlist_file = (_dir / _resultlist_filename).resolve()
-    _initialized = True
-    _finalized = False
-    _moved = False
-    _pending.clear()
+        kind = c.RESULT_TYPE_EDITION if isinstance(record, OrdinaryReceipt) else c.RESULT_TYPE_EDITION_MULTIKEY
+        payload = json.dumps(asdict(record), separators=(",", ":"))
+    if payload and payload.splitlines() != [payload]:
+        raise ValueError("An inventory record cannot span lines")
+    return f"{kind}{c.RESULTLIST_SEPARATOR}{payload}"
 
 
-@_synchronized
-def initialize_with_file(reslist_file: Path) -> None:
-    """Initialize using an existing result list file path."""
+@dataclass(frozen=True)
+class InventorySnapshot:
+    """A typed, read-only view over one inventory, in its on-disk order."""
 
-    global _initialized, _unique_id, _dir
-    global _resultlist_file, _resultlist_filename
-    global _finalized, _moved
+    records: tuple[InventoryRecord, ...] = ()
 
-    if not reslist_file.name.startswith(RESULTLIST_BASENAME):
-        raise Exception(f"Result list file candidate is incorrecly named: {reslist_file}")
+    @property
+    def artifacts(self) -> tuple[Artifact, ...]:
+        """Return artifacts, excluding receipts and status lines."""
+        return tuple(record for record in self.records if isinstance(record, Artifact))
 
-    if not (reslist_file.exists() and reslist_file.is_file()):
-        raise Exception(
-            f"Result list file candidate does not exist or is not a file: {reslist_file}"
-        )
-
-    _resultlist_file = reslist_file.resolve()
-    _dir = _resultlist_file.parent
-    _resultlist_filename = reslist_file.name
-    _initialized = True
-    _finalized = False
-    _moved = False
-    _pending.clear()
+    def receipts(self, kind: type[Receipt]) -> dict[str, Receipt]:
+        """Index unambiguous receipts by ordinary PDF name."""
+        found = {}
+        ambiguous = set()
+        for record in self.records:
+            if isinstance(record, kind):
+                if record.pdf in found:
+                    ambiguous.add(record.pdf)
+                found[record.pdf] = record
+        return {name: record for name, record in found.items() if name not in ambiguous}
 
 
-@_synchronized
-def unique_id() -> str:
-    """Return the unique ID for this run."""
-
-    if not _initialized:
-        raise RuntimeError("resultlist not initialized. Call initialize() first.")
-
-    return _unique_id
-
-
-@_synchronized
-def exists() -> bool:
-    """Return whether committed or scope-local result records exist."""
-    if not _initialized:
-        raise RuntimeError("resultlist not initialized. Call initialize() first.")
-
-    return _resultlist_file.exists() or bool(_pending.get(_job_key.get()))
+def _write_records(path: Path, records: Iterable[InventoryRecord], *, previous: Path | None = None) -> None:
+    """Serialize complete new records; callers own visibility and rollback."""
+    with path.open("wb") as stream:
+        if previous is not None:
+            with previous.open("rb") as prefix:
+                shutil.copyfileobj(prefix, stream)
+                if prefix.tell():
+                    prefix.seek(-1, os.SEEK_END)
+                    if prefix.read(1) != b"\n":
+                        stream.write(b"\n")
+        for record in records:
+            stream.write((_encode(record) + "\n").encode("utf-8"))
 
 
-@_synchronized
-def lines() -> list[str]:
-    """Return committed lines plus only the current job's provisional lines."""
-    if not _initialized:
-        raise RuntimeError("resultlist not initialized. Call initialize() first.")
-
-    key = _job_key.get()
-    records = (
-        read_text(_resultlist_file).splitlines()
-        if key is _unscoped or _resultlist_file.exists()
-        else []
-    )
-    return records + _pending.get(key, [])
+def _replace_records(path: Path, records: Iterable[InventoryRecord], *, append: bool = False) -> None:
+    with tempfile.TemporaryDirectory(prefix=".ulsbs-inventory-", dir=path.parent) as stage:
+        candidate = Path(stage) / path.name
+        _write_records(candidate, records, previous=path if append else None)
+        os.replace(candidate, path)
 
 
-@_synchronized
-def append_line(rtype: str, name: str) -> None:
-    """Buffer a scoped result, or immediately persist an unscoped result."""
+@dataclass(frozen=True)
+class InventoryFile:
+    """A selected inventory file; its project lease serializes all writers."""
 
-    if not _initialized:
-        raise RuntimeError("resultlist not initialized. Call initialize() first.")
+    path: Path
 
-    line = f"{rtype}{RESULTLIST_SEPARATOR}{name}"
-    key = _job_key.get()
-    if key is _unscoped:
-        _append_committed(line)
-    else:
-        _pending.setdefault(key, []).append(line)
+    def read(self) -> InventorySnapshot:
+        """Read the selected file, including inventories from older compilers."""
+        return InventorySnapshot(tuple(map(_decode, read_text(self.path).splitlines())))
 
-
-def _append_committed(line: str) -> None:
-    with _resultlist_file.open("a", encoding="utf-8") as f:
-        f.write(f"{line}\n")
-
-
-def append_line_if_missing(rtype: str, name: str) -> None:
-    """Append one result unless the exact record is already visible."""
-    append_lines_if_missing(((rtype, name),))
+    def add_common(self, snapshot: InventorySnapshot, candidates: Iterable[Artifact]) -> InventorySnapshot:
+        """Persist only unseen exact common records, reading the inventory once."""
+        additions = tuple(dict.fromkeys(candidates))
+        seen = set(snapshot.artifacts)
+        additions = tuple(record for record in additions if record not in seen)
+        if not additions:
+            return snapshot
+        # Append to a copy, preserving the original bytes (including unknown receipts).
+        _replace_records(self.path, additions, append=True)
+        return InventorySnapshot(snapshot.records + additions)
 
 
-@_synchronized
-def append_lines_if_missing(candidates: Iterable[tuple[str, str]]) -> list[str]:
-    """Append unseen (type, name) pairs in order and return the visible records."""
-    records = lines() if exists() else []
-    seen = set(records)
-    for rtype, name in candidates:
-        line = f"{rtype}{RESULTLIST_SEPARATOR}{name}"
-        if line not in seen:
-            append_line(rtype, name)
-            records.append(line)
-            seen.add(line)
-    return records
+class RunInventory(InventoryFile):
+    """Scratch inventory for one run: workers read, the coordinator commits."""
+
+    def __init__(self, directory: Path, unique_id: str = "") -> None:
+        super().__init__(directory / f"{c.RESULTLIST_BASENAME}_{unique_id or create_unique_id()}.txt")
+
+    def write_header(self) -> None:
+        """Start a new inventory, replacing scratch from a retained debug run."""
+        _replace_records(self.path, [RunNote(f"Compilation started at: {current_time_human_readable()}")])
+
+    def commit_job(self, records: Iterable[JobRecord], *, metadata: tuple[Path, Path] | None = None) -> None:
+        """Commit a successful job's records and any deferred companion metadata.
+
+        Workers may already have written result artifacts. A failed commit does
+        not undo those writes. Install deferred metadata and its receipt with
+        rollback for ordinary I/O failures, not multi-file atomic visibility.
+        """
+        records = tuple(records)
+        if not records and metadata is None:
+            return
+        with tempfile.TemporaryDirectory(prefix=".ulsbs-inventory-", dir=self.path.parent,
+                                         ignore_cleanup_errors=True) as stage:
+            candidate = Path(stage) / self.path.name
+            _write_records(candidate, records, previous=self.path if self.path.is_file() else None)
+            if metadata is None:
+                os.replace(candidate, self.path)
+            else:
+                from .multikey_publish import install_files
+
+                # Put the receipt in scratch first. If that fails, JSON stays
+                # untouched; if JSON fails, roll back scratch before finalization.
+                install_files([(candidate, self.path), metadata])
+
+    def _publish(self, directory: Path, notes: list[RunNote], *, retire_previous: bool) -> InventoryFile:
+        directory.mkdir(parents=True, exist_ok=True)
+        destination = directory / self.path.name
+        # Keep a complete scratch inventory for diagnostics, even if publishing fails.
+        _replace_records(self.path, (*self.read().records, *notes))
+        if destination.resolve() != self.path.resolve():
+            with tempfile.TemporaryDirectory(prefix=".ulsbs-inventory-", dir=directory) as stage:
+                staged = Path(stage) / destination.name
+                shutil.copyfile(self.path, staged)
+                os.replace(staged, destination)
+        if retire_previous:
+            for path in resultfiles_in_dir(directory):
+                if path != destination:
+                    path.unlink()
+        return InventoryFile(destination)
+
+    def finalize(self, directory: Path, outcome: ParallelRunResult) -> InventoryFile:
+        """Publish the completed inventory before retiring any predecessors."""
+        notes = [RunNote(f"Jobs succeeded: {len(outcome.successes)} (with {outcome.total_warnings} warnings)"),
+                 RunNote(f"Jobs failed: {len(outcome.errors)}"),
+                 RunNote(f"Jobs blocked: {len(outcome.blocked)}"),
+                 RunNote(f"Jobs skipped: {len(outcome.skipped)}"),
+                 RunNote(f"Compilation ended at: {current_time_human_readable()}")]
+        return self._publish(directory, notes, retire_previous=True)
+
+    def abort(self, directory: Path) -> InventoryFile:
+        """Publish only decisions made before cancellation, without retiring older lists."""
+        return self._publish(directory, [RunNote(f"Compilation ABORTED at: {current_time_human_readable()}")],
+                             retire_previous=False)
 
 
-@_synchronized
-def write_header(remove_existing_file: bool = True) -> None:
-    """Write the compilation header to the result file."""
-
-    if not _initialized:
-        raise RuntimeError("resultlist not initialized. Call initialize() first.")
-
-    if remove_existing_file and _resultlist_file.exists():
-        _resultlist_file.unlink()
-
-    started = current_time_human_readable()
-    append_line(RESULT_TYPE_INFO, f"Compilation started at: {started}")
-
-
-def _publish_inventory(dst_dir: Path, *, retire_previous: bool = False) -> None:
-    """Expose a complete inventory before retiring any predecessors."""
-    global _dir, _resultlist_file, _moved
-
-    ensure_dir(dst_dir)
-    destination = dst_dir.resolve() / _resultlist_filename
-    if destination != _resultlist_file:
-        with tempfile.TemporaryDirectory(prefix=".ulsbs-inventory-", dir=dst_dir) as stage:
-            staged = Path(stage) / destination.name
-            shutil.copyfile(_resultlist_file, staged)
-            os.replace(staged, destination)
-    _dir = dst_dir
-    _resultlist_file = destination
-    _moved = True
-    if retire_previous:
-        for file in resultfiles_in_dir(dst_dir):
-            if file.resolve() != destination:
-                file.unlink()
-
-
-@_synchronized
-def finalize(
-    dst_dir: Path | None = None,
-    runresult: ParallelRunResult | None = None,
-    delete_existing_resultlists_in_dst: bool = False,
-) -> None:
-    """
-    Finalize the list and optionally copy it to dst_dir, deleting old ones.
-    """
-
-    global _finalized
-
-    if not _initialized:
-        raise RuntimeError("resultlist not initialized. Call initialize() first.")
-
-    if runresult:
-        _append_committed(
-            f"{RESULT_TYPE_INFO}{RESULTLIST_SEPARATOR}"
-            f"Jobs succeeded: {len(runresult.successes)} (with {runresult.total_warnings} warnings)"
-        )
-        errors = getattr(runresult, "errors", runresult.failures)
-        _append_committed(f"{RESULT_TYPE_INFO}{RESULTLIST_SEPARATOR}Jobs failed: {len(errors)}")
-        for status in ("blocked", "skipped"):
-            jobs = getattr(runresult, status, None)
-            if jobs is not None:
-                _append_committed(
-                    f"{RESULT_TYPE_INFO}{RESULTLIST_SEPARATOR}Jobs {status}: {len(jobs)}"
-                )
-
-    ended = current_time_human_readable()
-    _append_committed(f"{RESULT_TYPE_INFO}{RESULTLIST_SEPARATOR}Compilation ended at: {ended}")
-    _finalized = True
-
-    if dst_dir is not None:
-        _publish_inventory(dst_dir, retire_previous=delete_existing_resultlists_in_dst)
-
-
-@_synchronized
-def abort(dst_dir: Path | None = None) -> None:
-    """Write the compilation abort message to the result file."""
-
-    global _finalized
-
-    if not _initialized:
-        raise RuntimeError("resultlist not initialized. Call initialize() first.")
-
-    ended = current_time_human_readable()
-    _pending.clear()
-    _append_committed(f"{RESULT_TYPE_INFO}{RESULTLIST_SEPARATOR}Compilation ABORTED at: {ended}")
-    _finalized = True
-
-    if dst_dir is not None:
-        _publish_inventory(dst_dir)
-
-
-@_synchronized
-def delete():
-    """Delete the result list file and reset internal state."""
-
-    global _initialized, _unique_id, _dir
-    global _resultlist_file, _resultlist_filename
-    global _finalized, _moved
-
-    if not _initialized:
-        raise RuntimeError("resultlist not initialized. Call initialize() first.")
-
-    if _resultlist_file.exists() and _resultlist_file.is_file():
-        _resultlist_file.unlink()
-
-    _initialized = False
-    _unique_id = None
-    _dir = None
-    _resultlist_file = None
-    _resultlist_filename = None
-    _finalized = False
-    _moved = False
-    _pending.clear()
-
-
-def resultfiles_in_dir(dir_path: Path) -> list[Path]:
-    """Return all result list files in dir_path (non-recursive)."""
-
-    if not dir_path.exists() or not dir_path.is_dir():
-        return []
-
-    pattern = f"{RESULTLIST_BASENAME}_*.txt"
-    return [p for p in dir_path.glob(pattern) if p.is_file()]
+def resultfiles_in_dir(directory: Path) -> list[Path]:
+    """List visible inventories, never scratch staging directories."""
+    return [path for path in directory.glob(f"{c.RESULTLIST_BASENAME}_*.txt") if path.is_file()]

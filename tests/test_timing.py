@@ -21,6 +21,7 @@ from ulsbs import cli, pipeline, timing
 from ulsbs.config import Config
 from ulsbs.engine_assets import EngineAssets
 from ulsbs.jobs import Job
+from ulsbs.resultlist import RunInventory
 from ulsbs.ui import UI
 
 
@@ -100,6 +101,8 @@ class EditionTimingTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
         self.job = Job(self.root / "book.tex", "book", "default", self.root)
+        self.inventory = RunInventory(self.root, "edition-timing")
+        self.inventory.write_header()
         self.cfg = replace(Config(), runtime=SimpleNamespace(project_paths=SimpleNamespace(
             project_root=self.root, host_project_root=self.root, result_dir=self.root / "result",
         )))
@@ -115,9 +118,8 @@ class EditionTimingTests(unittest.TestCase):
         with patch.object(pipeline, "_compile_one_job", return_value=pipeline.CompilationResult(0, 5)), \
                 patch.object(pipeline, "_report_success") as success, \
                 patch.object(pipeline, "write_diagnostic_report"), \
-                patch.object(pipeline.resultlist, "commit_job"), \
                 patch.object(timing.time, "perf_counter", side_effect=[10, 22.34]):
-            result = pipeline.compile_one_job(self.ui, Mock(), self.cfg, self.job)
+            result = pipeline.compile_one_job(self.ui, Mock(), self.cfg, self.job, self.inventory)
         self.assertAlmostEqual(success.call_args.kwargs["elapsed_seconds"], 12.34)
         self.assertAlmostEqual(result.timings.seconds("job.compile"), 12.34)
         self.assertEqual(self.report()["status"], "success")
@@ -130,7 +132,10 @@ class EditionTimingTests(unittest.TestCase):
         with patch.object(pipeline, "_finish_multikey_job", return_value=pipeline.PackagingResult(0)), \
                 patch.object(pipeline, "_report_success") as success, \
                 patch.object(timing.time, "perf_counter", side_effect=[100, 102.5]):
-            pipeline.finish_multikey_job(self.ui, self.cfg, job, self.job, compilation)
+            package = pipeline.finish_multikey_job(self.ui, self.cfg, job, self.job, compilation, self.inventory, [])
+            success.assert_not_called()
+            self.inventory.commit_job([], metadata=package.metadata)
+            pipeline._report_committed_job(self.ui, self.cfg, job, package.diagnostics, compilation.timings)
         self.assertAlmostEqual(success.call_args.kwargs["elapsed_seconds"], 14.84)
         self.assertAlmostEqual(self.report(job)["elapsed_seconds"], 14.84)
         self.assertEqual(self.report(job)["stages"]["job.packaging"]["calls"], 1)
@@ -141,10 +146,9 @@ class EditionTimingTests(unittest.TestCase):
             with self.subTest(status=status), \
                     patch.object(pipeline, "_compile_one_job", side_effect=error), \
                     patch.object(pipeline, "analyze_warnings"), \
-                    patch.object(pipeline, "write_diagnostic_report"), \
-                    patch.object(pipeline.resultlist, "discard_job"):
+                    patch.object(pipeline, "write_diagnostic_report"):
                 with self.assertRaises(type(error)):
-                    pipeline.compile_one_job(self.ui, Mock(), self.cfg, self.job)
+                    pipeline.compile_one_job(self.ui, Mock(), self.cfg, self.job, self.inventory)
                 report = self.report()
                 self.assertEqual(report["status"], status)
                 self.assertEqual(report["stages"]["job.compile"]["failures"], 1)
@@ -154,7 +158,7 @@ class EditionTimingTests(unittest.TestCase):
                           return_value=pipeline.PackagingResult(0, skipped=True)), \
                 patch.object(pipeline, "_report_success") as success:
             pipeline.finish_multikey_job(self.ui, self.cfg, self.job, self.job,
-                                         pipeline.CompilationResult(0, 5))
+                                         pipeline.CompilationResult(0, 5), self.inventory, [])
         success.assert_not_called()
         self.assertEqual(self.report()["status"], "skipped")
 

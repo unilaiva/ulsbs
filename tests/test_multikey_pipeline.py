@@ -14,7 +14,6 @@ from __future__ import annotations
 import shutil
 import json
 import signal
-import sys
 import tempfile
 import threading
 import unittest
@@ -25,17 +24,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from ulsbs import pipeline, resultlist, variants
+from ulsbs import multikey_publish, multikey_ranges, pipeline, variants
 from ulsbs.config import Config
-from ulsbs.constants import (
-    RESULT_MULTIKEY_SUBDIRNAME,
-    RESULT_TYPE_EDITION,
-    RESULT_TYPE_EDITION_MULTIKEY,
-    RESULT_TYPE_JSON,
-    RESULT_TYPE_MAIN_PDF,
-    RESULT_TYPE_MULTIKEY_PDF,
-    RESULT_TYPE_MULTIKEY_JSON,
-)
+from ulsbs.constants import RESULT_MULTIKEY_SUBDIRNAME
 from ulsbs.deploy import deploy_results
 from ulsbs.diagnostics import Diagnostic
 from ulsbs.engine_assets import EngineAssets
@@ -43,6 +34,7 @@ from ulsbs.jobs import Job, build_job_basename
 from ulsbs.lilypond_scores import ScoreBatch
 from ulsbs.lock import JobLock
 from ulsbs.multikey_publish import PublishedPackage
+from ulsbs.resultlist import Artifact, ArtifactKind, CompanionReceipt, OrdinaryReceipt, RunInventory, file_sha256
 
 
 class MultikeyPipelineTests(unittest.TestCase):
@@ -59,8 +51,7 @@ class MultikeyPipelineTests(unittest.TestCase):
         )
         self.result = self.root / "result"
         self.result.mkdir()
-        resultlist.initialize(self.result, "pipeline-test")
-        self.addCleanup(lambda: resultlist.delete() if resultlist._initialized else None)
+        self.inventory = self.new_inventory("pipeline-test")
         self.deploy = self.root / "deploy"
         self.deploy.mkdir()
         self.paths = SimpleNamespace(project_root=self.root, host_project_root=self.root, result_dir=self.result)
@@ -82,6 +73,11 @@ class MultikeyPipelineTests(unittest.TestCase):
         directory.mkdir(exist_ok=True)
         return Job(self.doc, self.doc.stem, variant, directory, multikey=multikey, is_songbook=True)
 
+    def new_inventory(self, run_id):
+        inventory = RunInventory(self.result, run_id)
+        inventory.write_header()
+        return inventory
+
     @contextmanager
     def packaging(self):
         """Keep pipeline publication logic real while replacing PDF-heavy helpers."""
@@ -92,26 +88,27 @@ class MultikeyPipelineTests(unittest.TestCase):
             return index
 
         package, publish = Mock(side_effect=stage_index), Mock()
-        with patch.dict(sys.modules, {
-            "ulsbs.multikey_ranges": SimpleNamespace(stage_ranges_in_subprocess=package),
-            "ulsbs.multikey_publish": SimpleNamespace(
-                publish_package=publish, remove_legacy_outputs=Mock(), remove_package=Mock(),
-            ),
-        }):
+        with patch.object(multikey_ranges, "stage_ranges_in_subprocess", package), \
+                patch.object(multikey_publish, "publish_package", publish), \
+                patch.object(multikey_publish, "remove_legacy_outputs"), \
+                patch.object(multikey_publish, "remove_package"):
             yield package, publish
 
     def package_job(self, ui, cfg, job, ordinary_job, payload=None):
         """Exercise the real range step using a synthetic final-pass sidecar."""
         self.write_manifest(job, payload)
         basename = build_job_basename(job)
-        return pipeline.step_multikey_ranges(ui, cfg, job, basename, ordinary_job, 5)
+        return pipeline.step_multikey_ranges(ui, cfg, job, basename, ordinary_job, 5, self.inventory, [])
 
     @staticmethod
-    def ordinary_receipt(pdf, metadata=None):
-        """Record the exact artifacts that a synthetic ordinary job produced."""
-        resultlist.record_edition(RESULT_TYPE_EDITION, pdf.name,
-                                  pdf_sha256=resultlist.file_sha256(pdf),
-                                  json_sha256=resultlist.file_sha256(metadata) if metadata else None)
+    def ordinary_records(job, pdf, metadata=None):
+        """Describe the exact artifacts that a synthetic ordinary job produced."""
+        records = [Artifact(ArtifactKind.PDF, pdf.name)]
+        if metadata is not None:
+            records.append(Artifact(ArtifactKind.JSON, metadata.name))
+        records.append(OrdinaryReceipt(pdf.name, job.variant, file_sha256(pdf),
+                                       file_sha256(metadata) if metadata is not None else None))
+        return records
 
     def write_manifest(self, job, payload=None):
         """Write compiler status; schema/content validation is mocked where needed."""
@@ -200,31 +197,34 @@ class MultikeyPipelineTests(unittest.TestCase):
             with self.subTest(variant=variant):
                 job = self.job(variant, multikey=True)
                 basename = build_job_basename(job)
+                staged = []
                 with patch.object(pipeline, "run_cmd") as command, \
                         patch.object(pipeline, "which") as tool, \
                         patch.object(pipeline, "build_song_database") as database:
                     self.assertEqual(
-                        pipeline.step_context_printouts(self.ui, self.cfg, job, basename, {}, 17), 17
+                        pipeline.step_context_printouts(self.ui, self.cfg, job, basename, {}, 17, staged), 17
                     )
                     self.assertEqual(
-                        pipeline.step_coverimage_extraction(self.ui, self.cfg, job, basename, {}, 17), 17
+                        pipeline.step_coverimage_extraction(self.ui, self.cfg, job, basename, {}, 17, staged), 17
                     )
                     self.assertEqual(
                         pipeline.step_build_song_db(self.ui, self.cfg, job, self.doc, [], 17),
                         (None, 17),
                     )
                     self.assertEqual(
-                        pipeline.step_midi_audio(self.ui, Mock(), self.cfg, job, self.doc, Mock(), 17),
+                        pipeline.step_midi_audio(self.ui, Mock(), self.cfg, job, self.doc, Mock(), 17, staged),
                         17,
                     )
                     self.assertEqual(
-                        pipeline.step_write_song_db_json(self.ui, self.cfg, job, self.doc, Mock(), 17),
+                        pipeline.step_write_song_db_json(self.ui, self.cfg, job, self.doc, Mock(), 17, staged),
                         17,
                     )
                     command.assert_not_called()
                     tool.assert_not_called()
                     database.assert_not_called()
-                self.assertEqual(list(self.result.iterdir()), [])
+                self.assertEqual(staged, [])
+                self.assertEqual(self.inventory.read().artifacts, ())
+                self.assertEqual(list(self.result.iterdir()), [self.inventory.path])
 
     def test_export_policy_honors_global_flags_and_optional_opt_ins(self) -> None:
         for variant in ("default", "lyric", "charango", "bassclef"):
@@ -302,23 +302,22 @@ class MultikeyPipelineTests(unittest.TestCase):
             target = Path(args[args.index("--outfile-basename") + 1]).with_suffix(".mp3")
             target.write_bytes(b"audio-test")
 
-        resultlist.initialize(self.result, "audio-only")
-        try:
-            with patch.object(pipeline, "run_cmd", side_effect=encode) as encoder:
-                pipeline.step_midi_audio(self.ui, EngineAssets(), cfg, job, processed, db, step)
-                encoder.assert_called_once()
-            self.assertFalse((self.result / "midi").exists())
-            self.assertFalse((self.result / "json").exists())
-            self.assertEqual(len(list((self.result / "audio").rglob("*.mp3"))), 1)
-            song.set_midi_result_file_relative.assert_not_called()
-            song.set_audio_result_file_relative.assert_called_once()
-            audio_log = job.compile_dir / f"{step:02d}_encode-audio.log"
-            self.assertIn(str(cfg.audiodir_readme_file), audio_log.read_text(encoding="utf-8"))
-        finally:
-            resultlist.delete()
+        staged = []
+        with patch.object(pipeline, "run_cmd", side_effect=encode) as encoder:
+            pipeline.step_midi_audio(self.ui, EngineAssets(), cfg, job, processed, db, step, staged)
+            encoder.assert_called_once()
+        self.assertEqual(staged, [Artifact(ArtifactKind.AUDIO, processed.stem)])
+        self.assertEqual(self.inventory.read().artifacts, ())
+        self.assertFalse((self.result / "midi").exists())
+        self.assertFalse((self.result / "json").exists())
+        self.assertEqual(len(list((self.result / "audio").rglob("*.mp3"))), 1)
+        song.set_midi_result_file_relative.assert_not_called()
+        song.set_audio_result_file_relative.assert_called_once()
+        audio_log = job.compile_dir / f"{step:02d}_encode-audio.log"
+        self.assertIn(str(cfg.audiodir_readme_file), audio_log.read_text(encoding="utf-8"))
 
     def test_compile_publishes_only_ordinary_pdf_and_keeps_master_private(self) -> None:
-        resultlist.initialize(self.result, "multikey-test")
+        inventory = self.new_inventory("multikey-test")
         try:
             expected = []
             variants = ("default", "lyric", "charango", "bassclef")
@@ -354,7 +353,7 @@ class MultikeyPipelineTests(unittest.TestCase):
                             self.assertEqual(output.read_bytes(), expected_pdf)
                         self.assertEqual((job.compile_dir / f"{basename}.pdf").read_bytes(), expected_pdf)
                         self.assertEqual(events[:4], ["pass1", "pass2", "pass3", "fonts"])
-                        return args[-1]
+                        return args[-2]
 
                     def lilypond(**kwargs):
                         return kwargs["input_tex"], kwargs["job"].compile_dir / "lilypond.log", kwargs["step"] + 1
@@ -380,7 +379,8 @@ class MultikeyPipelineTests(unittest.TestCase):
                             patch.object(pipeline, "step_coverimage_extraction", side_effect=consume) as covers, \
                             patch.object(pipeline, "analyze_warnings", return_value=0):
                         self.ui.reset_mock()
-                        compilation = pipeline.compile_one_job(self.ui, Mock(), cfg, job)
+                        before = inventory.read()
+                        compilation = pipeline.compile_one_job(self.ui, Mock(), cfg, job, inventory)
                         self.assertIsInstance(compilation, pipeline.CompilationResult)
                         self.assertEqual(compilation.warning_count, 0)
                         self.assertGreater(compilation.next_step, 1)
@@ -391,6 +391,7 @@ class MultikeyPipelineTests(unittest.TestCase):
                         range_step.assert_not_called()
                         convergence.assert_called_once()
                         if multikey:
+                            self.assertEqual(inventory.read(), before)
                             self.ui.success_line.assert_not_called()
                             self.assertIn("awaiting", self.ui.info_line.call_args.args[0])
                         else:
@@ -408,21 +409,21 @@ class MultikeyPipelineTests(unittest.TestCase):
                     released.acquire()
                     released.release()
                     if not multikey:
-                        expected.append(f"{RESULT_TYPE_MAIN_PDF}\t{basename}.pdf")
+                        expected.append(Artifact(ArtifactKind.PDF, f"{basename}.pdf"))
+                        self.assertEqual(inventory.read().artifacts, tuple(expected))
 
-            lines = resultlist.lines()
-            self.assertEqual([line for line in lines if line.startswith(RESULT_TYPE_MAIN_PDF)], expected)
-            receipts = resultlist.edition_records(lines, RESULT_TYPE_EDITION)
+            snapshot = inventory.read()
+            self.assertEqual(snapshot.artifacts, tuple(expected))
+            self.assertEqual(snapshot.receipts(CompanionReceipt), {})
+            receipts = snapshot.receipts(OrdinaryReceipt)
             self.assertEqual(len(receipts), len(variants))
             for variant in variants:
                 name = build_job_basename(self.job(variant)) + ".pdf"
-                self.assertEqual(receipts[name]["variant"], variant)
-                self.assertIsNone(receipts[name]["json_sha256"])
-                self.assertEqual(receipts[name]["pdf_sha256"], resultlist.file_sha256(self.result / name))
+                self.assertEqual(receipts[name], OrdinaryReceipt(name, variant, file_sha256(self.result / name)))
             self.assertFalse((self.result / "json").exists())
             self.assertFalse(list((self.result / RESULT_MULTIKEY_SUBDIRNAME).glob("*")))
         finally:
-            resultlist.delete()
+            inventory.path.unlink()
 
     def test_resource_convergence_valid_pdf_needs_no_extra_pass(self) -> None:
         job = self.job(multikey=True)
@@ -527,12 +528,12 @@ class MultikeyPipelineTests(unittest.TestCase):
                         patch.object(pipeline, "analyze_warnings", return_value=0) as warnings:
                     if permanent:
                         with self.assertRaises(pipeline.CompileError):
-                            pipeline.compile_one_job(self.ui, Mock(), self.cfg, job)
+                            pipeline.compile_one_job(self.ui, Mock(), self.cfg, job, self.inventory)
                         self.assertEqual(events, ["pass1", "pass2", "pass3", "pass4", "pass5"])
                         optimize.assert_not_called()
                         warnings.assert_called_once()
                     else:
-                        compilation = pipeline.compile_one_job(self.ui, Mock(), self.cfg, job)
+                        compilation = pipeline.compile_one_job(self.ui, Mock(), self.cfg, job, self.inventory)
                         self.assertEqual(compilation.next_step, 7)
                         self.assertEqual(warnings.call_args.kwargs["last_lualatex_log"],
                                          job.compile_dir / "05_lualatex-pass4.log")
@@ -549,12 +550,10 @@ class MultikeyPipelineTests(unittest.TestCase):
                    "coordinate_space": "pdf-user-space", "songs": []}
         (job.compile_dir / f"{basename}.pdf").write_bytes(b"%PDF-test")
         manifest = job.compile_dir / f"{basename}.ulsbs-multikey.json"
-        resultlist.initialize(self.result, "capture")
-        self.addCleanup(resultlist.delete)
         canonical = self.result / (build_job_basename(ordinary) + ".pdf")
         canonical.write_bytes(b"ordinary")
-        resultlist.append_line(RESULT_TYPE_MAIN_PDF, canonical.name)
-        self.ordinary_receipt(canonical)
+        self.inventory.commit_job(self.ordinary_records(ordinary, canonical))
+        ordinary_snapshot = self.inventory.read()
         with self.packaging() as (package, publish):
             publish.return_value = PublishedPackage([], False)
             for export_json in (False, True):
@@ -562,18 +561,25 @@ class MultikeyPipelineTests(unittest.TestCase):
                     envelope = {"has_multikey_info": True,
                                 "multikey_info": dict(payload, fresh_pass=export_json)}
                     manifest.write_text(json.dumps(envelope))
-                    pipeline.step_multikey_ranges(
+                    staged = []
+                    output, step, metadata = pipeline.step_multikey_ranges(
                         self.ui, replace(self.cfg, json=export_json), job, basename, ordinary, 5,
+                        self.inventory, staged,
                     )
+                    self.assertEqual((output, step, metadata), (
+                        self.result / "multikey" / f"{basename}_RANGES.json", 6, None))
+                    staged_index = job.compile_dir / "ranges" / output.name
+                    self.assertEqual(staged, [CompanionReceipt(canonical.name, file_sha256(staged_index))])
+                    self.assertEqual(self.inventory.read(), ordinary_snapshot)
                     self.assertEqual(package.call_args.args[2], manifest)
                     self.assertEqual(json.loads(package.call_args.args[2].read_text()), envelope)
                     self.assertFalse((self.result / "multikey" / f"{basename}.pdf").exists())
             manifest.unlink()
             with self.assertRaises(pipeline.CompileError):
-                pipeline.step_multikey_ranges(self.ui, self.cfg, job, basename, ordinary, 5)
+                pipeline.step_multikey_ranges(self.ui, self.cfg, job, basename, ordinary, 5, self.inventory, [])
             manifest.write_text('{"has_multikey_info": false, "multikey_info": {}}', encoding="utf-8")
             with self.assertRaisesRegex(pipeline.CompileError, "Invalid multikey metadata envelope"):
-                pipeline.step_multikey_ranges(self.ui, self.cfg, job, basename, ordinary, 5)
+                pipeline.step_multikey_ranges(self.ui, self.cfg, job, basename, ordinary, 5, self.inventory, [])
         self.assertFalse((self.result / "json").exists())
 
     def test_multikey_step_rejects_missing_or_mismatched_ordinary_job(self) -> None:
@@ -581,8 +587,6 @@ class MultikeyPipelineTests(unittest.TestCase):
         ordinary = self.job()
         sources = (None, self.job("charango"), job,
                    replace(ordinary, doc_tex_abs=self.root / "another_A5.tex"))
-        resultlist.initialize(self.result, "source-injection")
-        self.addCleanup(resultlist.delete)
         for source in sources:
             with self.subTest(source=source), self.packaging() as (package, publish):
                 with self.assertRaises(pipeline.CompileError):
@@ -603,8 +607,6 @@ class MultikeyPipelineTests(unittest.TestCase):
             (job.compile_dir / f"{basename}.pdf").write_bytes(b"%PDF-test")
             return self.doc, 4
 
-        resultlist.initialize(self.result, "score-verbosity")
-        self.addCleanup(resultlist.delete)
         for verbose in (False, True):
             assemble = Mock()
             batch = ScoreBatch(chains=(), assemble=assemble, results_path=results_path)
@@ -616,13 +618,14 @@ class MultikeyPipelineTests(unittest.TestCase):
                     patch.object(pipeline, "step_lualatex_pass", side_effect=latex), \
                     patch.object(pipeline, "step_lualatex_convergence", side_effect=lambda *args: args[-2:]), \
                     patch.object(pipeline, "step_pdf_fonts", return_value=5), \
-                    patch.object(pipeline, "step_multikey_ranges", return_value=(self.result / "ranges.json", 6)), \
+                    patch.object(pipeline, "step_multikey_ranges") as ranges, \
                     patch.object(pipeline, "analyze_warnings", return_value=0), \
                     patch("ulsbs.lilypond_scores.prepare_scores", return_value={}), \
                     patch("ulsbs.lilypond_scores.prepare_score_batch", return_value=batch) as prepare:
                 cfg = replace(self.cfg, multikey_lilypond_scores=True, verbose=verbose)
-                compilation = pipeline.compile_one_job(self.ui, Mock(), cfg, job)
+                compilation = pipeline.compile_one_job(self.ui, Mock(), cfg, job, self.inventory)
                 self.assertEqual(compilation, pipeline.CompilationResult(0, 5))
+                ranges.assert_not_called()
                 prepare.assert_called_once()
                 args = prepare.call_args.args
                 self.assertIs(args[0].ui, self.ui)
@@ -663,11 +666,12 @@ class MultikeyPipelineTests(unittest.TestCase):
 
                 # Simulate a stale successful artifact left by an earlier run.
                 manifest.write_text('{"has_multikey_info": true, "multikey_info": {}}')
-                resultlist.initialize(self.result, "status")
+                inventory = self.new_inventory("status")
                 canonical = self.result / (build_job_basename(ordinary) + ".pdf")
                 canonical.write_bytes(b"ordinary")
-                resultlist.append_line(RESULT_TYPE_MAIN_PDF, canonical.name)
-                self.ordinary_receipt(canonical)
+                inventory.commit_job(self.ordinary_records(ordinary, canonical))
+                before = inventory.read()
+                staged = []
                 self.ui.reset_mock()
                 try:
                     with self.packaging() as (package, publish), \
@@ -679,13 +683,13 @@ class MultikeyPipelineTests(unittest.TestCase):
                             patch.object(pipeline, "step_pdf_fonts", return_value=7) as fonts, \
                             patch.object(pipeline, "analyze_warnings", return_value=0):
                         publish.return_value = PublishedPackage([], False)
-                        compilation = pipeline.compile_one_job(self.ui, Mock(), cfg, job)
+                        compilation = pipeline.compile_one_job(self.ui, Mock(), cfg, job, inventory)
                         self.assertEqual(compilation, pipeline.CompilationResult(0, 7))
                         package.assert_not_called()
                         self.ui.success_line.assert_not_called()
                         if status in statuses[:2]:
                             packaged = pipeline.finish_multikey_job(
-                                self.ui, cfg, job, ordinary, compilation,
+                                self.ui, cfg, job, ordinary, compilation, inventory, staged,
                             )
                             disabled = status == statuses[1]
                             self.assertEqual(packaged, pipeline.PackagingResult(0, (), skipped=disabled))
@@ -695,33 +699,38 @@ class MultikeyPipelineTests(unittest.TestCase):
                                 self.assertIn("skipped", self.ui.noexec_line.call_args.args[0])
                                 self.ui.success_line.assert_not_called()
                                 package.assert_not_called()
-                                sys.modules["ulsbs.multikey_publish"].remove_package.assert_called_once_with(
+                                multikey_publish.remove_package.assert_called_once_with(
                                     self.result / "multikey" / f"{basename}_RANGES.json",
                                 )
-                                sys.modules["ulsbs.multikey_publish"].remove_legacy_outputs.assert_called_once()
+                                multikey_publish.remove_legacy_outputs.assert_called_once()
                             else:
                                 package.assert_called_once()
                                 self.assertEqual(package.call_args.args[2], manifest)
                                 self.assertEqual(json.loads(package.call_args.args[2].read_text()), status)
-                                self.ui.success_line.assert_called_once()
+                                self.ui.success_line.assert_not_called()
                         else:
                             with self.assertRaises(pipeline.CompileError):
                                 pipeline.finish_multikey_job(
-                                    self.ui, cfg, job, ordinary, compilation,
+                                    self.ui, cfg, job, ordinary, compilation, inventory, staged,
                                 )
                             self.assertFalse(output.exists())
                             package.assert_not_called()
                         fonts.assert_called_once()
-                        lines = resultlist.lines()
-                        self.assertEqual([line for line in lines if not line.startswith(
-                            (RESULT_TYPE_EDITION, RESULT_TYPE_EDITION_MULTIKEY))],
-                                         [f"{RESULT_TYPE_MAIN_PDF}\t{canonical.name}"])
-                        self.assertEqual(canonical.name in resultlist.edition_records(lines, RESULT_TYPE_EDITION_MULTIKEY),
-                                         status == statuses[0])
+                        self.assertEqual(inventory.read(), before)
+                        if status == statuses[0]:
+                            receipt = CompanionReceipt(
+                                canonical.name, file_sha256(job.compile_dir / "ranges" / f"{basename}_RANGES.json"),
+                            )
+                            self.assertEqual(staged, [receipt])
+                            inventory.commit_job(staged, metadata=packaged.metadata)
+                            self.assertEqual(inventory.read().receipts(CompanionReceipt), {canonical.name: receipt})
+                        else:
+                            self.assertEqual(staged, [])
+                        self.assertEqual(inventory.read().artifacts, before.artifacts)
                         engraving.assert_called_once()
                         self.assertEqual(len(passes), 3)
                 finally:
-                    resultlist.delete()
+                    inventory.path.unlink()
 
     def test_step_skips_only_explicit_disabled_payload(self) -> None:
         ordinary, multikey = self.job(), self.job(multikey=True)
@@ -731,9 +740,9 @@ class MultikeyPipelineTests(unittest.TestCase):
             with self.subTest(disabled=disabled):
                 companion = directory / (build_job_basename(multikey) + ".json")
                 companion.write_text("stale companion")
-                resultlist.initialize(self.result, "disabled-coordinator")
+                inventory = self.new_inventory("disabled-coordinator")
                 try:
-                    def compile_job(ui, assets, cfg, job, disabled=disabled):
+                    def compile_job(ui, assets, cfg, job, staged, disabled=disabled):
                         if job.multikey:
                             basename = build_job_basename(job)
                             manifest = job.compile_dir / f"{basename}.ulsbs-multikey.json"
@@ -742,17 +751,16 @@ class MultikeyPipelineTests(unittest.TestCase):
                             else:
                                 manifest.unlink(missing_ok=True)
                         else:
-                            pdf = build_job_basename(job) + ".pdf"
-                            (self.result / pdf).write_bytes(b"ordinary")
-                            resultlist.append_line(RESULT_TYPE_MAIN_PDF, pdf)
-                            name = build_job_basename(job) + ".json"
-                            (directory / name).write_text('{"book_info": {}}')
-                            resultlist.append_line(RESULT_TYPE_JSON, name)
+                            pdf = self.result / (build_job_basename(job) + ".pdf")
+                            pdf.write_bytes(b"ordinary")
+                            metadata = directory / (build_job_basename(job) + ".json")
+                            metadata.write_text('{"book_info": {}}')
+                            staged.extend(self.ordinary_records(job, pdf, metadata))
                         return pipeline.CompilationResult(0, 5)
 
                     with self.packaging() as (package, publish), \
-                            patch.object(pipeline, "_start_compilation", side_effect=compile_job):
-                        outcome = pipeline.run_jobs_parallel(self.ui, [ordinary, multikey], Mock(), self.cfg)
+                            patch.object(pipeline, "_compile_one_job", side_effect=compile_job):
+                        outcome = pipeline.run_jobs_parallel(self.ui, [ordinary, multikey], Mock(), self.cfg, inventory)
                     package.assert_not_called()
                     publish.assert_not_called()
                     self.assertEqual([failure.job for failure in outcome.failures],
@@ -762,9 +770,11 @@ class MultikeyPipelineTests(unittest.TestCase):
                                      [multikey] if disabled else [])
                     self.assertTrue(all(record.warning_count == 0 for record in outcome.skipped))
                     self.assertEqual(companion.read_text(), "stale companion")
-                    self.assertNotIn(f"{RESULT_TYPE_JSON}\t{companion.name}", resultlist.lines())
+                    snapshot = inventory.read()
+                    self.assertNotIn(Artifact(ArtifactKind.JSON, companion.name), snapshot.artifacts)
+                    self.assertEqual(snapshot.receipts(CompanionReceipt), {})
                 finally:
-                    resultlist.delete()
+                    inventory.path.unlink()
 
     def test_parallel_finishes_matching_pair_and_links_only_ordinary_json(self) -> None:
         for variant, enabled in product(("default", "charango", "bassclef"), (False, True)):
@@ -803,7 +813,10 @@ class MultikeyPipelineTests(unittest.TestCase):
                     "has_multikey_info": False, "multikey_info": None,
                 }
 
-                def compile_job(ui, assets, cfg, job,
+                inventory = self.new_inventory(f"parallel-{variant}-{enabled}")
+                real_finish = pipeline.finish_multikey_job
+
+                def compile_job(ui, assets, cfg, job, staged,
                                 payload=payload, mk_finished=mk_finished, metadata=metadata,
                                 master=master, canonical=canonical, ordinary=ordinary,
                                 ordinary_finished=ordinary_finished):
@@ -811,9 +824,9 @@ class MultikeyPipelineTests(unittest.TestCase):
                         master.write_bytes(b"private master")
                         self.write_manifest(job, payload)
                         mk_finished.set()
+                        ui.diagnostics.append(Diagnostic("TeX", "fonts", "Master font warning"))
                         return pipeline.CompilationResult(1, 11)
                     canonical.write_bytes(b"ordinary PDF")
-                    resultlist.append_line(RESULT_TYPE_MAIN_PDF, canonical.name)
                     metadata_path = None
                     if cfg.json:
                         directory = self.result / "json"
@@ -821,9 +834,9 @@ class MultikeyPipelineTests(unittest.TestCase):
                         name = build_job_basename(job) + ".json"
                         metadata_path = directory / name
                         metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
-                        resultlist.append_line(RESULT_TYPE_JSON, name)
-                    self.ordinary_receipt(canonical, metadata_path)
+                    staged.extend(self.ordinary_records(job, canonical, metadata_path))
                     ordinary_finished.set()
+                    ui.diagnostics.append(Diagnostic("TeX", "fonts", "Ordinary font warning", occurrences=2))
                     return pipeline.CompilationResult(2, 9)
 
                 def package_ranges(*args, mk_finished=mk_finished,
@@ -842,9 +855,13 @@ class MultikeyPipelineTests(unittest.TestCase):
                     return staged_index
 
                 def publish_package(*args, index_name=index_name, range_name=range_name,
-                                    enabled=enabled, ordinary=ordinary):
-                    self.assertNotIn(f"{RESULT_TYPE_MULTIKEY_JSON}\t{index_name}", resultlist.lines())
-                    self.assertNotIn(f"{RESULT_TYPE_MULTIKEY_PDF}\t{range_name}", resultlist.lines())
+                                    enabled=enabled, ordinary=ordinary, inventory=inventory, canonical=canonical):
+                    snapshot = inventory.read()
+                    self.assertIn(Artifact(ArtifactKind.PDF, canonical.name), snapshot.artifacts)
+                    self.assertIn(canonical.name, snapshot.receipts(OrdinaryReceipt))
+                    self.assertNotIn(Artifact(ArtifactKind.INDEX, index_name), snapshot.artifacts)
+                    self.assertNotIn(Artifact(ArtifactKind.RANGE, range_name), snapshot.artifacts)
+                    self.assertEqual(snapshot.receipts(CompanionReceipt), {})
                     if enabled:
                         ordinary_json = self.result / "json" / (build_job_basename(ordinary) + ".json")
                         self.assertNotIn("multikey_json_file", json.loads(ordinary_json.read_text())["book_info"])
@@ -854,18 +871,50 @@ class MultikeyPipelineTests(unittest.TestCase):
                     (output / range_name).write_bytes(b"range")
                     return PublishedPackage([range_name, index_name], True)
 
-                resultlist.initialize(self.result, f"parallel-{variant}-{enabled}")
+                def finish(ui, cfg, job, source, compilation, inventory, staged, *,
+                           real_finish=real_finish, range_name=range_name, index_name=index_name,
+                           canonical=canonical, metadata=metadata):
+                    before = inventory.read()
+                    outcome = real_finish(ui, cfg, job, source, compilation, inventory, staged)
+                    self.assertEqual(inventory.read(), before)
+                    self.assertEqual(staged[:2], [Artifact(ArtifactKind.RANGE, range_name),
+                                                  Artifact(ArtifactKind.INDEX, index_name)])
+                    receipt, = staged[2:]
+                    self.assertIsInstance(receipt, CompanionReceipt)
+                    if cfg.json:
+                        candidate, target = outcome.metadata
+                        self.assertEqual(target, self.result / "json" / f"{canonical.stem}.json")
+                        self.assertEqual(json.loads(target.read_text()), metadata)
+                        self.assertEqual(json.loads(candidate.read_text())["book_info"]["multikey_json_file"],
+                                         f"multikey/{index_name}")
+                        self.assertEqual(receipt.json_sha256, file_sha256(candidate))
+                    else:
+                        self.assertIsNone(outcome.metadata)
+                    return outcome
+
+                def announce_success(message, canonical=canonical, inventory=inventory):
+                    if "MULTIKEY packaging" in message:
+                        self.assertIn(canonical.name, inventory.read().receipts(CompanionReceipt))
+                        self.assertRegex(
+                            message, r"MULTIKEY packaging successful in [0-9]+,[0-9]{2} s with 2 warnings!",
+                        )
+
                 try:
                     with self.packaging() as (package, publish), \
-                            patch.object(pipeline, "_start_compilation", side_effect=compile_job):
+                            patch.object(pipeline, "_compile_one_job", side_effect=compile_job), \
+                            patch.object(pipeline, "finish_multikey_job", side_effect=finish) as finish_mock, \
+                            patch.object(self.ui, "success_line", side_effect=announce_success) as success_line:
                         package.side_effect = package_ranges
                         publish.side_effect = publish_package
                         cfg = replace(self.cfg, json=enabled, max_parallel=1,
                                       multikey_max_pages_per_range=7,
                                       multikey_target_max_range_bytes=123456)
                         outcome = pipeline.run_jobs_parallel(
-                            self.ui, [multikey, ordinary], Mock(), cfg,
+                            self.ui, [multikey, ordinary], Mock(), cfg, inventory,
                         )
+                    finish_mock.assert_called_once()
+                    self.assertEqual(success_line.call_count, 2)
+                    self.ui.space_line.assert_any_call(f"-> result/multikey/{index_name}")
                     package.assert_called_once_with(
                         master, canonical, master.with_suffix(".ulsbs-multikey.json"),
                         multikey.compile_dir / "ranges", max_pages=7, target_bytes=123456,
@@ -883,27 +932,27 @@ class MultikeyPipelineTests(unittest.TestCase):
                     self.assertIn("larger than requested", packaged.diagnostics[-1].message)
                     self.assertEqual(outcome.skipped, [])
                     self.assertEqual({success.job for success in outcome.successes}, {ordinary, multikey})
-                    self.assertIn(f"{RESULT_TYPE_MULTIKEY_PDF}\t{range_name}", resultlist.lines())
-                    self.assertIn(f"{RESULT_TYPE_MULTIKEY_JSON}\t{index_name}", resultlist.lines())
-                    self.assertNotIn(f"{RESULT_TYPE_MULTIKEY_PDF}\t{master.name}", resultlist.lines())
+                    snapshot = inventory.read()
+                    self.assertIn(Artifact(ArtifactKind.RANGE, range_name), snapshot.artifacts)
+                    self.assertIn(Artifact(ArtifactKind.INDEX, index_name), snapshot.artifacts)
+                    self.assertNotIn(Artifact(ArtifactKind.RANGE, master.name), snapshot.artifacts)
                     self.assertFalse((self.result / "multikey" / master.name).exists())
                     companion = self.result / "json" / (build_job_basename(multikey) + ".json")
                     self.assertFalse(companion.exists())
-                    receipt = resultlist.edition_records(resultlist.lines(), RESULT_TYPE_EDITION_MULTIKEY)[canonical.name]
-                    self.assertEqual(receipt["index_sha256"], resultlist.file_sha256(self.result / "multikey" / index_name))
+                    receipt = snapshot.receipts(CompanionReceipt)[canonical.name]
+                    self.assertEqual(receipt.index_sha256, file_sha256(self.result / "multikey" / index_name))
                     if enabled:
                         ordinary_json = companion.parent / (build_job_basename(ordinary) + ".json")
                         data = json.loads(ordinary_json.read_text(encoding="utf-8"))
                         expected = json.loads(json.dumps(metadata))
                         expected["book_info"]["multikey_json_file"] = f"multikey/{index_name}"
                         self.assertEqual(data, expected)
-                        self.assertIn(f"{RESULT_TYPE_JSON}\t{ordinary_json.name}", resultlist.lines())
-                        self.assertEqual(receipt["json_sha256"], resultlist.file_sha256(ordinary_json))
+                        self.assertIn(Artifact(ArtifactKind.JSON, ordinary_json.name), snapshot.artifacts)
+                        self.assertEqual(receipt.json_sha256, file_sha256(ordinary_json))
                     else:
                         self.assertFalse((self.result / "json").exists())
-                        self.assertIsNone(receipt["json_sha256"])
+                        self.assertIsNone(receipt.json_sha256)
                 finally:
-                    resultlist.delete()
                     if (self.result / "json").exists():
                         shutil.rmtree(self.result / "json")
 
@@ -921,7 +970,7 @@ class MultikeyPipelineTests(unittest.TestCase):
                 real_wait = pipeline.cf.wait
                 real_success = pipeline.JobSuccess
 
-                def compile_job(ui, assets, cfg, job, workers=workers, started=started,
+                def compile_job(ui, assets, cfg, job, staged, workers=workers, started=started,
                                 ordinary=ordinary, multikey=multikey, first=first,
                                 first_observed=first_observed, compilation=compilation):
                     workers.add(threading.get_ident())
@@ -930,13 +979,14 @@ class MultikeyPipelineTests(unittest.TestCase):
                     self.assertTrue(started[other].wait(5), "paired compilations did not overlap")
                     if job != first:
                         self.assertTrue(first_observed.wait(5), "first compilation never completed")
+                    ui.diagnostics.append(Diagnostic("TeX", "fonts", "Compile warning",
+                                                     occurrences=compilation[job].warning_count))
                     return compilation[job]
 
-                def wait(futures, real_wait=real_wait, compilation=compilation,
-                         first=first, first_observed=first_observed, **kwargs):
+                def wait(futures, real_wait=real_wait, first_observed=first_observed, **kwargs):
                     completed, pending = real_wait(futures, **kwargs)
-                    if any(future.exception() is None and future.result() == compilation[first]
-                           for future in completed):
+                    # The other compile cannot complete until the first is observed.
+                    if completed:
                         first_observed.set()
                     return completed, pending
 
@@ -946,10 +996,11 @@ class MultikeyPipelineTests(unittest.TestCase):
                         self.assertTrue(packaged.is_set(), "compiled MK counted before packaging")
                     return record
 
-                def finish(ui, cfg, job, source, result, multikey=multikey, ordinary=ordinary,
-                           compilation=compilation, workers=workers, first_observed=first_observed,
+                def finish(ui, cfg, job, source, result, inventory, staged, multikey=multikey, ordinary=ordinary,
+                           workers=workers, first_observed=first_observed,
                            packaged=packaged):
-                    self.assertEqual((job, source, result), (multikey, ordinary, compilation[multikey]))
+                    self.assertEqual((job, source), (multikey, ordinary))
+                    self.assertEqual((result.warning_count, result.next_step), (3, 19))
                     self.assertIn(threading.get_ident(), workers, "packaging ran outside compilation pool")
                     self.assertTrue(first_observed.is_set())
                     self.assertFalse(any(call.kwargs.get("job") == multikey
@@ -957,12 +1008,12 @@ class MultikeyPipelineTests(unittest.TestCase):
                     packaged.set()
                     return pipeline.PackagingResult(result.warning_count + 1, result.diagnostics)
 
-                with patch.object(pipeline, "_start_compilation", side_effect=compile_job) as compile_mock, \
+                with patch.object(pipeline, "_compile_one_job", side_effect=compile_job) as compile_mock, \
                         patch.object(pipeline, "finish_multikey_job", side_effect=finish) as finish_mock, \
                         patch.object(pipeline.cf, "wait", side_effect=wait), \
                         patch.object(pipeline, "JobSuccess", side_effect=success) as success_record:
                     outcome = pipeline.run_jobs_parallel(
-                        self.ui, [multikey, ordinary], Mock(), replace(self.cfg, max_parallel=2),
+                        self.ui, [multikey, ordinary], Mock(), replace(self.cfg, max_parallel=2), self.inventory,
                     )
                 self.assertEqual(compile_mock.call_count, 2)
                 finish_mock.assert_called_once()
@@ -979,7 +1030,7 @@ class MultikeyPipelineTests(unittest.TestCase):
                 first_observed = threading.Event()
                 real_wait = pipeline.cf.wait
 
-                def compile_job(ui, assets, cfg, job, mk_started=mk_started,
+                def compile_job(ui, assets, cfg, job, staged, mk_started=mk_started,
                                 ordinary_first=ordinary_first, first_observed=first_observed,
                                 multikey_fails=multikey_fails):
                     if job.multikey:
@@ -987,17 +1038,17 @@ class MultikeyPipelineTests(unittest.TestCase):
                         if ordinary_first:
                             self.assertTrue(first_observed.wait(5), "ordinary failure not observed")
                         diagnostics = (Diagnostic("TeX", "fonts", "MK font warning", occurrences=9),)
+                        ui.diagnostics.extend(diagnostics)
+                        ui.analyzed = True
                         if multikey_fails:
-                            error = pipeline.CompileError("MK compile failed")
-                            error.diagnostics = diagnostics
-                            raise error
+                            raise pipeline.CompileError("MK compile failed")
                         return pipeline.CompilationResult(9, 17, diagnostics)
                     self.assertTrue(mk_started.wait(5), "MK was not submitted concurrently")
                     if not ordinary_first:
                         self.assertTrue(first_observed.wait(5), "MK completion not observed")
-                    error = pipeline.CompileError("ordinary compile failed", self.doc)
-                    error.diagnostics = (Diagnostic("TeX", "references", "Ordinary reference warning"),)
-                    raise error
+                    ui.diagnostics.append(Diagnostic("TeX", "references", "Ordinary reference warning"))
+                    ui.analyzed = True
+                    raise pipeline.CompileError("ordinary compile failed", self.doc)
 
                 def wait(futures, real_wait=real_wait, first_observed=first_observed, **kwargs):
                     completed, pending = real_wait(futures, **kwargs)
@@ -1005,11 +1056,11 @@ class MultikeyPipelineTests(unittest.TestCase):
                     return completed, pending
 
                 with self.packaging() as (package, publish), \
-                        patch.object(pipeline, "_start_compilation", side_effect=compile_job), \
+                        patch.object(pipeline, "_compile_one_job", side_effect=compile_job), \
                         patch.object(pipeline, "finish_multikey_job") as finish, \
                         patch.object(pipeline.cf, "wait", side_effect=wait):
                     outcome = pipeline.run_jobs_parallel(
-                        self.ui, [ordinary, multikey], Mock(), replace(self.cfg, max_parallel=2),
+                        self.ui, [ordinary, multikey], Mock(), replace(self.cfg, max_parallel=2), self.inventory,
                     )
                 finish.assert_not_called()
                 package.assert_not_called()
@@ -1033,7 +1084,7 @@ class MultikeyPipelineTests(unittest.TestCase):
             with self.subTest(stage=stage):
                 previous = signal.getsignal(signal.SIGINT)
 
-                def compile_job(ui, assets, cfg, job, stage=stage):
+                def compile_job(ui, assets, cfg, job, staged, stage=stage):
                     if stage == "compile":
                         raise KeyboardInterrupt()
                     if stage == "abort":
@@ -1041,11 +1092,11 @@ class MultikeyPipelineTests(unittest.TestCase):
                     return pipeline.CompilationResult(0, 5)
 
                 try:
-                    with patch.object(pipeline, "_start_compilation", side_effect=compile_job), \
+                    with patch.object(pipeline, "_compile_one_job", side_effect=compile_job), \
                             patch.object(pipeline, "finish_multikey_job", side_effect=KeyboardInterrupt) as finish:
                         with self.assertRaises(KeyboardInterrupt):
                             pipeline.run_jobs_parallel(
-                                self.ui, [ordinary, multikey], Mock(), replace(self.cfg, max_parallel=1),
+                                self.ui, [ordinary, multikey], Mock(), replace(self.cfg, max_parallel=1), self.inventory,
                             )
                     self.assertTrue(pipeline.ABORT_EVENT.is_set())
                     self.assertEqual(signal.getsignal(signal.SIGINT), previous)
@@ -1056,7 +1107,7 @@ class MultikeyPipelineTests(unittest.TestCase):
                 finally:
                     pipeline.ABORT_EVENT.clear()
 
-    def test_finish_uses_frozen_compilation_result_and_success_only_after_index(self) -> None:
+    def test_finish_uses_frozen_compilation_result_without_announcing_success(self) -> None:
         ordinary, multikey = self.job(), self.job(multikey=True)
         diagnostics = (
             Diagnostic("TeX", "fonts", "Font substitution", occurrences=3),
@@ -1071,19 +1122,19 @@ class MultikeyPipelineTests(unittest.TestCase):
             with self.subTest(published=output is not None):
                 self.ui.reset_mock()
 
-                def ranges(ui, cfg, job, basename, source, step, output=output):
+                def ranges(ui, cfg, job, basename, source, step, inventory, staged, output=output):
                     self.assertEqual((job, basename, source, step),
                                      (multikey, build_job_basename(multikey), ordinary, 17))
                     self.ui.success_line.assert_not_called()
                     contender = JobLock(multikey.compile_dir)
                     with self.assertRaisesRegex(RuntimeError, "Locked"):
                         contender.acquire()
-                    return output, 18
+                    return output, 18, None
 
                 with patch.object(pipeline, "step_multikey_ranges", side_effect=ranges) as step, \
                         patch.object(pipeline, "analyze_warnings") as warnings:
                     count = pipeline.finish_multikey_job(
-                        self.ui, self.cfg, multikey, ordinary, compilation,
+                        self.ui, self.cfg, multikey, ordinary, compilation, self.inventory, [],
                     )
                 step.assert_called_once()
                 warnings.assert_not_called()
@@ -1094,16 +1145,8 @@ class MultikeyPipelineTests(unittest.TestCase):
                 self.assertEqual(report["warnings"][0]["occurrences"], 3)
                 self.assertEqual(report["advisories"][0]["occurrences"], 2)
                 self.assertEqual(pipeline._advisory_count(count.diagnostics), 2)
-                if output is None:
-                    self.ui.success_line.assert_not_called()
-                    self.assertFalse(any("->" in call.args[0]
-                                         for call in self.ui.space_line.call_args_list))
-                else:
-                    self.ui.success_line.assert_called_once()
-                    self.assertRegex(self.ui.success_line.call_args.args[0],
-                                     r"Compilation and MULTIKEY packaging successful in "
-                                     r"[0-9]+,[0-9]{2} s with 3 warnings!")
-                    self.ui.space_line.assert_any_call("-> result/multikey/book_A5_MULTIKEY_RANGES.json")
+                self.ui.success_line.assert_not_called()
+                self.assertFalse(any("->" in call.args[0] for call in self.ui.space_line.call_args_list))
                 released = JobLock(multikey.compile_dir)
                 released.acquire()
                 released.release()
@@ -1120,29 +1163,29 @@ class MultikeyPipelineTests(unittest.TestCase):
                 stale.write_text("stale invalid JSON")
                 canonical = self.result / (build_job_basename(ordinary) + ".pdf")
                 canonical.write_bytes(b"stale PDF")
-                resultlist.initialize(self.result, "stale")
+                inventory = self.new_inventory("stale")
+                before = inventory.read()
                 try:
                     started = []
 
-                    def compile_job(ui, assets, cfg, job,
-                                    mode=mode, canonical=canonical, started=started):
+                    def compile_job(ui, assets, cfg, job, staged,
+                                    mode=mode, canonical=canonical, stale=stale, started=started):
                         started.append(job)
                         if job.multikey:
                             self.write_manifest(job)
                         elif mode == "failed":
-                            # Publication before a later compile failure is not success.
-                            resultlist.append_line(RESULT_TYPE_MAIN_PDF, canonical.name)
-                            resultlist.append_line(RESULT_TYPE_JSON, build_job_basename(job) + ".json")
+                            # Staging records before a later compile failure is not success.
+                            staged.extend(self.ordinary_records(job, canonical, stale))
                             raise pipeline.CompileError("ordinary failed")
                         elif mode == "wrong-variant":
-                            resultlist.append_line(RESULT_TYPE_MAIN_PDF, canonical.name)
+                            staged.extend(self.ordinary_records(job, canonical))
                         return pipeline.CompilationResult(0, 5)
 
                     jobs = [multikey] if mode == "absent" else [ordinary, multikey]
                     with self.packaging() as (package, publish), \
-                            patch.object(pipeline, "_start_compilation", side_effect=compile_job):
+                            patch.object(pipeline, "_compile_one_job", side_effect=compile_job):
                         outcome = pipeline.run_jobs_parallel(
-                            self.ui, jobs, Mock(), replace(self.cfg, json=enabled),
+                            self.ui, jobs, Mock(), replace(self.cfg, json=enabled), inventory,
                         )
                     package.assert_not_called()
                     publish.assert_not_called()
@@ -1154,16 +1197,13 @@ class MultikeyPipelineTests(unittest.TestCase):
                                              if record.job == multikey).blocked)
                     if mode == "failed":
                         self.assertEqual([record.job for record in outcome.errors], [ordinary])
-                        self.assertFalse(resultlist.exists())
-                        for failed_job in (ordinary, multikey):
-                            with resultlist.job_scope(failed_job):
-                                self.assertEqual(resultlist.lines(), [])
+                        self.assertEqual(inventory.read(), before)
                     if mode == "missing-inventory":
                         self.assertIn(multikey, started)
                     self.assertEqual(stale.read_text(), "stale invalid JSON")
                     self.assertFalse((directory / (build_job_basename(multikey) + ".json")).exists())
                 finally:
-                    resultlist.delete()
+                    inventory.path.unlink()
 
     def test_multikey_publishes_before_unrelated_ordinary_finishes(self) -> None:
         ordinary, multikey = self.job(), self.job(multikey=True)
@@ -1171,10 +1211,7 @@ class MultikeyPipelineTests(unittest.TestCase):
         unrelated_started = threading.Event()
         unrelated_finished = threading.Event()
         published = threading.Event()
-        resultlist.initialize(self.result, "job-local-publication")
-        self.addCleanup(resultlist.delete)
-
-        def compile_job(ui, assets, cfg, job):
+        def compile_job(ui, assets, cfg, job, staged):
             if job == unrelated:
                 unrelated_started.set()
                 self.assertTrue(published.wait(5), "publication waited for unrelated job")
@@ -1187,8 +1224,7 @@ class MultikeyPipelineTests(unittest.TestCase):
                 self.assertTrue(unrelated_started.wait(5), "unrelated job never started")
             canonical = self.result / (build_job_basename(job) + ".pdf")
             canonical.write_bytes(b"ordinary")
-            resultlist.append_line(RESULT_TYPE_MAIN_PDF, canonical.name)
-            self.ordinary_receipt(canonical)
+            staged.extend(self.ordinary_records(job, canonical))
             return pipeline.CompilationResult(0, 5)
 
         def publish(*args):
@@ -1197,11 +1233,11 @@ class MultikeyPipelineTests(unittest.TestCase):
             return PublishedPackage([], False)
 
         with self.packaging() as (_, publisher), \
-                patch.object(pipeline, "_start_compilation", side_effect=compile_job):
+                patch.object(pipeline, "_compile_one_job", side_effect=compile_job):
             publisher.side_effect = publish
             outcome = pipeline.run_jobs_parallel(
                 self.ui, [multikey, ordinary, unrelated], Mock(),
-                replace(self.cfg, max_parallel=2),
+                replace(self.cfg, max_parallel=2), self.inventory,
             )
         self.assertEqual(outcome.failures, [])
         self.assertTrue(published.is_set())
@@ -1214,9 +1250,9 @@ class MultikeyPipelineTests(unittest.TestCase):
                 multikey = [self.job(variant, multikey=True) for variant in ("default", "charango")]
                 finished = set()
                 started = set()
-                resultlist.initialize(self.result, "variant-dependencies")
+                inventory = self.new_inventory("variant-dependencies")
                 try:
-                    def compile_job(ui, assets, cfg, job,
+                    def compile_job(ui, assets, cfg, job, staged,
                                     started=started, ordinary=ordinary, multikey=multikey,
                                     finished=finished, failed_variant=failed_variant):
                         started.add(job)
@@ -1227,77 +1263,74 @@ class MultikeyPipelineTests(unittest.TestCase):
                                 raise pipeline.CompileError("independent ordinary failure")
                             canonical = self.result / (build_job_basename(job) + ".pdf")
                             canonical.write_bytes(b"ordinary")
-                            resultlist.append_line(RESULT_TYPE_MAIN_PDF, canonical.name)
-                            self.ordinary_receipt(canonical)
+                            staged.extend(self.ordinary_records(job, canonical))
                             finished.add(job)
                         return pipeline.CompilationResult(0, 5)
 
                     with self.packaging() as (_, publish), \
-                            patch.object(pipeline, "_start_compilation", side_effect=compile_job):
+                            patch.object(pipeline, "_compile_one_job", side_effect=compile_job):
                         publish.return_value = PublishedPackage([], False)
                         outcome = pipeline.run_jobs_parallel(
-                            self.ui, multikey + ordinary, Mock(), replace(self.cfg, max_parallel=1),
+                            self.ui, multikey + ordinary, Mock(), replace(self.cfg, max_parallel=1), inventory,
                         )
                     self.assertEqual({failure.job for failure in outcome.failures},
                                      {ordinary[0], multikey[0]} if failed_variant else set())
                     self.assertIn(multikey[1], started)
                     self.assertIn(multikey[0], started)
                 finally:
-                    resultlist.delete()
+                    inventory.path.unlink()
 
     def test_parallel_failed_multikey_never_packages_successful_ordinary(self) -> None:
         ordinary, multikey = self.job(), self.job(multikey=True)
         canonical = self.result / (build_job_basename(ordinary) + ".pdf")
-        resultlist.initialize(self.result, "failed-multikey")
-        self.addCleanup(resultlist.delete)
-
-        def compile_job(ui, assets, cfg, job):
+        def compile_job(ui, assets, cfg, job, staged):
             if job.multikey:
                 raise pipeline.CompileError("master failed after metadata capture")
             canonical.write_bytes(b"ordinary")
-            resultlist.append_line(RESULT_TYPE_MAIN_PDF, canonical.name)
+            staged.extend(self.ordinary_records(job, canonical))
+            ui.diagnostics.append(Diagnostic("TeX", "fonts", "Ordinary font warning", occurrences=2))
             return pipeline.CompilationResult(2, 5)
 
         with self.packaging() as (package, publish), \
-                patch.object(pipeline, "_start_compilation", side_effect=compile_job):
-            outcome = pipeline.run_jobs_parallel(self.ui, [ordinary, multikey], Mock(), self.cfg)
+                patch.object(pipeline, "_compile_one_job", side_effect=compile_job):
+            outcome = pipeline.run_jobs_parallel(self.ui, [ordinary, multikey], Mock(), self.cfg, self.inventory)
         package.assert_not_called()
         publish.assert_not_called()
         self.assertEqual([success.job for success in outcome.successes], [ordinary])
         self.assertEqual([failure.job for failure in outcome.failures], [multikey])
         self.assertEqual(outcome.total_warnings, 2)
-        self.assertEqual(resultlist.lines(), [f"{RESULT_TYPE_MAIN_PDF}\t{canonical.name}"])
+        self.assertEqual(self.inventory.read().artifacts, (Artifact(ArtifactKind.PDF, canonical.name),))
 
     def test_scheduler_isolates_fake_compile_inventory_until_final_success(self) -> None:
         failed, successful = self.job(), self.job("charango")
         provisional = threading.Event()
         inspected = threading.Event()
-        failed_record = f"{RESULT_TYPE_MAIN_PDF}\t{build_job_basename(failed)}.pdf"
-        successful_name = build_job_basename(successful) + ".pdf"
+        failed_record = Artifact(ArtifactKind.PDF, f"{build_job_basename(failed)}.pdf")
+        successful_record = Artifact(ArtifactKind.PDF, f"{build_job_basename(successful)}.pdf")
+        before = self.inventory.read()
 
-        def compile_job(ui, assets, cfg, job):
+        def compile_job(ui, assets, cfg, job, staged):
             if job == failed:
-                resultlist.append_line(RESULT_TYPE_MAIN_PDF, build_job_basename(job) + ".pdf")
-                self.assertIn(failed_record, resultlist.lines())
+                staged.append(failed_record)
+                self.assertEqual(self.inventory.read(), before)
                 provisional.set()
                 self.assertTrue(inspected.wait(5), "other worker never inspected provisional state")
                 raise pipeline.CompileError("failed after provisional publication")
             self.assertTrue(provisional.wait(5), "failed worker never staged publication")
-            self.assertNotIn(failed_record, resultlist.lines())
-            resultlist.append_line(RESULT_TYPE_MAIN_PDF, successful_name)
+            self.assertEqual(staged, [])
+            staged.append(successful_record)
+            self.assertEqual(self.inventory.read(), before)
             inspected.set()
             return pipeline.CompilationResult(0, 5)
 
-        with patch.object(pipeline, "_start_compilation", side_effect=compile_job):
+        with patch.object(pipeline, "_compile_one_job", side_effect=compile_job):
             outcome = pipeline.run_jobs_parallel(
-                self.ui, [failed, successful], Mock(), replace(self.cfg, max_parallel=2),
+                self.ui, [failed, successful], Mock(), replace(self.cfg, max_parallel=2), self.inventory,
             )
         self.assertEqual([record.job for record in outcome.errors], [failed])
         self.assertEqual([record.job for record in outcome.successes], [successful])
         self.assertEqual(outcome.blocked, [])
-        self.assertEqual(resultlist.lines(), [f"{RESULT_TYPE_MAIN_PDF}\t{successful_name}"])
-        with resultlist.job_scope(failed):
-            self.assertNotIn(failed_record, resultlist.lines())
+        self.assertEqual(self.inventory.read().records, before.records + (successful_record,))
 
     def test_parallel_packaging_does_not_read_uninventoried_stale_json(self) -> None:
         ordinary, multikey = self.job(), self.job(multikey=True)
@@ -1306,30 +1339,27 @@ class MultikeyPipelineTests(unittest.TestCase):
         stale = directory / (build_job_basename(ordinary) + ".json")
         stale.write_text("stale invalid JSON")
         canonical = self.result / (build_job_basename(ordinary) + ".pdf")
-        resultlist.initialize(self.result, "stale-json")
-        self.addCleanup(resultlist.delete)
-
-        def compile_job(ui, assets, cfg, job):
+        def compile_job(ui, assets, cfg, job, staged):
             if job.multikey:
                 self.write_manifest(job)
             else:
                 canonical.write_bytes(b"ordinary")
-                resultlist.append_line(RESULT_TYPE_MAIN_PDF, canonical.name)
-                self.ordinary_receipt(canonical)
+                staged.extend(self.ordinary_records(job, canonical))
+            ui.diagnostics.append(Diagnostic("TeX", "fonts", "Compile warning", occurrences=3))
             return pipeline.CompilationResult(3, 5)
 
         with self.packaging() as (package, publish), \
-                patch.object(pipeline, "_start_compilation", side_effect=compile_job):
+                patch.object(pipeline, "_compile_one_job", side_effect=compile_job):
             publish.return_value = PublishedPackage([build_job_basename(multikey) + "_RANGES.json"], True)
-            outcome = pipeline.run_jobs_parallel(self.ui, [ordinary, multikey], Mock(), self.cfg)
+            outcome = pipeline.run_jobs_parallel(self.ui, [ordinary, multikey], Mock(), self.cfg, self.inventory)
         package.assert_called_once()
         publish.assert_called_once()
         self.assertEqual(outcome.failures, [])
         self.assertEqual(stale.read_text(), "stale invalid JSON")
         self.assertEqual(outcome.total_warnings, 6)
 
-    def test_parallel_packaging_exceptions_remove_old_index_and_fail_only_multikey(self) -> None:
-        for failure_stage in ("package", "publish"):
+    def test_parallel_packaging_failure_does_not_commit_companion(self) -> None:
+        for failure_stage in ("package", "publish", "after-publication"):
             with self.subTest(stage=failure_stage):
                 ordinary, multikey = self.job(), self.job(multikey=True)
                 canonical = self.result / (build_job_basename(ordinary) + ".pdf")
@@ -1342,26 +1372,33 @@ class MultikeyPipelineTests(unittest.TestCase):
                 ordinary_json = directory / (build_job_basename(ordinary) + ".json")
                 original = '{"book_info": {"maintitle": "Ordinary"}}'
 
-                def compile_job(ui, assets, cfg, job,
+                def compile_job(ui, assets, cfg, job, staged,
                                 canonical=canonical, ordinary_json=ordinary_json, original=original):
                     if job.multikey:
                         self.write_manifest(job)
                     else:
                         canonical.write_bytes(b"ordinary")
                         ordinary_json.write_text(original)
-                        resultlist.append_line(RESULT_TYPE_MAIN_PDF, canonical.name)
-                        resultlist.append_line(RESULT_TYPE_JSON, ordinary_json.name)
-                        self.ordinary_receipt(canonical, ordinary_json)
-                    return pipeline.CompilationResult(3, 5, (
-                        Diagnostic("TeX", "fonts", "Compiler font warning", occurrences=3),))
+                        staged.extend(self.ordinary_records(job, canonical, ordinary_json))
+                    ui.diagnostics.append(Diagnostic("TeX", "fonts", "Compiler font warning", occurrences=3))
+                    return pipeline.CompilationResult(3, 5)
 
-                resultlist.initialize(self.result, "packaging-error")
+                inventory = self.new_inventory("packaging-error")
                 try:
                     with self.packaging() as (package, publish), \
-                            patch.object(pipeline, "_start_compilation", side_effect=compile_job):
-                        failing = package if failure_stage == "package" else publish
+                            patch.object(pipeline, "_compile_one_job", side_effect=compile_job):
+                        if failure_stage == "after-publication":
+                            def publish_index(*args, old_index=old_index):
+                                old_index.write_text("{}")
+                                return PublishedPackage([old_index.name], True)
+
+                            publish.side_effect = publish_index
+                            failing = multikey_publish.remove_legacy_outputs
+                        else:
+                            failing = package if failure_stage == "package" else publish
                         failing.side_effect = ValueError("invalid range package")
-                        outcome = pipeline.run_jobs_parallel(self.ui, [ordinary, multikey], Mock(), self.cfg)
+                        outcome = pipeline.run_jobs_parallel(self.ui, [ordinary, multikey], Mock(), self.cfg, inventory)
+                        failing.assert_called_once()
                     package.assert_called_once()
                     if failure_stage == "package":
                         publish.assert_not_called()
@@ -1375,29 +1412,32 @@ class MultikeyPipelineTests(unittest.TestCase):
                     self.assertEqual([record.job for record in outcome.errors], [multikey])
                     self.assertEqual(outcome.errors[0].warning_count, 3)
                     self.assertIsNotNone(outcome.errors[0].log_path)
-                    self.assertFalse(old_index.exists())
+                    if failure_stage == "after-publication":
+                        self.assertEqual(old_index.read_text(), "{}")
+                    else:
+                        self.assertFalse(old_index.exists())
                     self.assertEqual(canonical.read_bytes(), b"ordinary")
                     self.assertEqual(ordinary_json.read_text(), original)
-                    self.assertFalse(any(line.startswith((RESULT_TYPE_MULTIKEY_PDF + "\t",
-                                                        RESULT_TYPE_MULTIKEY_JSON + "\t"))
-                                         for line in resultlist.lines()))
+                    snapshot = inventory.read()
+                    pdf, metadata, receipt = self.ordinary_records(ordinary, canonical, ordinary_json)
+                    self.assertEqual(snapshot.artifacts, (pdf, metadata))
+                    self.assertEqual(snapshot.receipts(OrdinaryReceipt), {canonical.name: receipt})
+                    self.assertEqual(snapshot.receipts(CompanionReceipt), {})
                     released = JobLock(multikey.compile_dir)
                     released.acquire()
                     released.release()
                 finally:
-                    resultlist.delete()
+                    inventory.path.unlink()
 
     def test_packaging_failure_uses_compilation_next_step_and_releases_lock(self) -> None:
         ordinary, multikey = self.job(), self.job(multikey=True)
         basename = build_job_basename(multikey)
         manifest = multikey.compile_dir / f"{basename}.ulsbs-multikey.json"
-        resultlist.initialize(self.result, "compile-packaging-error")
-        self.addCleanup(resultlist.delete)
         canonical = self.result / (build_job_basename(ordinary) + ".pdf")
         canonical.write_bytes(b"ordinary")
-        resultlist.append_line(RESULT_TYPE_MAIN_PDF, canonical.name)
-        self.ordinary_receipt(canonical)
-        ordinary_records = resultlist.lines()
+        self.inventory.commit_job(self.ordinary_records(ordinary, canonical))
+        before = self.inventory.read()
+        staged = []
 
         def latex(*args, **kwargs):
             manifest.write_text('{"has_multikey_info": true, "multikey_info": {"songs": []}}')
@@ -1428,7 +1468,7 @@ class MultikeyPipelineTests(unittest.TestCase):
                 raise ValueError("invalid range package")
 
             package.side_effect = fail
-            compilation = pipeline.compile_one_job(self.ui, Mock(), self.cfg, multikey)
+            compilation = pipeline.compile_one_job(self.ui, Mock(), self.cfg, multikey, self.inventory)
             self.assertEqual(compilation, pipeline.CompilationResult(3, 7, diagnostics))
             package.assert_not_called()
             self.ui.success_line.assert_not_called()
@@ -1436,14 +1476,15 @@ class MultikeyPipelineTests(unittest.TestCase):
             released.acquire()
             released.release()
             with self.assertRaisesRegex(pipeline.CompileError, "invalid range package") as error:
-                pipeline.finish_multikey_job(self.ui, self.cfg, multikey, ordinary, compilation)
+                pipeline.finish_multikey_job(self.ui, self.cfg, multikey, ordinary, compilation, self.inventory, staged)
             publish.assert_not_called()
             warnings.assert_called_once()
             self.ui.success_line.assert_not_called()
         self.assertEqual(error.exception.log_path, multikey.compile_dir / "07_multikey-ranges.log")
         self.assertIn("invalid range package", error.exception.log_path.read_text())
         self.assertEqual(error.exception.diagnostics, diagnostics)
-        self.assertEqual(resultlist.lines(), ordinary_records)
+        self.assertEqual(staged, [])
+        self.assertEqual(self.inventory.read(), before)
         lock = JobLock(multikey.compile_dir)
         lock.acquire()
         lock.release()
@@ -1477,7 +1518,7 @@ class MultikeyPipelineTests(unittest.TestCase):
                         patch.object(pipeline, "which", return_value="/bin/pdftoppm"), \
                         patch.object(pipeline, "make_variant_tex", side_effect=RuntimeError("stop")):
                     with self.assertRaisesRegex(RuntimeError, "stop"):
-                        pipeline.compile_one_job(self.ui, Mock(), cfg, job)
+                        pipeline.compile_one_job(self.ui, Mock(), cfg, job, self.inventory)
                 if not verbose:
                     self.ui.debug_line.assert_not_called()
                     continue
@@ -1525,43 +1566,40 @@ class MultikeyPipelineTests(unittest.TestCase):
                 self.assertNotIn("/songbook-data/", settings)
 
     def test_deployment_skips_full_multikey_master_records_and_preserves_unowned_artifacts(self) -> None:
-        resultlist.initialize(self.result, "deploy-test")
-        try:
-            (self.result / RESULT_MULTIKEY_SUBDIRNAME).mkdir()
-            (self.result / "json").mkdir()
-            old_result = self.result / "book_MULTIKEY_A5.pdf"
-            old_deploy = self.deploy / old_result.name
-            old_result.write_bytes(b"old result")
-            old_deploy.write_bytes(b"old deploy")
-            for result_type, name in (
-                (RESULT_TYPE_MAIN_PDF, "book_A5.pdf"),
-                (RESULT_TYPE_MULTIKEY_PDF, "book_MULTIKEY_A5.pdf"),
-                (RESULT_TYPE_MULTIKEY_PDF, "book_NODEPLOY_MULTIKEY_A5.pdf"),
-                (RESULT_TYPE_JSON, "book_A5.json"),
-            ):
-                directory = self.result
-                if result_type == RESULT_TYPE_MULTIKEY_PDF:
-                    directory /= RESULT_MULTIKEY_SUBDIRNAME
-                elif result_type == RESULT_TYPE_JSON:
-                    directory /= "json"
-                data = b'{"book_info": {"maintitle": "Ordinary"}}' if result_type == RESULT_TYPE_JSON else name.encode()
-                (directory / name).write_bytes(data)
-                resultlist.append_line(result_type, name)
-            deploy_results(self.ui, self.cfg)
-            self.assertEqual(
-                {path.name for path in self.deploy.iterdir()},
-                {"book_A5.pdf", "book_MULTIKEY_A5.pdf", "json"},
-            )
-            self.assertEqual(old_result.read_bytes(), b"old result")
-            self.assertEqual(old_deploy.read_bytes(), b"old deploy")
-            self.assertFalse((self.deploy / "multikey").exists())
-            self.assertEqual(
-                (self.deploy / "json" / "book_A5.json").read_bytes(),
-                (self.result / "json" / "book_A5.json").read_bytes(),
-            )
-        finally:
-            if resultlist._initialized:
-                resultlist.delete()
+        (self.result / RESULT_MULTIKEY_SUBDIRNAME).mkdir()
+        (self.result / "json").mkdir()
+        old_result = self.result / "book_MULTIKEY_A5.pdf"
+        old_deploy = self.deploy / old_result.name
+        old_result.write_bytes(b"old result")
+        old_deploy.write_bytes(b"old deploy")
+        artifacts = [
+            Artifact(ArtifactKind.PDF, "book_A5.pdf"),
+            Artifact(ArtifactKind.RANGE, "book_MULTIKEY_A5.pdf"),
+            Artifact(ArtifactKind.RANGE, "book_NODEPLOY_MULTIKEY_A5.pdf"),
+            Artifact(ArtifactKind.JSON, "book_A5.json"),
+        ]
+        for artifact in artifacts:
+            directory = self.result
+            data = artifact.name.encode()
+            if artifact.kind == ArtifactKind.RANGE:
+                directory /= RESULT_MULTIKEY_SUBDIRNAME
+            elif artifact.kind == ArtifactKind.JSON:
+                directory /= "json"
+                data = b'{"book_info": {"maintitle": "Ordinary"}}'
+            (directory / artifact.name).write_bytes(data)
+        self.inventory.commit_job(artifacts)
+        deploy_results(self.ui, self.cfg, self.inventory)
+        self.assertEqual(
+            {path.name for path in self.deploy.iterdir()},
+            {"book_A5.pdf", "book_MULTIKEY_A5.pdf", "json"},
+        )
+        self.assertEqual(old_result.read_bytes(), b"old result")
+        self.assertEqual(old_deploy.read_bytes(), b"old deploy")
+        self.assertFalse((self.deploy / "multikey").exists())
+        self.assertEqual(
+            (self.deploy / "json" / "book_A5.json").read_bytes(),
+            (self.result / "json" / "book_A5.json").read_bytes(),
+        )
 
 
 @unittest.skipUnless(shutil.which("lualatex") and shutil.which("qpdf"), "PDF tools unavailable")

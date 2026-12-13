@@ -15,10 +15,11 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from ulsbs import pipeline, resultlist
+from ulsbs import pipeline
 from ulsbs.config import Config
 from ulsbs.jobs import Job, build_job_basename
 from ulsbs.lock import JobLock
+from ulsbs.resultlist import Artifact, ArtifactKind, OrdinaryReceipt, RunInventory, file_sha256
 
 
 class PipelinePdfFontsTests(unittest.TestCase):
@@ -119,8 +120,10 @@ class PipelinePdfFontsTests(unittest.TestCase):
                         pdf.write_bytes(b"%PDF-original")
                     return self.compile_dir / f"pass{pass_no}.log", args[-1] + 1
 
-                resultlist.initialize(self.result, "font-failure")
-                try:
+                with tempfile.TemporaryDirectory(dir=self.root) as scratch:
+                    inventory = RunInventory(Path(scratch), "font-failure")
+                    inventory.write_header()
+                    before = inventory.read()
                     with ExitStack() as stack:
                         optimizer = stack.enter_context(patch.object(pipeline, "run_cmd", side_effect=fail))
                         stack.enter_context(patch.object(pipeline, "prepare_compile_dir"))
@@ -143,13 +146,13 @@ class PipelinePdfFontsTests(unittest.TestCase):
                         )]
                         message = "PDF font deduplication failed" if produce_pdf else "Expected PDF not produced"
                         with self.assertRaisesRegex(pipeline.CompileError, message) as caught:
-                            pipeline.compile_one_job(self.ui, Mock(), self.cfg, job)
+                            pipeline.compile_one_job(self.ui, Mock(), self.cfg, job, inventory)
                         for consumer in consumers:
                             consumer.assert_not_called()
                     self.assertEqual(events, [1, 2, 3])
                     output_dir = self.result / "multikey" if multikey else self.result
                     self.assertFalse((output_dir / f"{basename}.pdf").exists())
-                    self.assertFalse(resultlist.exists())
+                    self.assertEqual(inventory.read(), before)
                     if produce_pdf:
                         optimizer.assert_called_once()
                         self.assertEqual(pdf.read_bytes(), b"%PDF-original")
@@ -161,8 +164,6 @@ class PipelinePdfFontsTests(unittest.TestCase):
                     lock = JobLock(self.compile_dir)
                     lock.acquire()
                     lock.release()
-                finally:
-                    resultlist.delete()
 
     def test_require_tools_checks_pikepdf_without_external_optimizer(self) -> None:
         for installed in ("10.0.0", "10.3.0", "11.0.0"):
@@ -206,8 +207,10 @@ class PipelinePdfFontsTests(unittest.TestCase):
 
                 cfg = replace(self.cfg, create_printouts=False, coverimage=False,
                               json=False, midifiles=False, audiofiles=False)
-                resultlist.initialize(self.result, "index-pipeline")
-                try:
+                with tempfile.TemporaryDirectory(dir=self.root) as scratch:
+                    inventory = RunInventory(Path(scratch), "index-pipeline")
+                    inventory.write_header()
+                    before = inventory.read()
                     with patch.object(pipeline, "prepare_compile_dir"), \
                             patch.object(pipeline, "build_include_paths", return_value=({}, [], [])), \
                             patch.object(pipeline, "step_lilypond_book", return_value=(
@@ -217,19 +220,22 @@ class PipelinePdfFontsTests(unittest.TestCase):
                             patch.object(pipeline, "analyze_warnings", return_value=0):
                         if unsettled_passes == 5:
                             with self.assertRaisesRegex(pipeline.CompileError, "did not settle"):
-                                pipeline.compile_one_job(self.ui, Mock(), cfg, self.job)
+                                pipeline.compile_one_job(self.ui, Mock(), cfg, self.job, inventory)
                             fonts.assert_not_called()
                             self.assertFalse(published.exists())
-                            self.assertFalse(resultlist.exists())
+                            self.assertEqual(inventory.read(), before)
                         else:
-                            pipeline.compile_one_job(self.ui, Mock(), cfg, self.job)
+                            pipeline.compile_one_job(self.ui, Mock(), cfg, self.job, inventory)
                             fonts.assert_called_once()
                             self.assertTrue(published.exists())
+                            snapshot = inventory.read()
+                            self.assertEqual(snapshot.artifacts, (Artifact(ArtifactKind.PDF, published.name),))
+                            self.assertEqual(snapshot.receipts(OrdinaryReceipt), {
+                                published.name: OrdinaryReceipt(published.name, None, file_sha256(published)),
+                            })
                     self.assertEqual(len(commands), {0: 3, 3: 4, 5: 5}[unsettled_passes])
                     self.assertEqual(["-draftmode" in command for command in commands],
                                      [True] + [False] * (len(commands) - 1))
-                finally:
-                    resultlist.delete()
 
     def test_require_tools_rejects_missing_or_unsupported_pikepdf(self) -> None:
         for installed in (None, "8.15.1", "9.11.0"):

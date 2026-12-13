@@ -18,11 +18,11 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from ulsbs import cli, pipeline, resultlist
+from ulsbs import cli, pipeline
 from ulsbs.config import Config
-from ulsbs.constants import RESULT_TYPE_MAIN_PDF
 from ulsbs.diagnostics import Diagnostic
 from ulsbs.jobs import Job, build_job_basename
+from ulsbs.resultlist import Artifact, ArtifactKind, RunInventory
 from ulsbs.ui import UI
 
 
@@ -45,9 +45,8 @@ class CompilerReportingTests(unittest.TestCase):
             in_container=False,
         ))
         self.ui = UI(use_colors=False)
-        resultlist.initialize(self.result_dir, unique_id="reporting-test")
-        self.addCleanup(resultlist.delete)
-        resultlist.write_header()
+        self.inventory = RunInventory(self.result_dir, "reporting-test")
+        self.inventory.write_header()
         pipeline.ABORT_EVENT.clear()
 
     def log(self, name, text):
@@ -365,22 +364,25 @@ class CompilerReportingTests(unittest.TestCase):
         latest = self.log("final.log", "LaTeX Font Warning: Font shape `example' undefined.\n" * 2
                           + "Underfull \\hbox (badness 10000) at line 9\n" * 2)
 
-        def compile_synthetic(worker, _assets, cfg, job):
+        artifact = Artifact(ArtifactKind.PDF, f"{self.basename}.pdf")
+
+        def compile_synthetic(worker, _assets, cfg, job, staged):
             worker.warning_line("Supplemental score omitted", source="Scores",
                                 category="omitted-score", affected_count=2)
             worker.last_tex_log = latest
             count = pipeline.analyze_warnings(worker, cfg, job, None, latest)
             worker.analyzed = True
-            resultlist.append_line(RESULT_TYPE_MAIN_PDF, f"{self.basename}.pdf")
+            staged.append(artifact)
+            self.assertEqual(self.inventory.read().artifacts, ())
             return pipeline.CompilationResult(count, 17)
 
         with self.capture() as (stdout, stderr), patch.object(pipeline, "_compile_one_job", side_effect=compile_synthetic):
-            result = pipeline.compile_one_job(self.ui, object(), self.cfg, self.job)
+            result = pipeline.compile_one_job(self.ui, object(), self.cfg, self.job, self.inventory)
         self.assertEqual((result.warning_count, result.next_step), (3, 17))
         self.assertEqual(len(result.diagnostics), 3)
         self.assertRegex(stdout.getvalue() + stderr.getvalue(),
                          r"Compilation successful in [0-9]+,[0-9]{2} s with 3 warnings!")
-        self.assertTrue(any(f"{self.basename}.pdf" in line for line in resultlist.lines()))
+        self.assertEqual(self.inventory.read().artifacts, (artifact,))
         shutil.rmtree(self.compile_dir)
         report = self.report()
         self.assertEqual(report["status"], "success")
@@ -406,7 +408,7 @@ class CompilerReportingTests(unittest.TestCase):
 
         with self.capture(), patch.object(pipeline, "_compile_one_job", side_effect=compile_failure):
             with self.assertRaises(pipeline.CompileError) as caught:
-                pipeline.compile_one_job(self.ui, object(), self.cfg, self.job)
+                pipeline.compile_one_job(self.ui, object(), self.cfg, self.job, self.inventory)
         failure = pipeline.JobFailure(self.job, "Synthetic failure", caught.exception.diagnostics, log)
         self.assertEqual(failure.warning_count, 0)
         self.assertEqual(pipeline._advisory_count(failure.diagnostics), 2)
@@ -427,27 +429,26 @@ class CompilerReportingTests(unittest.TestCase):
         latest = self.log("04_lualatex-pass3.log", "LaTeX Warning: Final failure warning.\n")
         lily = self.log("lilypond.log", "warning: barcheck failed\n")
         failure = pipeline.CompileError("Synthetic compilation failure", latest)
-        committed = list(resultlist.lines())
+        self.inventory.commit_job([Artifact(ArtifactKind.PDF, "earlier-success.pdf")])
+        committed = self.inventory.path.read_bytes()
 
-        def compile_failure(worker, _assets, _cfg, job):
+        def compile_failure(worker, _assets, _cfg, job, staged):
             worker.warning_line("Score omitted before failure", source="Scores", category="omitted-score",
                                 affected_count=5)
             worker.last_tex_log = latest
             worker.tool_logs[lily] = "LilyPond"
-            resultlist.append_line(RESULT_TYPE_MAIN_PDF, "provisional.pdf")
-            self.assertTrue(any("provisional.pdf" in line for line in resultlist.lines()))
+            staged.append(Artifact(ArtifactKind.PDF, "provisional.pdf"))
+            self.assertEqual(self.inventory.path.read_bytes(), committed)
             raise failure
 
         with self.capture() as (stdout, stderr), patch.object(pipeline, "_compile_one_job", side_effect=compile_failure):
             with self.assertRaises(pipeline.CompileError) as caught:
-                pipeline.compile_one_job(self.ui, object(), self.cfg, self.job)
+                pipeline.compile_one_job(self.ui, object(), self.cfg, self.job, self.inventory)
         self.assertIs(caught.exception, failure)
         self.assertEqual(sum(item.occurrences for item in failure.diagnostics), 3)
         self.assertTrue(all(item.log_path != early for item in failure.diagnostics))
         self.assertEqual(failure.diagnostics[0].affected_count, 5)
-        self.assertEqual(resultlist.lines(), committed)
-        with resultlist.job_scope(self.job):
-            self.assertEqual(resultlist.lines(), committed)
+        self.assertEqual(self.inventory.path.read_bytes(), committed)
         self.assertNotIn("SUCCESS", stdout.getvalue() + stderr.getvalue())
         shutil.rmtree(self.compile_dir)
         report = self.report()
@@ -464,7 +465,7 @@ class CompilerReportingTests(unittest.TestCase):
 
         with self.capture(), patch.object(pipeline, "_compile_one_job", side_effect=compile_failure):
             with self.assertRaises(pipeline.CompileError) as caught:
-                pipeline.compile_one_job(self.ui, object(), self.cfg, self.job)
+                pipeline.compile_one_job(self.ui, object(), self.cfg, self.job, self.inventory)
         self.assertEqual(len(caught.exception.diagnostics), 1)
         self.assertEqual(caught.exception.diagnostics[0].category, "unreadable-log")
         self.assertEqual(self.report()["warnings"][0]["log"], str(missing))
@@ -595,7 +596,8 @@ class CompilerReportingTests(unittest.TestCase):
             with patch.object(pipeline, "prepare_compile_dir", side_effect=prepare), \
                     patch.object(pipeline, "which", return_value=None):
                 with self.assertRaisesRegex(pipeline.CompileError, "stop after preparation"):
-                    pipeline.compile_one_job(self.ui, object(), replace(self.cfg, verbose=True), self.job)
+                    pipeline.compile_one_job(self.ui, object(), replace(self.cfg, verbose=True), self.job,
+                                             self.inventory)
 
         text = self._render_with_competing_exec(render, self.ui.PRETXT_START)
         self.assertEqual(text.count(self.ui.PRETXT_START), 1)
@@ -737,7 +739,7 @@ class CompilerReportingTests(unittest.TestCase):
             "Compilation failed", log,
         )):
             with self.assertRaises(pipeline.CompileError):
-                pipeline.compile_one_job(self.ui, object(), self.cfg, self.job)
+                pipeline.compile_one_job(self.ui, object(), self.cfg, self.job, self.inventory)
         data = self.report()
         self.assertEqual(data["error"]["file"], str(self.compile_dir / "input.tex"))
         self.assertEqual(data["error"]["line"], 7)

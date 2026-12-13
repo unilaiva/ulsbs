@@ -44,20 +44,9 @@ from .config import Config
 from .constants import (
     LUALATEX_MAX_EXTRA_PASSES,
     PAPERA5_FNAMEPART,
-    RESULT_TYPE_MAIN_PDF,
-    RESULT_TYPE_EDITION,
-    RESULT_TYPE_EDITION_MULTIKEY,
-    RESULT_TYPE_MULTIKEY_PDF,
-    RESULT_TYPE_MULTIKEY_JSON,
-    RESULT_TYPE_PRINTOUT_PDF,
-    RESULT_TYPE_JSON,
-    RESULT_TYPE_IMAGE,
-    RESULT_TYPE_MIDIDIR,
-    RESULT_TYPE_AUDIODIR,
     RESULT_PRINTOUT_SUBDIRNAME,
     RESULT_MULTIKEY_SUBDIRNAME,
     RESULT_JSON_SUBDIRNAME,
-    RESULTLIST_SEPARATOR,
     RESULT_IMAGE_SUBDIRNAME,
     RESULT_MIDI_SUBDIRNAME,
     RESULT_AUDIO_SUBDIRNAME,
@@ -73,7 +62,7 @@ from .jobs import Job, build_job_basename
 from .lock import JobLock
 from .songdb import build_song_database, SongbookData
 from .synctex import MAP_NAME, publish_sidecar
-import ulsbs.resultlist as resultlist
+from .resultlist import Artifact, ArtifactKind, CompanionReceipt, JobRecord, OrdinaryReceipt, RunInventory, file_sha256
 from .ui import UI
 from .timing import Timings, collect, measure, format_seconds
 from .util import (
@@ -204,9 +193,12 @@ class ParallelRunResult:
 
 @dataclass(frozen=True)
 class PackagingResult:
+    """A written range family and the deferred metadata operation, if any."""
+
     warning_count: int
     diagnostics: tuple[Diagnostic, ...] = ()
     skipped: bool = False
+    metadata: tuple[Path, Path] | None = None
 
 
 class _JobUI:
@@ -921,7 +913,7 @@ def step_pdf_fonts(ui: UI, cfg: Config, job: Job, basename: str, step: int) -> i
 
 @measure("exports.printouts")
 def step_context_printouts(
-    ui: UI, cfg: Config, job: Job, basename: str, env: dict[str, str], step: int
+    ui: UI, cfg: Config, job: Job, basename: str, env: dict[str, str], step: int, staged: list[JobRecord],
 ) -> int:
     """Create extra A5-on-A4 printouts with ConTeXt if templates exist."""
     result_dir = cfg.runtime.project_paths.result_dir
@@ -963,7 +955,7 @@ def step_context_printouts(
         pdf_out = cwd / f"{out_base}.pdf"
         if pdf_out.exists():
             shutil.copy2(pdf_out, result_dir / RESULT_PRINTOUT_SUBDIRNAME / pdf_out.name)
-            resultlist.append_line(RESULT_TYPE_PRINTOUT_PDF, pdf_out.name)
+            staged.append(Artifact(ArtifactKind.PRINTOUT, pdf_out.name))
         return step + 1
 
     tpl1 = (
@@ -987,7 +979,7 @@ def step_context_printouts(
 
 @measure("exports.covers")
 def step_coverimage_extraction(
-    ui: UI, cfg: Config, job: Job, basename: str, env: dict[str, str], step: int
+    ui: UI, cfg: Config, job: Job, basename: str, env: dict[str, str], step: int, staged: list[JobRecord],
 ) -> int:
     """Extract cover image(s) from the compiled PDF using pdftoppm/convert.
 
@@ -1036,7 +1028,7 @@ def step_coverimage_extraction(
     cover_png = cwd / f"{basename}.png"
     if cover_png.exists():
         shutil.copy2(cover_png, result_dir / RESULT_IMAGE_SUBDIRNAME / cover_png.name)
-        resultlist.append_line(RESULT_TYPE_IMAGE, cover_png.name)
+        staged.append(Artifact(ArtifactKind.IMAGE, cover_png.name))
 
     # Optional: create auto-wide image via ImageMagick convert
     if which("magick"):
@@ -1133,7 +1125,7 @@ def step_coverimage_extraction(
             shutil.copy2(
                 cover_modified_png, result_dir / RESULT_IMAGE_SUBDIRNAME / cover_modified_png.name
             )
-            resultlist.append_line(RESULT_TYPE_IMAGE, cover_modified_png.name)
+            staged.append(Artifact(ArtifactKind.IMAGE, cover_modified_png.name))
         step += 1
 
     return step
@@ -1237,6 +1229,7 @@ def step_write_song_db_json(
     processed_tex: Path,
     db: SongbookData | None,
     step: int,
+    staged: list[JobRecord],
 ) -> int:
     """Write SongbookData JSON after post-processing steps.
 
@@ -1264,7 +1257,7 @@ def step_write_song_db_json(
             json_compile_path,
             result_dir / RESULT_JSON_SUBDIRNAME / json_compile_path.name,
         )
-        resultlist.append_line(RESULT_TYPE_JSON, json_compile_path.name)
+        staged.append(Artifact(ArtifactKind.JSON, json_compile_path.name))
 
         write_text(
             log_path,
@@ -1287,6 +1280,7 @@ def step_midi_audio(
     processed_tex: Path,
     db: SongbookData | None,
     step: int,
+    staged: list[JobRecord],
 ) -> int:
     """Create MIDI directories and audio encodes based on the TeX tree."""
 
@@ -1372,7 +1366,7 @@ def step_midi_audio(
                 )
                 ui.warning_line(f"{txt_doc} Readme for MIDI dir does not exist: {readme_midi}",
                                 source="Media", category="missing-readme", log_path=log_midi)
-        resultlist.append_line(RESULT_TYPE_MIDIDIR, cur_res_midi.name)
+        staged.append(Artifact(ArtifactKind.MIDI, cur_res_midi.name))
         step += 1
 
     # Audio encodes
@@ -1486,7 +1480,7 @@ def step_midi_audio(
                 )
                 ui.warning_line(f"{txt_doc} Readme for audio does not exist: {readme_audio}",
                                 source="Media", category="missing-readme", log_path=log_audio)
-        resultlist.append_line(RESULT_TYPE_AUDIODIR, cur_res_audio.name)
+        staged.append(Artifact(ArtifactKind.AUDIO, cur_res_audio.name))
         step += 1
 
     return step
@@ -1582,25 +1576,14 @@ def step_lualatex_convergence(
 @measure("multikey.ranges")
 def step_multikey_ranges(
     ui: UI, cfg: Config, job: Job, basename: str, ordinary_job: Job | None, step: int,
-) -> tuple[Path | None, int]:
-    """Stage, validate, and publish one ready MULTIKEY edition.
+    inventory: RunInventory, staged: list[JobRecord],
+) -> tuple[Path | None, int, tuple[Path, Path] | None]:
+    """Write a validated range family and stage its receipt and JSON replacement.
 
-    The CLI holds the project run lease; the caller holds this job's lock and
-    has finished both matching compilations.
-    ``basename`` identifies the private, font-deduplicated master and final-pass
-    sidecar in ``job.compile_dir``. The ordinary source/variant and this run's
-    receipts are checked before using the canonical PDF or book JSON.
-
-    Extract fresh candidates under ``compile_dir/ranges``, publish ranges and
-    then their index under ``result/multikey``, retire exact owned legacy names,
-    and finally add the completed-package reference to ordinary book metadata.
-    This step owns build inventory updates; the lower-level packager does not.
-
-    Return ``(index_path, next_step)``. Explicitly disabled layers instead retire
-    the prior owned package, warn, and return ``(None, next_step)``. Validation or
-    publication errors are logged in a numbered per-job log and wrapped in
-    ``CompileError``. A pre-publication failure invalidates a potentially stale
-    index, while a newly completed family survives later bookkeeping failures.
+    Read only the committed ordinary edition. Return the index, next step and
+    pending metadata operation; only the coordinator may commit the JSON link.
+    Disabled layers retire the old family. Failures before replacement invalidate
+    a potentially stale result index; a complete new family may remain unlisted.
     """
     from .multikey_ranges import stage_ranges_in_subprocess
     from .multikey_publish import publish_package, remove_legacy_outputs, remove_package
@@ -1629,29 +1612,29 @@ def step_multikey_ranges(
             remove_legacy_outputs(output_dir, result_dir / RESULT_JSON_SUBDIRNAME,
                                   basename.removesuffix("_MULTIKEY"))
             write_text(log_path, "Source disables PDF layers; previous package retired.\n")
-            return None, step + 1
+            return None, step + 1, None
 
         if (ordinary_job is None or ordinary_job.multikey
                 or (ordinary_job.doc_tex_abs, ordinary_job.variant) != (job.doc_tex_abs, job.variant)):
             raise ValueError("No successful matching ordinary edition in this run")
         canonical = result_dir / f"{build_job_basename(ordinary_job)}.pdf"
-        lines = resultlist.lines() if resultlist.exists() else []
-        records = set(lines)
-        if f"{RESULT_TYPE_MAIN_PDF}{RESULTLIST_SEPARATOR}{canonical.name}" not in records:
+        snapshot = inventory.read()
+        records = set(snapshot.artifacts)
+        if Artifact(ArtifactKind.PDF, canonical.name) not in records:
             raise ValueError("Ordinary PDF is not in this run's output inventory")
-        receipt = resultlist.edition_records(lines, RESULT_TYPE_EDITION).get(canonical.name)
+        receipt = snapshot.receipts(OrdinaryReceipt).get(canonical.name)
         if receipt is None:
             raise ValueError("No unambiguous ordinary edition receipt in this run's output inventory")
-        pdf_sha256 = receipt.get("pdf_sha256")
-        if resultlist.file_sha256(canonical) != pdf_sha256:
+        pdf_sha256 = receipt.pdf_sha256
+        if file_sha256(canonical) != pdf_sha256:
             raise ValueError("Ordinary PDF no longer matches this run's output inventory")
 
         source_name = f"{canonical.stem}.json"
         metadata_path = None
-        if cfg.json and f"{RESULT_TYPE_JSON}{RESULTLIST_SEPARATOR}{source_name}" in records:
+        if cfg.json and Artifact(ArtifactKind.JSON, source_name) in records:
             metadata_path = result_dir / RESULT_JSON_SUBDIRNAME / source_name
             original = metadata_path.read_bytes()
-            if hashlib.sha256(original).hexdigest() != receipt.get("json_sha256"):
+            if hashlib.sha256(original).hexdigest() != receipt.json_sha256:
                 raise ValueError("Ordinary JSON no longer matches this run's output inventory")
             data = json.loads(original)
             data["book_info"].pop("multikey_file", None)
@@ -1668,30 +1651,24 @@ def step_multikey_ranges(
             job.compile_dir / "ranges", max_pages=cfg.multikey_max_pages_per_range,
             target_bytes=cfg.multikey_target_max_range_bytes, warn=range_warning,
         )
-        if resultlist.file_sha256(canonical) != pdf_sha256:
+        if file_sha256(canonical) != pdf_sha256:
             raise ValueError("Ordinary PDF no longer matches this run's output inventory")
+
+        metadata = None
+        json_sha256 = None
+        if metadata_path is not None:
+            candidate = job.compile_dir / f"{basename}.linked.json"
+            write_text(candidate, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+            json_sha256 = file_sha256(candidate)
+            metadata = (candidate, metadata_path)
+        receipt = CompanionReceipt(canonical.name, file_sha256(staged_index), json_sha256)
         names = publish_package(staged_index, output_dir, canonical).names
         published = True
         for name in names:
-            resultlist.append_line(
-                RESULT_TYPE_MULTIKEY_JSON if name == output_name else RESULT_TYPE_MULTIKEY_PDF, name,
-            )
+            staged.append(Artifact(ArtifactKind.INDEX if name == output_name else ArtifactKind.RANGE, name))
+        staged.append(receipt)
         remove_legacy_outputs(output_dir, result_dir / RESULT_JSON_SUBDIRNAME, canonical.stem)
         write_text(log_path, "Published MULTIKEY package:\n" + "\n".join(names) + "\n")
-
-        # The scheduler waits for the whole ordinary job, including media and
-        # JSON export, so it cannot overwrite this completed-package reference.
-        # Replace its metadata last: a failed packaging step must not leave a
-        # successful ordinary job advertising an uncommitted companion.
-        json_sha256 = None
-        if metadata_path is not None:
-            temporary = metadata_path.with_name(f".{source_name}.tmp")
-            write_text(temporary, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
-            json_sha256 = resultlist.file_sha256(temporary)
-            os.replace(temporary, metadata_path)
-        resultlist.record_edition(RESULT_TYPE_EDITION_MULTIKEY, canonical.name,
-                                  index_sha256=resultlist.file_sha256(staged_index),
-                                  json_sha256=json_sha256)
     except Exception as error:
         # An earlier index may describe an ordinary PDF replaced in this run.
         # Keep a newly published complete package if only bookkeeping failed.
@@ -1699,7 +1676,7 @@ def step_multikey_ranges(
             output_index.unlink(missing_ok=True)
         write_text(log_path, traceback.format_exc())
         raise CompileError(f"Failed to publish multikey ranges: {error}", log_path) from error
-    return output_index, step + 1
+    return output_index, step + 1, metadata
 
 
 def _logged_stage(ui, cfg, job, stage, /, *args, **kwargs):
@@ -1738,7 +1715,6 @@ def _publish_ordinary_pdf(ui, cfg, job, input_tex, produced_pdf, pdf_dir):
             raise
     finally:
         Path(temporary).unlink(missing_ok=True)
-    resultlist.append_line(RESULT_TYPE_MAIN_PDF, produced_pdf.name)
 
 
 def _announce_compilation(ui, cfg, job):
@@ -1790,7 +1766,7 @@ class _PreparedCompilation:
     scores: ScoreBatch | None
 
 
-def _compile_one_job(ui, assets, cfg, job) -> CompilationResult | _PreparedCompilation:
+def _compile_one_job(ui, assets, cfg, job, staged: list[JobRecord]) -> CompilationResult | _PreparedCompilation:
     """Prepare and draft under the caller's lease; finish immediately without score work."""
     cwd = job.compile_dir
     pdf_dir = cfg.runtime.project_paths.result_dir
@@ -1842,7 +1818,7 @@ def _compile_one_job(ui, assets, cfg, job) -> CompilationResult | _PreparedCompi
 
     prepared = _PreparedCompilation(input_tex, processed_tex, env, db_include_paths, pdf_dir,
                                     lp_log, step, scores)
-    return prepared if scores is not None else _finish_compilation(ui, assets, cfg, job, prepared)
+    return prepared if scores is not None else _finish_compilation(ui, assets, cfg, job, prepared, staged)
 
 
 def _assemble_supplemental_scores(ui, job, scores: ScoreBatch) -> None:
@@ -1862,7 +1838,8 @@ def _assemble_supplemental_scores(ui, job, scores: ScoreBatch) -> None:
                             source="Reporting", category="score-logs", log_path=results_path)
 
 
-def _finish_compilation(ui, assets, cfg, job, prepared: _PreparedCompilation) -> CompilationResult:
+def _finish_compilation(ui, assets, cfg, job, prepared: _PreparedCompilation,
+                        staged: list[JobRecord]) -> CompilationResult:
     """Run full TeX passes and exports; leave multikey masters private for packaging."""
     basename = prepared.processed_tex.stem
     cwd = job.compile_dir
@@ -1881,18 +1858,19 @@ def _finish_compilation(ui, assets, cfg, job, prepared: _PreparedCompilation) ->
 
     if not job.multikey:
         _publish_ordinary_pdf(ui, cfg, job, prepared.input_tex, produced_pdf, prepared.pdf_dir)
+        staged.append(Artifact(ArtifactKind.PDF, produced_pdf.name))
 
-    step = _logged_stage(ui, cfg, job, step_context_printouts, ui, cfg, job, basename, env, step)
-    step = _logged_stage(ui, cfg, job, step_coverimage_extraction, ui, cfg, job, basename, env, step)
+    step = _logged_stage(ui, cfg, job, step_context_printouts, ui, cfg, job, basename, env, step, staged)
+    step = _logged_stage(ui, cfg, job, step_coverimage_extraction, ui, cfg, job, basename, env, step, staged)
     song_db, step = _logged_stage(
         ui, cfg, job, step_build_song_db, ui=ui, cfg=cfg, job=job,
         processed_tex=prepared.processed_tex, include_paths=prepared.db_include_paths, step=step,
     )
     # Media export updates file paths in the database, so JSON must follow it.
     step = _logged_stage(ui, cfg, job, step_midi_audio, ui=ui, assets=assets, cfg=cfg, job=job,
-                         processed_tex=prepared.processed_tex, db=song_db, step=step)
+                         processed_tex=prepared.processed_tex, db=song_db, step=step, staged=staged)
     step = _logged_stage(ui, cfg, job, step_write_song_db_json, ui=ui, cfg=cfg, job=job,
-                         processed_tex=prepared.processed_tex, db=song_db, step=step)
+                         processed_tex=prepared.processed_tex, db=song_db, step=step, staged=staged)
 
     warn_count = analyze_warnings(ui, cfg, job, lilypond_log=prepared.lilypond_log, last_lualatex_log=last_tex_log)
     if isinstance(ui, _JobUI):
@@ -1901,12 +1879,12 @@ def _finish_compilation(ui, assets, cfg, job, prepared: _PreparedCompilation) ->
         ui.info_line(f"{ui.fmt_doc(job)} Compilation complete; awaiting MULTIKEY range packaging.")
     else:
         export = cwd / f"{basename}.json"
-        resultlist.record_edition(
-            RESULT_TYPE_EDITION, produced_pdf.name,
+        staged.append(OrdinaryReceipt(
+            produced_pdf.name,
             variant=job.variant if job.is_songbook else None,
-            pdf_sha256=resultlist.file_sha256(produced_pdf),
-            json_sha256=resultlist.file_sha256(export) if cfg.json and song_db is not None else None,
-        )
+            pdf_sha256=file_sha256(produced_pdf),
+            json_sha256=file_sha256(export) if cfg.json and song_db is not None else None,
+        ))
     return CompilationResult(warning_count=warn_count, next_step=step)
 
 
@@ -1979,19 +1957,29 @@ class _SupplementalRun:
             _write_compile_timings(self.job, self.pending.timings, "interrupted")
 
 
-def compile_one_job(ui: UI, assets: EngineAssets, cfg: Config, job: Job) -> CompilationResult:
-    """Compile directly, running any supplemental chains serially under one lease."""
-    return _advance_compilation(ui, assets, cfg, job)
+def compile_one_job(ui: UI, assets: EngineAssets, cfg: Config, job: Job,
+                    inventory: RunInventory) -> CompilationResult:
+    """Run chains serially; the calling thread owns the ordinary inventory decision."""
+    staged: list[JobRecord] = []
+    result = _advance_compilation(ui, assets, cfg, job, staged)
+    if not job.multikey:
+        try:
+            _commit_job_output(inventory, staged, result)
+        except CompileError as error:
+            write_diagnostic_report(cfg, job, result.diagnostics, "failed", error=error)
+            raise
+        _report_committed_job(ui, cfg, job, result.diagnostics, result.timings)
+    return result
 
 
-def _start_compilation(ui, assets, cfg, job) -> CompilationResult | _PendingCompilation:
+def _start_compilation(ui, assets, cfg, job, staged) -> CompilationResult | _PendingCompilation:
     """Compile a job or return a drafted job and its lease for shared-pool score work."""
-    return _advance_compilation(ui, assets, cfg, job, defer_scores=True)
+    return _advance_compilation(ui, assets, cfg, job, staged, defer_scores=True)
 
 
-def _resume_compilation(ui, assets, cfg, job, supplemental: _SupplementalRun) -> CompilationResult:
+def _resume_compilation(ui, assets, cfg, job, supplemental: _SupplementalRun, staged) -> CompilationResult:
     """Resume a fully drained batch or report its first unexpected child error."""
-    return _advance_compilation(ui, assets, cfg, job, supplemental=supplemental)
+    return _advance_compilation(ui, assets, cfg, job, staged, supplemental=supplemental)
 
 
 def _write_compile_timings(job, timings, status):
@@ -2000,7 +1988,7 @@ def _write_compile_timings(job, timings, status):
                   elapsed_seconds=timings.seconds("job.compile"), kind="job", status=status)
 
 
-def _advance_compilation(ui, assets, cfg, job, *, defer_scores=False, supplemental=None):
+def _advance_compilation(ui, assets, cfg, job, staged, *, defer_scores=False, supplemental=None):
     """Run a parent phase with fresh thread-local scopes and explicit lease ownership."""
     pending = supplemental.pending if supplemental else None
     worker_ui = pending.ui if pending else _JobUI(ui, job)
@@ -2011,13 +1999,13 @@ def _advance_compilation(ui, assets, cfg, job, *, defer_scores=False, supplement
     with ExitStack() as lease_scope:
         lease_scope.callback(lease.release)
         try:
-            with resultlist.job_scope(job), _capture_library_warnings(worker_ui), collect(timings):
+            with _capture_library_warnings(worker_ui), collect(timings):
                 try:
                     with measure("job.compile"):
                         if pending is None:
                             _announce_compilation(worker_ui, cfg, job)
                             lease.acquire(owner=getattr(cfg.runtime, "unique_id", None))
-                            result = _compile_one_job(worker_ui, assets, cfg, job)
+                            result = _compile_one_job(worker_ui, assets, cfg, job, staged)
                         else:
                             supplemental.merge_reports(failed=supplemental.error is not None)
                             if supplemental.error is not None:
@@ -2036,7 +2024,7 @@ def _advance_compilation(ui, assets, cfg, job, *, defer_scores=False, supplement
                                         for chain in scores.chains:
                                             chain()
                                 _assemble_supplemental_scores(worker_ui, job, scores)
-                                result = _finish_compilation(worker_ui, assets, cfg, job, result)
+                                result = _finish_compilation(worker_ui, assets, cfg, job, result, staged)
                 except Exception as error:
                     lease_scope.close()
                     status = "failed"
@@ -2044,7 +2032,6 @@ def _advance_compilation(ui, assets, cfg, job, *, defer_scores=False, supplement
                         analyze_warnings(worker_ui, cfg, job, None, worker_ui.last_tex_log)
                     failure = error if isinstance(error, CompileError) else CompileError(str(error))
                     failure.diagnostics = tuple(worker_ui.diagnostics)
-                    resultlist.discard_job(job)
                     write_diagnostic_report(cfg, job, failure.diagnostics, "failed", error=failure)
                     if failure is error:
                         raise
@@ -2052,14 +2039,12 @@ def _advance_compilation(ui, assets, cfg, job, *, defer_scores=False, supplement
 
                 if handoff is None:
                     lease_scope.close()
+                    assert isinstance(result, CompilationResult)
                     result = replace(result, diagnostics=tuple(worker_ui.diagnostics), timings=timings,
                                      warning_count=_warning_count(worker_ui.diagnostics))
                     status = "compiled" if job.multikey else "success"
                     if not job.multikey:
                         write_diagnostic_report(cfg, job, result.diagnostics, "success")
-                        resultlist.commit_job(job)
-                        _report_success(ui, cfg, job, result.diagnostics,
-                                        elapsed_seconds=timings.seconds("job.compile"))
                     return result
         finally:
             if handoff is None:
@@ -2073,6 +2058,7 @@ def _advance_compilation(ui, assets, cfg, job, *, defer_scores=False, supplement
 
 def finish_multikey_job(
     ui: UI, cfg: Config, job: Job, ordinary_job: Job, compilation: CompilationResult,
+    inventory: RunInventory, staged: list[JobRecord],
 ) -> PackagingResult:
     """Time packaging separately; final duration excludes dependency/queue waits."""
     timings = compilation.timings or Timings()
@@ -2081,14 +2067,11 @@ def finish_multikey_job(
         with collect(timings):
             try:
                 with measure("job.packaging"):
-                    result = _finish_multikey_job(ui, cfg, job, ordinary_job, compilation)
+                    result = _finish_multikey_job(ui, cfg, job, ordinary_job, compilation, inventory, staged)
             except Exception:
                 status = "failed"
                 raise
             status = "skipped" if result.skipped else "success"
-            if not result.skipped:
-                _report_success(ui, cfg, job, result.diagnostics, multikey=True,
-                                elapsed_seconds=timings.seconds("job.compile", "job.packaging"))
             return result
     finally:
         timings.write(job.compile_dir / (build_job_basename(job) + ".ulsbs-timings.json"),
@@ -2098,6 +2081,7 @@ def finish_multikey_job(
 
 def _finish_multikey_job(
     ui: UI, cfg: Config, job: Job, ordinary_job: Job, compilation: CompilationResult,
+    inventory: RunInventory, staged: list[JobRecord],
 ) -> PackagingResult:
     """Publish a compiled MULTIKEY job after its ordinary counterpart succeeds.
 
@@ -2106,36 +2090,26 @@ def _finish_multikey_job(
     and run ``step_multikey_ranges``. The coordinator must keep the private
     compile directory until this task finishes, including diagnostic and timing writes.
 
-    Report final success only for a published package. Explicitly layer-disabled
+    Leave the metadata and inventory commit to the caller. Explicitly layer-disabled
     sources are skipped, not additional warnings. Packaging failures retain
     compilation diagnostics and release the lock before reaching the coordinator.
     """
     worker_ui = _JobUI(ui, job, compilation.diagnostics)
-    with resultlist.job_scope(job), _capture_library_warnings(worker_ui):
+    with _capture_library_warnings(worker_ui):
         lock = JobLock(job.compile_dir)
         lock.acquire(owner=getattr(cfg.runtime, "unique_id", None))
         try:
-            metadata_path = (cfg.runtime.project_paths.result_dir / RESULT_JSON_SUBDIRNAME
-                             / (build_job_basename(ordinary_job) + ".json"))
-            metadata_before = None
             try:
-                if cfg.json and metadata_path.is_file():
-                    metadata_before = read_text(metadata_path)
-                output, _ = step_multikey_ranges(
+                output, _, metadata = step_multikey_ranges(
                     worker_ui, cfg, job, build_job_basename(job), ordinary_job, compilation.next_step,
+                    inventory, staged,
                 )
                 diagnostics = tuple(worker_ui.diagnostics)
                 count = compilation.warning_count + _warning_count(diagnostics[len(compilation.diagnostics):])
                 write_diagnostic_report(cfg, job, diagnostics, "skipped" if output is None else "success")
-                resultlist.commit_job(job)
             except Exception as error:
-                if metadata_before is not None:
-                    temporary = metadata_path.with_suffix(".rollback.tmp")
-                    write_text(temporary, metadata_before)
-                    os.replace(temporary, metadata_path)
                 failure = error if isinstance(error, CompileError) else CompileError(str(error))
                 failure.diagnostics = tuple(worker_ui.diagnostics)
-                resultlist.discard_job(job)
                 write_diagnostic_report(cfg, job, failure.diagnostics, "failed", error=failure)
                 if failure is error:
                     raise
@@ -2144,17 +2118,39 @@ def _finish_multikey_job(
                 with _output_block(ui):
                     _report_warnings(ui, cfg, job, diagnostics, show_logs=not cfg.clean_temp)
                     ui.noexec_line(f"{ui.fmt_doc(job)} Multikey companion skipped: source disables PDF layers")
-            return PackagingResult(count, diagnostics, skipped=output is None)
+            return PackagingResult(count, diagnostics, skipped=output is None, metadata=metadata)
         finally:
             lock.release()
 
 
-def _run_job_phase(function, job, *args):
-    # Also scopes callers that replace a worker (e.g. tests or alternate runners).
-    with resultlist.job_scope(job), cancelling_commands(ABORT_EVENT):
+def _run_job_phase(function, *args):
+    """Give admitted work the run's cooperative command-cancellation scope."""
+    with cancelling_commands(ABORT_EVENT):
         if ABORT_EVENT.is_set():
             raise KeyboardInterrupt()
         return function(*args)
+
+
+def _commit_job_output(inventory: RunInventory, staged: list[JobRecord],
+                       result: CompilationResult | PackagingResult) -> None:
+    """Accept one terminal outcome; compile/packaging workers never commit."""
+    try:
+        if isinstance(result, PackagingResult):
+            if not result.skipped:
+                inventory.commit_job(staged, metadata=result.metadata)
+        else:
+            inventory.commit_job(staged)
+    except Exception as error:
+        failure = CompileError(f"Failed to commit job inventory: {error}")
+        failure.diagnostics = result.diagnostics
+        raise failure from error
+
+
+def _report_committed_job(ui, cfg, job, diagnostics, timings):
+    """Announce success only after the outcome and its inventory agree."""
+    if timings is not None:
+        _report_success(ui, cfg, job, diagnostics, multikey=job.multikey,
+                        elapsed_seconds=timings.seconds("job.compile", "job.packaging"))
 
 
 def _run_score_chain(chain, ui, job):
@@ -2245,6 +2241,7 @@ def run_jobs_parallel(
     jobs: List[Job],
     assets: EngineAssets,
     cfg: Config,
+    inventory: RunInventory,
 ) -> ParallelRunResult:
     """Admit ready stages to one shared bounded pool, without worker-side waits.
 
@@ -2275,6 +2272,9 @@ def run_jobs_parallel(
     seen_errors = {}
     supplemental: dict[Job, _SupplementalRun] = {}
     in_flight: dict[cf.Future, Job | _SupplementalTask | _SupplementalRun | _Package] = {}
+    # One buffer per job; only its active phase writes it. Failed, blocked or
+    # interrupted jobs are discarded simply by never handing it to the writer.
+    staged: dict[Job, list[JobRecord]] = {job: [] for job in jobs}
 
     def clean_completed_job(job: Job) -> None:
         owner = getattr(cfg.runtime, "unique_id", None)
@@ -2294,7 +2294,6 @@ def run_jobs_parallel(
             failed.add(job)
             failures[:] = [item for item in failures if item.job != job]
             failures.append(failure)
-            resultlist.discard_job(job)
             write_diagnostic_report(cfg, job, diagnostics, "blocked" if blocked else "failed", error=error)
             if not blocked:
                 _report_failure(ui, cfg, failure, seen_errors)
@@ -2340,14 +2339,15 @@ def run_jobs_parallel(
                         function, args = item.run, (ui,)
                     elif isinstance(item, _SupplementalRun):
                         job = item.job
-                        function, args = _resume_compilation, (ui, assets, cfg, job, item)
+                        function, args = _resume_compilation, (ui, assets, cfg, job, item, staged[job])
                     elif isinstance(item, _Package):
                         job = item.job
-                        function, args = finish_multikey_job, (ui, cfg, job, item.ordinary, item.compilation)
+                        function, args = finish_multikey_job, (ui, cfg, job, item.ordinary, item.compilation,
+                                                              inventory, staged[job])
                     else:
                         job = item
-                        function, args = _start_compilation, (ui, assets, cfg, job)
-                    future = ex.submit(_run_job_phase, function, job, *args)
+                        function, args = _start_compilation, (ui, assets, cfg, job, staged[job])
+                    future = ex.submit(_run_job_phase, function, *args)
                     in_flight[future] = item
 
             ordinary = {(job.doc_tex_abs, job.variant): job for job in jobs if not job.multikey}
@@ -2389,6 +2389,11 @@ def run_jobs_parallel(
                     job = item if isinstance(item, Job) else item.job
                     try:
                         result = fut.result()
+                        if ABORT_EVENT.is_set() and not isinstance(result, _PendingCompilation):
+                            break
+                        if (job not in failed and not isinstance(result, _PendingCompilation)
+                                and (not job.multikey or isinstance(item, _Package))):
+                            _commit_job_output(inventory, staged[job], result)
                     except KeyboardInterrupt:
                         ABORT_EVENT.set()
                         break
@@ -2414,21 +2419,21 @@ def run_jobs_parallel(
                         if isinstance(item, _SupplementalRun):
                             supplemental.pop(job)
                         if isinstance(item, _Package):
-                            resultlist.commit_job(job)
+                            if not result.skipped:
+                                _report_committed_job(ui, cfg, job, result.diagnostics, item.compilation.timings)
                             successes.append(JobSuccess(job, result.warning_count,
                                                         result.diagnostics, result.skipped))
                             clean_completed_job(job)
                             continue
                         compiled[job] = result
                         if job in failed:
-                            resultlist.discard_job(job)
                             for index, failure in enumerate(failures):
                                 if failure.job == job and failure.blocked:
                                     failures[index] = replace(failure, diagnostics=result.diagnostics)
                                     write_diagnostic_report(cfg, job, result.diagnostics, "blocked")
                             continue
                         if not job.multikey:
-                            resultlist.commit_job(job)
+                            _report_committed_job(ui, cfg, job, result.diagnostics, result.timings)
                             successes.append(JobSuccess(job=job, warning_count=result.warning_count,
                                                         diagnostics=result.diagnostics))
                             clean_completed_job(job)
@@ -2467,8 +2472,6 @@ def run_jobs_parallel(
                 batch.interrupt()
         finally:
             signal.signal(signal.SIGINT, old_int)
-            for job in jobs:
-                resultlist.discard_job(job)
 
     for failure in sorted((item for item in failures if item.blocked),
                           key=lambda item: build_job_basename(item.job)):

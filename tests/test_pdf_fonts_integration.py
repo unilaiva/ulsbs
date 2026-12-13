@@ -21,12 +21,13 @@ from unittest.mock import Mock, patch
 
 import pikepdf
 
-from ulsbs import pipeline, resultlist
+from ulsbs import pipeline
 from ulsbs.config import Config
 from ulsbs.engine_assets import EngineAssets
 from ulsbs.jobs import Job, build_job_basename
 from ulsbs.multikey_ranges import validate_index
 from ulsbs.pdf_fonts import _check_equivalent, deduplicate_fonts
+from ulsbs.resultlist import Artifact, ArtifactKind, CompanionReceipt, OrdinaryReceipt, RunInventory, file_sha256
 from test_tex_integration import compile_fixture
 
 
@@ -165,10 +166,12 @@ class LilyPondFontSharingTests(unittest.TestCase):
                 font_logs.append(job.compile_dir / f"{step:02d}_pdf-fonts.log")
                 return run_font_step(ui, cfg, job, basename, step)
 
-            resultlist.initialize(result, "font-integration")
-            try:
+            with tempfile.TemporaryDirectory(dir=root) as inventory_dir:
                 ordinary_job = None
+                ordinary_records = ()
                 if multikey:
+                    ordinary_inventory = RunInventory(Path(inventory_dir), "ordinary")
+                    ordinary_inventory.write_header()
                     ordinary_job = replace(job, compile_dir=root / "ordinary-job", multikey=False)
                     ordinary_job.compile_dir.mkdir()
                     with patch.dict(os.environ, {
@@ -176,17 +179,29 @@ class LilyPondFontSharingTests(unittest.TestCase):
                     }):
                         pipeline.compile_one_job(
                             ui, EngineAssets(), replace(cfg, json=False, midifiles=False), ordinary_job,
+                            ordinary_inventory,
                         )
                     canonical = result / f"{build_job_basename(ordinary_job)}.pdf"
                     canonical_bytes = canonical.read_bytes()
+                    snapshot = ordinary_inventory.read()
+                    ordinary_records = (*snapshot.artifacts, *snapshot.receipts(OrdinaryReceipt).values())
                 for build in ("cold", "warm"):
                     with self.subTest(build=build), patch.dict(os.environ, {
                         "TEXMFVAR": str(cache), "TEXMFCACHE": str(cache),
                     }), patch.object(pipeline, "step_pdf_fonts", side_effect=optimize):
+                        inventory = RunInventory(Path(inventory_dir), build)
+                        inventory.write_header()
+                        inventory.commit_job(ordinary_records)
                         try:
-                            compilation = pipeline.compile_one_job(ui, EngineAssets(), cfg, job)
+                            compilation = pipeline.compile_one_job(ui, EngineAssets(), cfg, job, inventory)
                             if multikey:
-                                pipeline.finish_multikey_job(ui, cfg, job, ordinary_job, compilation)
+                                before_packaging = inventory.read()
+                                staged = []
+                                package = pipeline.finish_multikey_job(
+                                    ui, cfg, job, ordinary_job, compilation, inventory, staged,
+                                )
+                                self.assertEqual(inventory.read(), before_packaging)
+                                inventory.commit_job(staged, metadata=package.metadata)
                         except pipeline.CompileError as error:
                             logs = "\n".join(p.read_text(errors="replace") for p in job.compile_dir.glob("*.log"))
                             self.fail(f"{error}\n{logs}")
@@ -200,6 +215,7 @@ class LilyPondFontSharingTests(unittest.TestCase):
                             self.assertFalse(list(result.rglob(optimized_pdf.name)))
                         else:
                             self.assertEqual((result / optimized_pdf.name).read_bytes(), optimized_pdf.read_bytes())
+                            self.assertIn(Artifact(ArtifactKind.PDF, optimized_pdf.name), inventory.read().artifacts)
                         self.assertTrue((job.compile_dir / "content" / "song.tex").is_file())
                         for source, data in source_snapshots[-1].items():
                             self.assertEqual(source.read_bytes(), data, str(source))
@@ -223,6 +239,9 @@ class LilyPondFontSharingTests(unittest.TestCase):
                             self.assertEqual(pages, 2, "The fixture must exercise actual page extraction")
                             index_path = result / "multikey" / f"{basename}_RANGES.json"
                             index = json.loads(index_path.read_text())
+                            self.assertIn(Artifact(ArtifactKind.INDEX, index_path.name), inventory.read().artifacts)
+                            receipt = inventory.read().receipts(CompanionReceipt)[canonical.name]
+                            self.assertEqual(receipt.index_sha256, file_sha256(index_path))
                             validate_index(index, index_path, canonical)
                             self.assertEqual(index["manifest"], manifest)
                             self.assertEqual(canonical.read_bytes(), canonical_bytes)
@@ -235,12 +254,12 @@ class LilyPondFontSharingTests(unittest.TestCase):
                                 flush=True,
                             )
                         for path in [optimized_pdf, *(path for _, path in ranges)]:
-                            inventory = subprocess.check_output(["pdffonts", str(path)], text=True)
-                            font_rows = inventory.splitlines()[2:]
+                            fonts = subprocess.check_output(["pdffonts", str(path)], text=True)
+                            font_rows = fonts.splitlines()[2:]
                             self.assertTrue(font_rows, str(path))
-                            self.assertTrue(all(row.split()[-5] == "yes" for row in font_rows), inventory)
-                            self.assertIn("NotoSans", inventory)
-                            self.assertIn("Emmentaler", inventory)
+                            self.assertTrue(all(row.split()[-5] == "yes" for row in font_rows), fonts)
+                            self.assertIn("NotoSans", fonts)
+                            self.assertIn("Emmentaler", fonts)
                         for page in range(1, pages + 1):
                             command = ["pdftoppm", "-r", "96", "-f", str(page), "-singlefile", "-png"]
                             self.assertEqual(subprocess.check_output(command + [str(baseline)]),
@@ -305,8 +324,6 @@ class LilyPondFontSharingTests(unittest.TestCase):
                             # issue is independent of PDF rewriting; generated MIDI
                             # and the exact processed source tree must still survive.
                             self.assertTrue(all("midi_compile_file_relative" not in s for s in songs))
-            finally:
-                resultlist.delete()
 
 
 if __name__ == "__main__":

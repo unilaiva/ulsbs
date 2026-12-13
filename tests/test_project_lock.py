@@ -27,7 +27,6 @@ class ProjectLockTests(unittest.TestCase):
         self.root = Path(temporary.name)
         (self.root / "ulsbs-config.toml").write_text('songbooks = ["book.tex"]\ndeploy = true\n')
         (self.root / "book.tex").write_text("\\documentclass{article}\n")
-        self.addCleanup(lambda: resultlist.delete() if resultlist._initialized else None)
 
     def invoke(self, *args):
         ui = Mock()
@@ -58,17 +57,17 @@ class ProjectLockTests(unittest.TestCase):
         self.assertEqual(self.invoke("--deploy-last")[0], 0)
 
     def test_host_owns_project_during_workers_finalization_and_deployment(self):
-        finalize = resultlist.finalize
+        finalize = resultlist.RunInventory.finalize
 
-        def guarded_finalize(**kwargs):
+        def guarded_finalize(inventory, *args, **kwargs):
             self.assert_busy("--deploy-last")
-            finalize(**kwargs)
+            return finalize(inventory, *args, **kwargs)
 
         def compile_jobs(**kwargs):
             self.assert_busy("--no-deploy", "--no-container")
             return ParallelRunResult(successes=[], failures=[])
 
-        def deploy(**kwargs):
+        def deploy(*args, **kwargs):
             self.assert_busy("--no-deploy", "--no-container")
             return DeploymentResult()
 
@@ -89,34 +88,39 @@ class ProjectLockTests(unittest.TestCase):
                     with patch.dict(os.environ, {"ULSBS_INTERNAL_RUNNING_IN_CONTAINER": ""}):
                         return compile_jobs(**kwargs)
 
-                def finalize_run(**kwargs):
+                def finalize_run(*args, **kwargs):
                     with patch.dict(os.environ, {"ULSBS_INTERNAL_RUNNING_IN_CONTAINER": ""}):
-                        return guarded_finalize(**kwargs)
+                        return guarded_finalize(*args, **kwargs)
 
                 with patch.object(cli, "run_self_in_container", side_effect=container), \
                         patch.object(cli, "require_tools"), \
                         patch.object(cli, "run_jobs_parallel", side_effect=run_jobs), \
-                        patch.object(resultlist, "finalize", side_effect=finalize_run), \
+                        patch.object(resultlist.RunInventory, "finalize", autospec=True,
+                                     side_effect=finalize_run) as finalization, \
                         patch.object(cli, "deploy_results", side_effect=deploy) as deployment:
                     status, ui = self.invoke(*([] if delegated else ["--no-container"]))
                     self.assertEqual(status, 0, ui.error_line.call_args)
+                    finalization.assert_called_once()
                     deployment.assert_called_once()
                 with project_run_lock(self.root):
                     pass
 
     def test_interruption_releases_host_after_recording_abort(self):
-        abort = resultlist.abort
+        abort = resultlist.RunInventory.abort
 
-        def guarded_abort(*args):
+        def guarded_abort(*args, **kwargs):
             self.assert_busy("--deploy-last")
-            abort(*args)
+            return abort(*args, **kwargs)
 
         with patch.object(cli, "require_tools"), \
                 patch.object(cli, "run_jobs_parallel", side_effect=KeyboardInterrupt), \
-                patch.object(resultlist, "abort", side_effect=guarded_abort):
+                patch.object(resultlist.RunInventory, "abort", autospec=True, side_effect=guarded_abort):
             self.assertEqual(self.invoke("--no-container", "--no-deploy")[0], 130)
         with project_run_lock(self.root):
-            self.assertIn("Compilation ABORTED", "\n".join(resultlist.lines()))
+            path, = resultlist.resultfiles_in_dir(self.root / "result")
+            last_note = resultlist.InventoryFile(path).read().records[-1]
+            self.assertIsInstance(last_note, resultlist.RunNote)
+            self.assertTrue(last_note.text.startswith("Compilation ABORTED at:"))
 
     def test_failed_or_interrupted_container_releases_host_without_deploy(self):
         for outcome, status in ((1, 1), (RuntimeError("launch failed"), 1), (KeyboardInterrupt(), 130)):

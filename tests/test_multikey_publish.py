@@ -24,14 +24,11 @@ import pikepdf
 
 from ulsbs import pipeline, resultlist
 from ulsbs.config import Config
-from ulsbs.constants import (
-    RESULT_TYPE_EDITION, RESULT_TYPE_EDITION_MULTIKEY, RESULT_TYPE_JSON,
-    RESULT_TYPE_MAIN_PDF, RESULT_TYPE_MULTIKEY_JSON, RESULT_TYPE_MULTIKEY_PDF,
-)
 from ulsbs.deploy import deploy_results
 from ulsbs.jobs import Job
 from ulsbs.lock import JobLock
 from ulsbs.multikey_publish import owned_ranges, publish_package, remove_legacy_outputs, remove_package
+from ulsbs.resultlist import Artifact, ArtifactKind, CompanionReceipt, InventoryFile, OrdinaryReceipt, RunInventory
 
 
 @unittest.skipUnless(shutil.which("qpdf"), "qpdf unavailable")
@@ -75,14 +72,14 @@ class PackagePublicationTests(unittest.TestCase):
         metadata.write_text('{"book_info": {"title": "Run A"}}')
         original_metadata = metadata.read_bytes()
         shutil.copyfile(self.canonical, canonical)
-        resultlist.initialize(result_dir, "run-a")
-        self.addCleanup(resultlist.delete)
-        resultlist.append_line(RESULT_TYPE_MAIN_PDF, canonical.name)
-        resultlist.append_line(RESULT_TYPE_JSON, metadata.name)
-        resultlist.record_edition(RESULT_TYPE_EDITION, canonical.name, variant="default",
-                                  pdf_sha256=resultlist.file_sha256(canonical),
-                                  json_sha256=resultlist.file_sha256(metadata))
-        ordinary_records = resultlist.lines()
+        inventory = RunInventory(result_dir, "run-a")
+        inventory.write_header()
+        inventory.commit_job([
+            Artifact(ArtifactKind.PDF, canonical.name), Artifact(ArtifactKind.JSON, metadata.name),
+            OrdinaryReceipt(canonical.name, "default", resultlist.file_sha256(canonical),
+                            resultlist.file_sha256(metadata)),
+        ])
+        ordinary_inventory = inventory.path.read_bytes()
 
         # A is paused after its ordinary job committed and released its lock.
         # B can take that lock and publish its PDF before exporting its JSON.
@@ -101,30 +98,38 @@ class PackagePublicationTests(unittest.TestCase):
 
         cfg = replace(Config(), json=True,
                       runtime=SimpleNamespace(project_paths=SimpleNamespace(result_dir=result_dir)))
+        staged = []
         with self.assertRaisesRegex(pipeline.CompileError, "Ordinary PDF no longer matches"):
-            pipeline.step_multikey_ranges(Mock(), cfg, companion, self.master.stem, ordinary, 1)
+            pipeline.step_multikey_ranges(Mock(), cfg, companion, self.master.stem, ordinary, 1, inventory, staged)
         self.assertFalse(list((result_dir / "multikey").glob("*")))
         self.assertEqual(metadata.read_bytes(), original_metadata)
-        self.assertEqual(resultlist.lines(), ordinary_records)
+        self.assertEqual(inventory.path.read_bytes(), ordinary_inventory)
+        self.assertEqual(staged, [])
 
         # Restoring A's canonical is not enough if B also overwrote the JSON.
         shutil.copyfile(self.canonical, canonical)
         metadata.write_text('{"book_info": {"title": "Run B"}}')
         with self.assertRaisesRegex(pipeline.CompileError, "Ordinary JSON no longer matches"):
-            pipeline.step_multikey_ranges(Mock(), cfg, companion, self.master.stem, ordinary, 1)
+            pipeline.step_multikey_ranges(Mock(), cfg, companion, self.master.stem, ordinary, 1, inventory, staged)
         self.assertFalse(list((result_dir / "multikey").glob("*")))
-        self.assertEqual(resultlist.lines(), ordinary_records)
+        self.assertEqual(inventory.path.read_bytes(), ordinary_inventory)
+        self.assertEqual(staged, [])
 
         metadata.write_bytes(original_metadata)
-        index, _ = pipeline.step_multikey_ranges(Mock(), cfg, companion, self.master.stem, ordinary, 1)
+        index, _, deferred = pipeline.step_multikey_ranges(
+            Mock(), cfg, companion, self.master.stem, ordinary, 1, inventory, staged,
+        )
         self.assertEqual(json.loads(index.read_text())["canonical"]["sha256"],
                          resultlist.file_sha256(self.canonical))
+        self.assertEqual(metadata.read_bytes(), original_metadata)
+        self.assertEqual(inventory.path.read_bytes(), ordinary_inventory)
+        inventory.commit_job(staged, metadata=deferred)
         book = json.loads(metadata.read_text())["book_info"]
         self.assertEqual(book["title"], "Run A")
         self.assertEqual(book["multikey_json_file"], f"multikey/{index.name}")
-        receipt = resultlist.edition_records(resultlist.lines(), RESULT_TYPE_EDITION_MULTIKEY)[canonical.name]
-        self.assertEqual(receipt["index_sha256"], resultlist.file_sha256(index))
-        self.assertEqual(receipt["json_sha256"], resultlist.file_sha256(metadata))
+        receipt = inventory.read().receipts(CompanionReceipt)[canonical.name]
+        self.assertEqual(receipt.index_sha256, resultlist.file_sha256(index))
+        self.assertEqual(receipt.json_sha256, resultlist.file_sha256(metadata))
 
     def test_index_last_stale_inventory_cleanup_and_unchanged_files(self):
         first = self.package(1)
@@ -266,26 +271,31 @@ class PackagePublicationTests(unittest.TestCase):
         cfg = replace(Config(), deploy_dir=deploy,
                       runtime=SimpleNamespace(in_container=False,
                                               project_paths=SimpleNamespace(result_dir=result)))
-        resultlist.initialize(result, "test")
-        self.addCleanup(lambda: resultlist.delete() if resultlist._initialized else None)
+        inventory = RunInventory(result, "test")
+        inventory.write_header()
         # Deliberately put entry point before its canonical PDF in the inventory.
-        resultlist.append_line(RESULT_TYPE_MULTIKEY_JSON, index.name)
-        resultlist.append_line(RESULT_TYPE_MAIN_PDF, self.canonical.name)
-        for name in names[:-1]:
-            resultlist.append_line(RESULT_TYPE_MULTIKEY_PDF, name)
+        inventory.commit_job([
+            Artifact(ArtifactKind.INDEX, index.name), Artifact(ArtifactKind.PDF, self.canonical.name),
+            *(Artifact(ArtifactKind.RANGE, name) for name in names[:-1]),
+        ])
         with patch("ulsbs.deploy.MULTIKEY_INDEX_MAX_BYTES", index.stat().st_size - 1), \
                 patch("ulsbs.deploy.json.loads", side_effect=AssertionError("Must not parse")), \
                 self.assertRaisesRegex(ValueError, "MULTIKEY index exceeds"):
-            deploy_results(Mock(), cfg)
+            deploy_results(Mock(), cfg, inventory)
         self.assertEqual(list(deploy.iterdir()), [])
         missing = result / "multikey" / names[0]
         saved = missing.read_bytes()
         missing.unlink()
         with self.assertRaises((ValueError, OSError)):
-            deploy_results(Mock(), cfg)
+            deploy_results(Mock(), cfg, inventory)
         self.assertEqual(list(deploy.iterdir()), [])
         missing.write_bytes(saved)
-        deploy_results(Mock(), cfg)
+        metadata_name = f"{self.canonical.stem}.json"
+        inventory.commit_job([Artifact(ArtifactKind.JSON, metadata_name)])
+        ui = Mock()
+        deploy_results(ui, cfg, inventory)
+        ui.warning_line.assert_any_call(f"Could not access {result / 'json' / metadata_name} for deployment")
+        self.assertFalse((deploy / "json" / metadata_name).exists())
         self.assertEqual({path.name for path in (deploy / "multikey").iterdir()}, set(names))
         self.assertFalse((deploy / "multikey" / self.master.name).exists())
         self.assertEqual((deploy / self.canonical.name).read_bytes(), self.canonical.read_bytes())
@@ -306,19 +316,17 @@ class PackagePublicationTests(unittest.TestCase):
                       require_json_for_pdf_deploy=True,
                       runtime=SimpleNamespace(in_container=False,
                                               project_paths=SimpleNamespace(result_dir=result)))
-        resultlist.initialize(result, "checked")
-        self.addCleanup(lambda: resultlist.delete() if resultlist._initialized else None)
-        resultlist.append_line(RESULT_TYPE_MAIN_PDF, pdf_name)
-        resultlist.append_line(RESULT_TYPE_JSON, metadata.name)
-        resultlist.append_line(RESULT_TYPE_MULTIKEY_JSON, index.name)
-        for name in names[:-1]:
-            resultlist.append_line(RESULT_TYPE_MULTIKEY_PDF, name)
-        resultlist.record_edition(RESULT_TYPE_EDITION, pdf_name, variant="default",
-                                  pdf_sha256=resultlist.file_sha256(result_pdf), json_sha256="before-linking")
-        resultlist.record_edition(RESULT_TYPE_EDITION_MULTIKEY, pdf_name,
-                                  index_sha256=resultlist.file_sha256(result / "multikey" / index.name),
-                                  json_sha256=resultlist.file_sha256(metadata))
-        inventory_records = resultlist.lines()
+        inventory = RunInventory(result, "checked")
+        inventory.write_header()
+        inventory.commit_job([
+            Artifact(ArtifactKind.PDF, pdf_name), Artifact(ArtifactKind.JSON, metadata.name),
+            Artifact(ArtifactKind.INDEX, index.name),
+            *(Artifact(ArtifactKind.RANGE, name) for name in names[:-1]),
+            OrdinaryReceipt(pdf_name, "default", resultlist.file_sha256(result_pdf), "before-linking"),
+            CompanionReceipt(pdf_name, resultlist.file_sha256(result / "multikey" / index.name),
+                             resultlist.file_sha256(metadata)),
+        ])
+        original_inventory = inventory.path.read_bytes()
         (deploy / pdf_name).write_bytes(b"old PDF")
         replace_file = os.replace
 
@@ -327,30 +335,32 @@ class PackagePublicationTests(unittest.TestCase):
                 raise OSError("injected metadata write failure")
             return replace_file(source, target)
 
-        with patch("ulsbs.multikey_publish.os.replace", side_effect=fail_at_metadata), \
-                self.assertRaisesRegex(OSError, "injected metadata write failure"):
-            deploy_results(Mock(), cfg)
-        self.assertEqual((deploy / pdf_name).read_bytes(), b"old PDF")
-        self.assertEqual(list((deploy / "multikey").iterdir()), [])
-        self.assertFalse((deploy / "json" / metadata.name).exists())
-        self.assertTrue(resultlist.exists())
+        for checked in (False, True):
+            with self.subTest(checked=checked):
+                settings = replace(cfg, require_multikey_for_pdf_deploy=checked, require_json_for_pdf_deploy=checked)
+                with patch("ulsbs.multikey_publish.os.replace", side_effect=fail_at_metadata), \
+                        self.assertRaisesRegex(OSError, "injected metadata write failure"):
+                    deploy_results(Mock(), settings, inventory)
+                self.assertEqual((deploy / pdf_name).read_bytes(), b"old PDF")
+                self.assertEqual(list((deploy / "multikey").iterdir()), [])
+                self.assertFalse((deploy / "json" / metadata.name).exists())
+                self.assertEqual(inventory.path.read_bytes(), original_inventory)
 
         ui = Mock()
-        outcome = deploy_results(ui, cfg)
+        outcome = deploy_results(ui, cfg, inventory)
         self.assertEqual(outcome.installed, [pdf_name])
         ui.nodeploy_line.assert_not_called()
         self.assertEqual((deploy / pdf_name).read_bytes(), result_pdf.read_bytes())
         self.assertEqual((deploy / "json" / metadata.name).read_bytes(), metadata.read_bytes())
         self.assertEqual({part.name for part in (deploy / "multikey").iterdir()}, set(names))
 
-        resultlist.initialize(result, "unchanged")
-        inventory = resultlist._resultlist_file
-        inventory.write_text("\n".join(inventory_records) + "\n", encoding="utf-8")
-        outcome = deploy_results(ui, cfg)
+        replay = InventoryFile(RunInventory(result, "unchanged").path)
+        replay.path.write_bytes(original_inventory)
+        outcome = deploy_results(ui, cfg, replay)
         self.assertEqual(outcome.unchanged, [pdf_name])
         self.assertEqual(outcome.installed, [])
         self.assertTrue(outcome.successful)
-        self.assertFalse(inventory.exists())
+        self.assertFalse(replay.path.exists())
 
 
 if __name__ == "__main__":

@@ -13,7 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from ulsbs import cli, resultlist, tempdir
+from ulsbs import cli, tempdir
 from ulsbs.lock import LOCK_FILENAME, JobLock, ProjectLockError, alive_locks, project_run_lock
 from ulsbs.pipeline import ParallelRunResult
 
@@ -32,7 +32,6 @@ class TempDirTests(unittest.TestCase):
             root.mkdir()
             (root / "book.tex").write_text("\\documentclass{article}\n")
             (root / "ulsbs-config.toml").write_text('songbooks = ["book.tex"]\n')
-        self.addCleanup(lambda: resultlist.delete() if resultlist._initialized else None)
 
     def configure(self, project, *, system=True, shell=False):
         cfg = SimpleNamespace(

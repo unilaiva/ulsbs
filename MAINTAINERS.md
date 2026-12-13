@@ -87,6 +87,12 @@ Before distributing an engine change:
   mixed work and spare-capacity tails, quiet children, failure/interrupt boundaries
   and descendant-process cleanup. Compare genuine warm hits separately from warm
   builds that still engrave rejected retries, and inspect all twelve key outputs.
+- For inventory or publication changes, see [inventory ownership and failure
+  semantics](ARCHITECTURE.md#inventory-ownership-and-failure-semantics). Run
+  `test_resultlist_transactions`, `test_partial_deployment`, and `test_multikey_publish`
+  for legacy reads, incomplete runs and rollback. In a disposable project,
+  verify normal deployment and retained-inventory `--deploy-last` retries;
+  failed companion work must leave ordinary JSON without a new package link.
 - Preserve the finite collation policy: add reviewed weights and fixtures for a
   newly supported character rather than falling back to the host locale. All
   declared title/author/tag `.sbx` paths are generated job-local outputs. Keep

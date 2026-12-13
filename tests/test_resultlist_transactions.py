@@ -1,326 +1,179 @@
 # SPDX-FileCopyrightText: 2016-2026 Lari Natri <lari.natri@iki.fi>
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Job-local inventory transactions without compiler or scheduler dependencies."""
-
-from __future__ import annotations
+"""Exercise the inventory adapter and its on-disk publication boundaries."""
 
 import tempfile
 import unittest
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from threading import Barrier
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from ulsbs import resultlist
-from ulsbs.constants import RESULTLIST_SEPARATOR, RESULT_TYPE_COMMONOTHER, RESULT_TYPE_MAIN_PDF
+from ulsbs.constants import (
+    RESULT_TYPE_EDITION, RESULT_TYPE_EDITION_MULTIKEY, RESULT_TYPE_INFO, RESULT_TYPE_MAIN_PDF,
+    RESULTLIST_SEPARATOR,
+)
+from ulsbs.resultlist import (
+    Artifact, ArtifactKind, CompanionReceipt, InventoryFile, OrdinaryReceipt, RunInventory, RunNote,
+    UnrecognizedLine,
+)
 
 
 class ResultlistTransactionTests(unittest.TestCase):
-    def setUp(self) -> None:
+    def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
-        resultlist.initialize(self.root, "transactions")
-        self.addCleanup(self.delete_resultlist)
+        self.run = RunInventory(self.root, "transactions")
+        self.run.write_header()
+        self.success = Artifact(ArtifactKind.PDF, "success.pdf")
+        self.outcome = SimpleNamespace(successes=[1], errors=[2], blocked=[3, 4], skipped=[5], total_warnings=3)
 
-    @staticmethod
-    def delete_resultlist() -> None:
-        if resultlist._initialized:
-            resultlist.delete()
+    def test_reads_legacy_text_and_preserves_original_bytes_while_adding_common(self):
+        path = self.root / "legacy.txt"
+        note = "Compilation started at: yesterday"
+        records = [
+            (RESULT_TYPE_INFO, note),
+            (RESULT_TYPE_MAIN_PDF, "book.pdf"),
+            (RESULT_TYPE_EDITION, '{ "pdf": "book.pdf", "variant": "default", "pdf_sha256": "hash" }'),
+            (RESULT_TYPE_EDITION_MULTIKEY, '{"pdf":"book.pdf","index_sha256":"index"}'),
+            (RESULT_TYPE_EDITION, 'invalid JSON'),
+            ("FutureKind", "extra payload"),
+        ]
+        lines = [RESULTLIST_SEPARATOR.join(pair) for pair in records]
+        original = "\r\n".join(lines).encode()
+        path.write_bytes(original)
+        inventory = InventoryFile(path)
+        snapshot = inventory.read()
+        self.assertEqual(snapshot.records, (
+            RunNote(note), Artifact(ArtifactKind.PDF, "book.pdf"),
+            OrdinaryReceipt("book.pdf", "default", "hash"), CompanionReceipt("book.pdf", "index"),
+            *(UnrecognizedLine(line) for line in lines[-2:]),
+        ))
+        shorter, longer = (Artifact(ArtifactKind.COMMON_OTHER, name) for name in ("theme.css", "theme.css.map"))
+        updated = inventory.add_common(snapshot, [longer, shorter, longer])
+        self.assertEqual(inventory.read().records, snapshot.records + (longer, shorter))
+        self.assertTrue(path.read_bytes().startswith(original + b"\n"))
+        before = path.read_bytes()
+        inventory.add_common(updated, [shorter, longer])
+        self.assertEqual(path.read_bytes(), before)
 
-    @staticmethod
-    def record(name: str) -> str:
-        return f"{RESULT_TYPE_MAIN_PDF}{RESULTLIST_SEPARATOR}{name}"
+    def test_receipt_lookup_excludes_identical_and_conflicting_duplicates_independently(self):
+        ordinary = OrdinaryReceipt("book.pdf", "default", "pdf")
+        companion = CompanionReceipt("book.pdf", "index", "json")
+        other = CompanionReceipt("other.pdf", "other-index")
+        records = [ordinary, ordinary, companion, other, CompanionReceipt("other.pdf", "different")]
+        self.run.commit_job(iter(records))
+        snapshot = InventoryFile(self.run.path).read()
+        self.assertEqual(snapshot.records[-len(records):], tuple(records))
+        self.assertEqual(snapshot.receipts(OrdinaryReceipt), {})
+        self.assertEqual(snapshot.receipts(CompanionReceipt), {"book.pdf": companion})
 
-    def append(self, name: str) -> None:
-        resultlist.append_line(RESULT_TYPE_MAIN_PDF, name)
+    def test_abort_publishes_only_committed_records_and_keeps_predecessor(self):
+        target = self.root / "result"
+        target.mkdir()
+        older = RunInventory(target, "older")
+        older.write_header()
+        previous = older.path.read_bytes()
+        self.run.commit_job([self.success])
+        staged = [Artifact(ArtifactKind.PDF, "partial.pdf")]
+        published = self.run.abort(target)
+        self.assertEqual(published.path, target / self.run.path.name)
+        self.assertEqual(published.read().artifacts, (self.success,))
+        self.assertNotIn(staged[0], published.read().records)
+        self.assertTrue(published.read().records[-1].text.startswith("Compilation ABORTED at:"))
+        self.assertEqual(older.path.read_bytes(), previous)
 
-    def test_unscoped_calls_remain_immediate_and_persisted(self) -> None:
-        self.assertFalse(resultlist.exists())
-        with self.assertRaises(FileNotFoundError):
-            resultlist.lines()
-        resultlist.append_line_if_missing(RESULT_TYPE_MAIN_PDF, "legacy.pdf")
-        resultlist.append_line_if_missing(RESULT_TYPE_MAIN_PDF, "legacy.pdf")
-        self.append("direct.pdf")
-        expected = [self.record("legacy.pdf"), self.record("direct.pdf")]
-        self.assertTrue(resultlist.exists())
-        self.assertEqual(resultlist.lines(), expected)
-        self.assertEqual(resultlist._resultlist_file.read_text().splitlines(), expected)
-        resultlist.initialize_with_file(resultlist._resultlist_file)
-        self.assertEqual(resultlist.lines(), expected)
-
-    def test_batch_keeps_shared_prefixes_in_either_order_and_skips_exact_repeats(self) -> None:
-        for names in (("theme.css.map", "theme.css"), ("theme.css", "theme.css.map")):
-            with self.subTest(names=names):
-                resultlist.write_header()
-                original = resultlist.lines()
-                candidates = [(RESULT_TYPE_COMMONOTHER, name) for name in names]
-                expected = original + [
-                    f"{kind}{RESULTLIST_SEPARATOR}{name}" for kind, name in candidates
-                ]
-                self.assertEqual(resultlist.append_lines_if_missing(candidates * 2), expected)
-                self.assertEqual(resultlist.append_lines_if_missing(candidates), expected)
-                self.assertEqual(resultlist.lines(), expected)
-
-    def test_scope_sees_committed_and_only_its_own_pending(self) -> None:
-        self.append("committed.pdf")
-        with resultlist.job_scope("other"):
-            self.append("other.pdf")
-        with resultlist.job_scope("parent"):
-            self.append("parent.pdf")
-            self.assertEqual(resultlist.lines(), [
-                self.record("committed.pdf"), self.record("parent.pdf"),
-            ])
-            with resultlist.job_scope("child"):
-                self.append("child.pdf")
-                self.assertEqual(resultlist.lines(), [
-                    self.record("committed.pdf"), self.record("child.pdf"),
-                ])
-            self.assertEqual(resultlist.lines()[-1], self.record("parent.pdf"))
-        self.assertEqual(resultlist.lines(), [self.record("committed.pdf")])
-
-    def test_pending_only_scope_supports_validation_without_creating_file(self) -> None:
-        with resultlist.job_scope(None):
-            self.assertFalse(resultlist.exists())
-            self.assertEqual(resultlist.lines(), [])
-            self.append("canonical.pdf")
-            self.assertTrue(resultlist.exists())
-            self.assertEqual(resultlist.lines(), [self.record("canonical.pdf")])
-            self.assertFalse(resultlist._resultlist_file.exists())
-        self.assertFalse(resultlist.exists())
-        resultlist.commit_job(None)
-        self.assertEqual(resultlist.lines(), [self.record("canonical.pdf")])
-
-    def test_separate_worker_phases_share_pending_until_commit(self) -> None:
-        key = object()
-
-        def compile_job():
-            with resultlist.job_scope(key):
-                self.append("canonical.pdf")
-
-        def package_job():
-            with resultlist.job_scope(key):
-                self.assertEqual(resultlist.lines(), [self.record("canonical.pdf")])
-                self.append("range.pdf")
-
-        # Separate executor lifetimes ensure the two phases use different threads.
-        with ThreadPoolExecutor(max_workers=1) as executor:
-            executor.submit(compile_job).result(timeout=5)
-        self.assertFalse(resultlist.exists())
-        with ThreadPoolExecutor(max_workers=1) as executor:
-            executor.submit(package_job).result(timeout=5)
-        self.assertFalse(resultlist.exists())
-        resultlist.commit_job(key)
-        resultlist.commit_job(key)
-        self.assertEqual(resultlist.lines(), [
-            self.record("canonical.pdf"), self.record("range.pdf"),
-        ])
-
-    def test_discard_removes_partial_artifacts_only_for_failed_job(self) -> None:
-        self.append("legacy.pdf")
-        for key in ("failed", "blocked", "success"):
-            with resultlist.job_scope(key):
-                self.append(f"{key}.pdf")
-        for key in ("failed", "blocked"):
-            resultlist.discard_job(key)
-            resultlist.discard_job(key)
-            resultlist.commit_job(key)
-        resultlist.commit_job("success")
-        self.assertEqual(resultlist.lines(), [
-            self.record("legacy.pdf"), self.record("success.pdf"),
-        ])
-
-    def test_scope_restores_context_after_exception_without_auto_commit(self) -> None:
-        with self.assertRaisesRegex(RuntimeError, "failed"):
-            with resultlist.job_scope("failed"):
-                self.append("partial.pdf")
-                raise RuntimeError("failed")
-        self.append("unscoped.pdf")
-        self.assertEqual(resultlist.lines(), [self.record("unscoped.pdf")])
-        with resultlist.job_scope("failed"):
-            self.assertIn(self.record("partial.pdf"), resultlist.lines())
-        resultlist.discard_job("failed")
-
-    def test_optional_collision_does_not_reveal_or_suppress_another_job(self) -> None:
-        self.append("committed.pdf")
-        for key in ("failed", "success"):
-            with resultlist.job_scope(key):
-                resultlist.append_line_if_missing(RESULT_TYPE_MAIN_PDF, "shared.pdf")
-                resultlist.append_line_if_missing(RESULT_TYPE_MAIN_PDF, "shared.pdf")
-                resultlist.append_line_if_missing(RESULT_TYPE_MAIN_PDF, "committed.pdf")
-                self.assertEqual(resultlist.lines(), [
-                    self.record("committed.pdf"), self.record("shared.pdf"),
-                ])
-        resultlist.discard_job("failed")
-        resultlist.commit_job("success")
-        self.assertEqual(resultlist.lines(), [
-            self.record("committed.pdf"), self.record("shared.pdf"),
-        ])
-
-    def test_concurrent_jobs_are_isolated_and_commits_are_contiguous(self) -> None:
-        self.append("committed.pdf")
-        workers = 8
-        ready = Barrier(workers + 1)
-        release = Barrier(workers + 1)
-
-        def worker(key):
-            with resultlist.job_scope(key):
-                for index in range(20):
-                    self.append(f"{key}-{index}.pdf")
-                ready.wait(timeout=5)
-                try:
-                    self.assertEqual(resultlist.lines(), [self.record("committed.pdf")] + [
-                        self.record(f"{key}-{index}.pdf") for index in range(20)
-                    ])
-                finally:
-                    release.wait(timeout=5)
-            if key % 2:
-                resultlist.discard_job(key)
-            else:
-                resultlist.commit_job(key)
-
-        with ThreadPoolExecutor(max_workers=workers) as executor:
-            futures = [executor.submit(worker, key) for key in range(workers)]
-            ready.wait(timeout=5)
-            self.assertEqual(resultlist.lines(), [self.record("committed.pdf")])
-            release.wait(timeout=5)
-            for future in futures:
-                future.result(timeout=5)
-        records = resultlist.lines()
-        self.assertEqual(len(records), 81)
-        for key in range(workers):
-            first = self.record(f"{key}-0.pdf")
-            if key % 2:
-                self.assertNotIn(first, records)
-            else:
-                start = records.index(first)
-                self.assertEqual(records[start:start + 20], [
-                    self.record(f"{key}-{index}.pdf") for index in range(20)
-                ])
-
-    def test_concurrent_duplicate_commits_publish_once(self) -> None:
-        with resultlist.job_scope("success"):
-            self.append("success.pdf")
-        with ThreadPoolExecutor(max_workers=8) as executor:
-            list(executor.map(resultlist.commit_job, ["success"] * 20))
-        self.assertEqual(resultlist.lines(), [self.record("success.pdf")])
-
-    def test_abort_serializes_only_committed_and_drops_pending(self) -> None:
-        self.append("success.pdf")
-        with resultlist.job_scope("failed"):
-            self.append("partial.pdf")
-            resultlist.abort(self.root / "deploy")
-            self.assertNotIn(self.record("partial.pdf"), resultlist.lines())
-        resultlist.commit_job("failed")
-        records = resultlist.lines()
-        self.assertEqual(records[0], self.record("success.pdf"))
-        self.assertEqual(len(records), 2)
-        self.assertIn("Compilation ABORTED at:", records[-1])
-        self.assertTrue(resultlist._finalized)
-        self.assertTrue(resultlist._moved)
-
-    def test_abort_without_existing_file_does_not_publish_pending(self) -> None:
-        with resultlist.job_scope("failed"):
-            self.append("partial.pdf")
-        resultlist.abort()
-        self.assertEqual(len(resultlist.lines()), 1)
-        self.assertIn("Compilation ABORTED at:", resultlist.lines()[0])
-
-    def test_finalize_status_and_same_directory_cleanup_preserve_active_file(self) -> None:
-        self.append("success.pdf")
-        stale = self.root / f"{Path(resultlist._resultlist_filename).stem}_old.txt"
-        stale.write_text("stale\n", encoding="utf-8")
-        runresult = SimpleNamespace(
-            successes=[1], failures=[2], total_warnings=3, blocked=[4, 5], skipped=[6],
-        )
-        with resultlist.job_scope("failed"):
-            self.append("partial.pdf")
-            resultlist.finalize(self.root, runresult, True)
-        records = resultlist.lines()
-        self.assertFalse(stale.exists())
-        self.assertEqual(records[0], self.record("success.pdf"))
-        self.assertNotIn(self.record("partial.pdf"), records)
+    def test_finalize_in_place_preserves_active_inventory_and_retires_old(self):
+        older = RunInventory(self.root, "older")
+        older.write_header()
+        self.run.commit_job([self.success])
+        published = self.run.finalize(self.root, self.outcome)
+        self.assertEqual(published.path, self.run.path)
+        self.assertEqual(resultlist.resultfiles_in_dir(self.root), [self.run.path])
+        snapshot = published.read()
+        self.assertEqual(snapshot.artifacts, (self.success,))
         for status in ("Jobs succeeded: 1 (with 3 warnings)", "Jobs failed: 1",
                        "Jobs blocked: 2", "Jobs skipped: 1"):
-            self.assertTrue(any(status in line for line in records))
-        self.assertTrue(resultlist._finalized)
-        self.assertTrue(resultlist._moved)
+            self.assertIn(RunNote(status), snapshot.records)
 
-    def test_finalize_accepts_legacy_result_and_move_preserves_inventory(self) -> None:
-        self.append("success.pdf")
-        resultlist.finalize(self.root / "deploy", SimpleNamespace(
-            successes=[1], failures=[], total_warnings=0,
-        ))
-        self.assertEqual(resultlist.lines()[0], self.record("success.pdf"))
-        self.assertTrue(resultlist._finalized)
-        self.assertTrue(resultlist._moved)
-        self.assertFalse(any("Jobs blocked:" in line for line in resultlist.lines()))
+    def test_receipt_write_failure_leaves_metadata_and_inventory_unchanged(self):
+        self.run.commit_job([self.success])
+        before = self.run.path.read_bytes()
+        original = self.root / "success.json"
+        original.write_bytes(b"ordinary JSON")
+        linked = self.root / "linked.json"
+        linked.write_bytes(b"linked JSON")
+        receipt = CompanionReceipt(self.success.name, "index", resultlist.file_sha256(linked))
+        staged = [Artifact(ArtifactKind.INDEX, "success_MULTIKEY_RANGES.json"), receipt]
+        encode = resultlist._encode
 
-    def test_inventory_stage_and_replace_failures_leave_previous_list_intact(self) -> None:
+        def fail_receipt(record):
+            if record == receipt:
+                raise OSError("receipt write failed")
+            return encode(record)
+
+        with patch.object(resultlist, "_encode", side_effect=fail_receipt), \
+                self.assertRaisesRegex(OSError, "receipt write failed"):
+            self.run.commit_job(staged, metadata=(linked, original))
+        self.assertEqual(self.run.path.read_bytes(), before)
+        self.assertEqual(original.read_bytes(), b"ordinary JSON")
+        self.assertFalse(list(self.root.glob(".ulsbs-inventory-*")))
+        self.run.commit_job(staged, metadata=(linked, original))
+        self.assertEqual(original.read_bytes(), b"linked JSON")
+        self.assertEqual(self.run.read().receipts(CompanionReceipt), {self.success.name: receipt})
+
+    def test_latest_staging_and_replace_failures_leave_previous_inventory_intact(self):
         target = self.root / "result"
         target.mkdir()
-        name = resultlist._resultlist_filename
-        older = target / f"{Path(name).stem}_old.txt"
-        older.write_text("previous inventory\n")
+        older = RunInventory(target, "older")
+        older.write_header()
+        before = older.path.read_bytes()
+        destination = target / self.run.path.name
+        replace = resultlist.os.replace
 
         def partial_copy(source, staged):
-            staged.write_text("incomplete inventory")
+            staged.write_bytes(b"incomplete inventory")
             raise OSError("short write")
 
-        self.append("success.pdf")
-        for operation, action, error in (("shutil.copyfile", resultlist.finalize, OSError),
-                                         ("os.replace", resultlist.abort, KeyboardInterrupt)):
-            with self.subTest(operation=operation), patch(
-                f"ulsbs.resultlist.{operation}",
-                side_effect=partial_copy if error is OSError else KeyboardInterrupt(),
-            ), self.assertRaises(error):
-                if action is resultlist.finalize:
-                    action(target, delete_existing_resultlists_in_dst=True)
-                else:
-                    action(target)
-            self.assertEqual(list(target.iterdir()), [older])
-            self.assertEqual(older.read_text(), "previous inventory\n")
+        def interrupt_replace(source, dest):
+            if dest == destination:
+                raise KeyboardInterrupt()
+            return replace(source, dest)
 
-    def test_interrupted_retirement_leaves_new_complete_inventory_visible(self) -> None:
-        self.append("success.pdf")
+        for operation, fault, error in (("shutil.copyfile", partial_copy, OSError),
+                                         ("os.replace", interrupt_replace, KeyboardInterrupt)):
+            with self.subTest(operation=operation):
+                self.run.write_header()
+                self.run.commit_job([self.success])
+                with patch(f"ulsbs.resultlist.{operation}", side_effect=fault), self.assertRaises(error):
+                    self.run.finalize(target, self.outcome)
+                self.assertEqual(list(target.iterdir()), [older.path])
+                self.assertEqual(older.path.read_bytes(), before)
+                self.assertEqual(self.run.read().artifacts, (self.success,))
+
+    def test_interrupted_retirement_leaves_new_complete_inventory_visible(self):
+        self.run.commit_job([self.success])
         target = self.root / "result"
         target.mkdir()
-        newest = target / resultlist._resultlist_filename
-        older = target / f"{newest.stem}_old.txt"
-        older.write_text("previous inventory\n")
+        older = RunInventory(target, "older")
+        older.write_header()
+        latest = InventoryFile(target / self.run.path.name)
         unlink = Path.unlink
 
         def interrupt(path, *args, **kwargs):
-            if path == older:
-                self.assertIn("Compilation ended at:", newest.read_text())
+            if path == older.path:
+                snapshot = latest.read()
+                self.assertEqual(snapshot.artifacts, (self.success,))
+                self.assertTrue(snapshot.records[-1].text.startswith("Compilation ended at:"))
                 raise KeyboardInterrupt()
             return unlink(path, *args, **kwargs)
 
         with patch.object(Path, "unlink", interrupt), self.assertRaises(KeyboardInterrupt):
-            resultlist.finalize(target, delete_existing_resultlists_in_dst=True)
-        self.assertIn(self.record("success.pdf"), newest.read_text())
-        self.assertTrue(older.exists())
-
-    def test_initialize_resets_transactions_and_completion_flags_not_file(self) -> None:
-        self.append("persisted.pdf")
-        resultlist.finalize(self.root / "deploy")
-        for use_existing_file in (False, True):
-            with self.subTest(use_existing_file=use_existing_file):
-                with resultlist.job_scope("stale"):
-                    self.append("stale.pdf")
-                active_file = resultlist._resultlist_file
-                before = active_file.read_text()
-                resultlist._finalized = resultlist._moved = True
-                if use_existing_file:
-                    resultlist.initialize_with_file(active_file)
-                else:
-                    resultlist.initialize(active_file.parent, "transactions")
-                resultlist.commit_job("stale")
-                self.assertEqual(active_file.read_text(), before)
-                self.assertFalse(resultlist._finalized)
-                self.assertFalse(resultlist._moved)
+            self.run.finalize(target, self.outcome)
+        self.assertEqual(latest.read().artifacts, (self.success,))
+        self.assertTrue(older.path.exists())
 
 
 if __name__ == "__main__":

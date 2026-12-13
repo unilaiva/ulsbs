@@ -20,20 +20,11 @@ from unittest.mock import Mock, patch
 
 from ulsbs import cli, pipeline, resultlist
 from ulsbs.config import Config
-from ulsbs.constants import (
-    DEPLOY_COMMONOTHER_SUBDIRNAME,
-    RESULTLIST_SEPARATOR,
-    RESULT_TYPE_EDITION,
-    RESULT_TYPE_AUDIODIR,
-    RESULT_TYPE_COMMONOTHER,
-    RESULT_TYPE_JSON,
-    RESULT_TYPE_MAIN_PDF,
-    RESULT_TYPE_MULTIKEY_JSON,
-    RESULT_TYPE_MULTIKEY_PDF,
-)
+from ulsbs.constants import DEPLOY_COMMONOTHER_SUBDIRNAME
 from ulsbs.deploy import deploy_results
 from ulsbs.diagnostics import Diagnostic
 from ulsbs.jobs import Job, build_job_basename
+from ulsbs.resultlist import Artifact, ArtifactKind, OrdinaryReceipt, RunInventory, RunNote
 from ulsbs.ui import UI
 
 
@@ -57,50 +48,41 @@ class PartialDeploymentTests(unittest.TestCase):
         self.ui = Mock()
         self.ui.fmt_doc.side_effect = build_job_basename
         self.ui.colorize.side_effect = lambda text, *args: str(text)
-        resultlist.initialize(self.result_dir, "partial")
-        resultlist.write_header()
-        self.addCleanup(self.cleanup_inventory)
+        self.inventory = self.new_inventory("partial")
         self.addCleanup(pipeline.ABORT_EVENT.clear)
 
-    @staticmethod
-    def cleanup_inventory() -> None:
-        if resultlist._initialized:
-            resultlist.delete()
+    def new_inventory(self, id):
+        inventory = RunInventory(self.result_dir, id)
+        inventory.write_header()
+        return inventory
 
     def job(self, name: str, *, multikey: bool = False) -> Job:
         directory = self.root / (name + ("-multikey" if multikey else "-ordinary"))
         directory.mkdir(exist_ok=True)
         return Job(self.root / f"{name}.tex", name, "default", directory, multikey)
 
-    def artifact(self, kind: str, name: str, subdir: str = "") -> Path:
+    def artifact(self, kind, name: str, subdir: str = "", *, staged=None) -> Path:
         path = self.result_dir / subdir / name
         path.parent.mkdir(exist_ok=True)
         path.write_bytes(b"synthetic artifact")
-        resultlist.append_line(kind, name)
+        record = Artifact(kind, name)
+        if staged is None:
+            self.inventory.commit_job([record])
+        else:
+            staged.append(record)
         return path
 
-    @staticmethod
-    def record(kind: str, name: str) -> str:
-        return f"{kind}{RESULTLIST_SEPARATOR}{name}"
-
-    def artifact_records(self) -> list[str]:
-        kinds = {RESULT_TYPE_MAIN_PDF, RESULT_TYPE_JSON,
-                 RESULT_TYPE_MULTIKEY_PDF, RESULT_TYPE_MULTIKEY_JSON}
-        return [line for line in resultlist.lines()
-                if line.split(RESULTLIST_SEPARATOR, 1)[0] in kinds]
-
     def finish_and_deploy(self, outcome) -> None:
-        resultlist.finalize(runresult=outcome)
-        deploy_results(self.ui, self.cfg)
+        published = self.inventory.finalize(self.result_dir, outcome)
+        deploy_results(self.ui, self.cfg, published)
 
-    def edition(self, stem, variant="default", *, metadata=True):
-        pdf = self.artifact(RESULT_TYPE_MAIN_PDF, stem + ".pdf")
-        book_json = self.artifact(RESULT_TYPE_JSON, stem + ".json", "json") if metadata else None
-        resultlist.record_edition(
-            RESULT_TYPE_EDITION, pdf.name, variant=variant,
-            pdf_sha256=resultlist.file_sha256(pdf),
-            json_sha256=resultlist.file_sha256(book_json) if book_json else None,
-        )
+    def edition(self, stem, variant="default", *, metadata=True, inventory=None):
+        staged = []
+        pdf = self.artifact(ArtifactKind.PDF, stem + ".pdf", staged=staged)
+        book_json = self.artifact(ArtifactKind.JSON, stem + ".json", "json", staged=staged) if metadata else None
+        staged.append(OrdinaryReceipt(pdf.name, variant, resultlist.file_sha256(pdf),
+                                      resultlist.file_sha256(book_json) if book_json else None))
+        (self.inventory if inventory is None else inventory).commit_job(staged)
         return pdf, book_json
 
     def run_deploy_cli(self, flag, **settings):
@@ -114,11 +96,11 @@ class PartialDeploymentTests(unittest.TestCase):
         self.edition("book_LYRICS-ONLY", "lyric")
         self.edition("incomplete_LYRICS-ONLY", "lyric", metadata=False)
         self.edition("unrelated", None, metadata=False)
-        self.artifact(RESULT_TYPE_MULTIKEY_JSON, "orphan_MULTIKEY_RANGES.json", "multikey")
+        self.artifact(ArtifactKind.INDEX, "orphan_MULTIKEY_RANGES.json", "multikey")
         audio = self.result_dir / "audio/book"
         audio.mkdir(parents=True)
         (audio / "track.mp3").write_bytes(b"audio")
-        resultlist.append_line(RESULT_TYPE_AUDIODIR, "book")
+        self.inventory.commit_job([Artifact(ArtifactKind.AUDIO, "book")])
         old_pdf = self.deploy_dir / "book.pdf"
         old_pdf.write_bytes(b"old PDF")
         old_json = self.deploy_dir / "json/book.json"
@@ -127,13 +109,13 @@ class PartialDeploymentTests(unittest.TestCase):
         # A file left under result/ is not evidence that it was built in this run.
         (self.result_dir / "multikey/book_MULTIKEY_RANGES.json").write_bytes(b"stale index")
         outcome = deploy_results(self.ui, replace(self.cfg, require_multikey_for_pdf_deploy=True,
-                                                  require_json_for_pdf_deploy=True))
+                                                  require_json_for_pdf_deploy=True), self.inventory)
         self.assertEqual(outcome.installed, ["book_LYRICS-ONLY.pdf", "unrelated.pdf"])
         self.assertEqual([entry.name for entry in outcome.rejected],
                          ["book.pdf", "incomplete_LYRICS-ONLY.pdf", "orphan.pdf"])
         self.assertTrue(all(not entry.retryable for entry in outcome.rejected))
         self.assertFalse(outcome.successful)
-        self.assertTrue(resultlist.exists())
+        self.assertTrue(self.inventory.path.exists())
         self.assertEqual(old_pdf.read_bytes(), b"old PDF")
         self.assertEqual(old_json.read_bytes(), b"old JSON")
         self.assertTrue((self.deploy_dir / "book_LYRICS-ONLY.pdf").is_file())
@@ -154,13 +136,12 @@ class PartialDeploymentTests(unittest.TestCase):
         _, changed_json = self.edition("changed-json")
         original_json = changed_json.read_bytes()
         changed_json.write_bytes(b"newer JSON")
-        self.artifact(RESULT_TYPE_MAIN_PDF, "legacy.pdf")
-        resultlist.finalize()
+        self.artifact(ArtifactKind.PDF, "legacy.pdf")
         self.assertEqual(self.run_deploy_cli("deploy_last", require_json_for_pdf_deploy=True, json=False), 1)
         self.assertEqual(list(self.deploy_dir.glob("*.pdf")), [self.deploy_dir / "good.pdf"])
         self.assertTrue((self.deploy_dir / "json/good.json").is_file())
         self.assertEqual(self.ui.nodeploy_line.call_count, 3)
-        self.assertTrue(resultlist.exists())
+        self.assertTrue(self.inventory.path.exists())
         self.ui.error_line.assert_called_once_with(
             "Edition deployment: 1 installed, 0 unchanged, 0 excluded, 3 rejected.")
         self.ui.info_line.assert_any_call("Editions with missing or invalid inventory records require a rebuild.")
@@ -174,12 +155,11 @@ class PartialDeploymentTests(unittest.TestCase):
 
     def test_all_rejected_keeps_only_newest_inventory_for_retry_with_exact_bytes(self):
         self.edition("older")
-        older = resultlist._resultlist_file
+        older = self.inventory.path
         os.utime(older, ns=(1_000_000_000, 1_000_000_000))
-        resultlist.initialize(self.result_dir, "newer")
+        self.inventory = self.new_inventory("newer")
         pdf, metadata = self.edition("newer")
-        resultlist.finalize()
-        newest = resultlist._resultlist_file
+        newest = self.inventory.path
         original_inventory = newest.read_bytes()
         original_pdf = pdf.read_bytes()
         pdf.unlink()
@@ -211,14 +191,14 @@ class PartialDeploymentTests(unittest.TestCase):
 
     def test_unchanged_and_intentionally_excluded_editions_are_successful(self):
         pdf, metadata = self.edition("unchanged")
-        self.artifact(RESULT_TYPE_MAIN_PDF, "draft_NODEPLOY.pdf")  # Does not need a receipt.
+        self.artifact(ArtifactKind.PDF, "draft_NODEPLOY.pdf")  # Does not need a receipt.
         deployed_pdf = self.deploy_dir / pdf.name
         deployed_json = self.deploy_dir / "json" / metadata.name
         deployed_json.parent.mkdir()
         for source, target in ((pdf, deployed_pdf), (metadata, deployed_json)):
             target.write_bytes(source.read_bytes())
             os.utime(target, ns=(1_000_000_000, 1_000_000_000))
-        inventory = resultlist._resultlist_file
+        inventory = self.inventory.path
         self.assertEqual(self.run_deploy_cli("deploy_last", require_json_for_pdf_deploy=True), 0)
         self.ui.info_line.assert_any_call(
             "Edition deployment: 0 installed, 1 unchanged, 1 excluded, 0 rejected.")
@@ -230,7 +210,7 @@ class PartialDeploymentTests(unittest.TestCase):
 
     def test_missing_deployment_directory_is_retryable_and_common_mode_leaves_no_inventory(self):
         self.edition("book")
-        inventory = resultlist._resultlist_file
+        inventory = self.inventory.path
         self.deploy_dir.rmdir()
         self.assertEqual(self.run_deploy_cli("deploy_common"), 1)
         self.assertEqual(self.run_deploy_cli("deploy_last"), 1)
@@ -252,18 +232,18 @@ class PartialDeploymentTests(unittest.TestCase):
         for asset in (longer, shorter):
             asset.write_text(asset.name, encoding="utf-8")
         strict = replace(self.cfg, require_json_for_pdf_deploy=True, common_deploy_other=(longer,))
-        self.assertFalse(deploy_results(self.ui, strict).successful)
-        original = resultlist.lines()
+        self.assertFalse(deploy_results(self.ui, strict, self.inventory).successful)
+        original = self.inventory.read().records
 
         retry = replace(strict, common_deploy_other=(shorter, longer, shorter))
         with patch.object(resultlist, "read_text", wraps=resultlist.read_text) as read:
-            outcome = deploy_results(self.ui, retry)
+            outcome = deploy_results(self.ui, retry, self.inventory)
         self.assertFalse(outcome.successful)
         for asset in (longer, shorter):
             target = self.deploy_dir / DEPLOY_COMMONOTHER_SUBDIRNAME / asset.name
             self.assertTrue(target.is_file(), f"Common asset was not published: {asset.name}")
             self.assertEqual(target.read_text(encoding="utf-8"), asset.name)
-        self.assertEqual(resultlist.lines(), original + [self.record(RESULT_TYPE_COMMONOTHER, str(shorter))])
+        self.assertEqual(self.inventory.read().records, original + (Artifact(ArtifactKind.COMMON_OTHER, str(shorter)),))
         read.assert_called_once()
 
     def test_automatic_host_deploy_checks_status_after_local_or_container_build(self):
@@ -274,14 +254,14 @@ class PartialDeploymentTests(unittest.TestCase):
                 cfg = replace(self.cfg, deploy=True, use_container=use_container,
                               require_json_for_pdf_deploy=True, clean_temp=True)
 
-                def compile_jobs(**kwargs):
-                    self.edition("book", metadata=False)
+                def compile_jobs(*, inventory, **kwargs):
+                    self.edition("book", metadata=False, inventory=inventory)
                     return run
 
                 def compile_in_container(**kwargs):
-                    resultlist.initialize(self.result_dir, "automatic")
-                    compile_jobs()
-                    resultlist.finalize()
+                    inventory = self.new_inventory("automatic")
+                    compile_jobs(inventory=inventory)
+                    inventory.finalize(self.result_dir, run)
                     return 0
 
                 with patch.dict(os.environ, {"ULSBS_INTERNAL_UNIQUE_ID": "automatic"}), \
@@ -292,25 +272,26 @@ class PartialDeploymentTests(unittest.TestCase):
                                        run_jobs_parallel=Mock(side_effect=compile_jobs),
                                        run_self_in_container=Mock(side_effect=compile_in_container)):
                     self.assertEqual(cli._run_cli(self.ui, Mock(), []), 1)
-                self.assertTrue(resultlist.exists())
+                inventory_path = RunInventory(self.result_dir, "automatic").path
+                self.assertTrue(inventory_path.exists())
                 self.assertFalse((self.deploy_dir / "book.pdf").exists())
-                resultlist.delete()
+                inventory_path.unlink()
 
     def test_failed_ordinary_pdf_is_not_inventoried_or_deployed(self) -> None:
         failed, successful = self.job("failed"), self.job("successful")
 
-        def compile_job(ui, assets, cfg, job):
-            self.artifact(RESULT_TYPE_MAIN_PDF, f"{job.doc_stem}.pdf")
+        def compile_job(ui, assets, cfg, job, staged):
+            self.artifact(ArtifactKind.PDF, f"{job.doc_stem}.pdf", staged=staged)
             if job == failed:
                 raise pipeline.CompileError("failure after publishing PDF")
             return pipeline.CompilationResult(2, 8)
 
-        with patch.object(pipeline, "_start_compilation", side_effect=compile_job):
-            outcome = pipeline.run_jobs_parallel(self.ui, [failed, successful], Mock(), self.cfg)
+        with patch.object(pipeline, "_compile_one_job", side_effect=compile_job):
+            outcome = pipeline.run_jobs_parallel(self.ui, [failed, successful], Mock(), self.cfg, self.inventory)
         self.assertEqual([item.job for item in outcome.errors], [failed])
         self.assertEqual([item.job for item in outcome.successes], [successful])
         self.assertTrue((self.result_dir / "failed.pdf").exists())
-        self.assertEqual(self.artifact_records(), [self.record(RESULT_TYPE_MAIN_PDF, "successful.pdf")])
+        self.assertEqual(self.inventory.read().artifacts, (Artifact(ArtifactKind.PDF, "successful.pdf"),))
         self.finish_and_deploy(outcome)
         self.assertFalse((self.deploy_dir / "failed.pdf").exists())
         self.assertEqual((self.deploy_dir / "successful.pdf").read_bytes(), b"synthetic artifact")
@@ -318,18 +299,18 @@ class PartialDeploymentTests(unittest.TestCase):
     def test_failed_supplemental_step_excludes_all_outputs_of_that_job(self) -> None:
         failed, successful = self.job("supplemental"), self.job("independent")
 
-        def compile_job(ui, assets, cfg, job):
-            self.artifact(RESULT_TYPE_MAIN_PDF, f"{job.doc_stem}.pdf")
+        def compile_job(ui, assets, cfg, job, staged):
+            self.artifact(ArtifactKind.PDF, f"{job.doc_stem}.pdf", staged=staged)
             if job == failed:
-                self.artifact(RESULT_TYPE_JSON, "supplemental.json", "json")
+                self.artifact(ArtifactKind.JSON, "supplemental.json", "json", staged=staged)
                 raise pipeline.CompileError("supplemental metadata step failed")
             return pipeline.CompilationResult(0, 8)
 
-        with patch.object(pipeline, "_start_compilation", side_effect=compile_job):
-            outcome = pipeline.run_jobs_parallel(self.ui, [failed, successful], Mock(), self.cfg)
+        with patch.object(pipeline, "_compile_one_job", side_effect=compile_job):
+            outcome = pipeline.run_jobs_parallel(self.ui, [failed, successful], Mock(), self.cfg, self.inventory)
         self.assertTrue((self.result_dir / "json/supplemental.json").exists())
         self.assertTrue((self.result_dir / "supplemental.pdf").exists())
-        self.assertEqual(self.artifact_records(), [self.record(RESULT_TYPE_MAIN_PDF, "independent.pdf")])
+        self.assertEqual(self.inventory.read().artifacts, (Artifact(ArtifactKind.PDF, "independent.pdf"),))
         self.finish_and_deploy(outcome)
         self.assertFalse((self.deploy_dir / "supplemental.pdf").exists())
         self.assertFalse((self.deploy_dir / "json/supplemental.json").exists())
@@ -342,20 +323,20 @@ class PartialDeploymentTests(unittest.TestCase):
         range_name = "book_MULTIKEY_RANGE_1-2.pdf"
         index_name = "book_MULTIKEY_RANGES.json"
 
-        def compile_job(ui, assets, cfg, job):
+        def compile_job(ui, assets, cfg, job, staged):
             threads[job] = get_ident()
-            self.artifact(RESULT_TYPE_MAIN_PDF, provisional if job.multikey else "book.pdf")
+            self.artifact(ArtifactKind.PDF, provisional if job.multikey else "book.pdf", staged=staged)
             return pipeline.CompilationResult(1, 8)
 
-        def finish_job(ui, cfg, job, source, compilation):
+        def finish_job(ui, cfg, job, source, compilation, inventory, staged):
             threads["packaging"] = get_ident()
             self.assertNotEqual(threads[job], threads["packaging"])
             self.assertEqual(source, ordinary)
             self.assertEqual(compilation.next_step, 8)
-            self.assertIn(self.record(RESULT_TYPE_MAIN_PDF, provisional), resultlist.lines())
-            self.assertIn(self.record(RESULT_TYPE_MAIN_PDF, "book.pdf"), resultlist.lines())
-            self.artifact(RESULT_TYPE_MULTIKEY_PDF, range_name, "multikey")
-            self.artifact(RESULT_TYPE_MULTIKEY_JSON, index_name, "multikey")
+            self.assertEqual(staged, [Artifact(ArtifactKind.PDF, provisional)])
+            self.assertEqual(inventory.read().artifacts, (Artifact(ArtifactKind.PDF, "book.pdf"),))
+            self.artifact(ArtifactKind.RANGE, range_name, "multikey", staged=staged)
+            self.artifact(ArtifactKind.INDEX, index_name, "multikey", staged=staged)
             raise pipeline.CompileError("packaging failed after partial range publication")
 
         # Guarantee distinct worker threads without depending on pool reuse timing.
@@ -367,22 +348,22 @@ class PartialDeploymentTests(unittest.TestCase):
             def __enter__(self):
                 return self
 
-            def submit(self, phase, function, *args):
-                pool = self.packaging if function is finish_mock else self.compilation
-                return pool.submit(phase, function, *args)
+            def submit(self, function, *args, **kwargs):
+                pool = self.packaging if finish_mock in args else self.compilation
+                return pool.submit(function, *args, **kwargs)
 
             def __exit__(self, *args):
                 self.compilation.shutdown(wait=True)
                 self.packaging.shutdown(wait=True)
 
-        with patch.object(pipeline, "_start_compilation", side_effect=compile_job), \
+        with patch.object(pipeline, "_compile_one_job", side_effect=compile_job), \
                 patch.object(pipeline, "finish_multikey_job", side_effect=finish_job) as finish_mock, \
                 patch.object(pipeline.cf, "ThreadPoolExecutor", PhaseExecutor):
-            outcome = pipeline.run_jobs_parallel(self.ui, [companion, ordinary], Mock(), self.cfg)
+            outcome = pipeline.run_jobs_parallel(self.ui, [companion, ordinary], Mock(), self.cfg, self.inventory)
         finish_mock.assert_called_once()
         self.assertEqual([item.job for item in outcome.successes], [ordinary])
         self.assertEqual([item.job for item in outcome.errors], [companion])
-        self.assertEqual(self.artifact_records(), [self.record(RESULT_TYPE_MAIN_PDF, "book.pdf")])
+        self.assertEqual(self.inventory.read().artifacts, (Artifact(ArtifactKind.PDF, "book.pdf"),))
         for name in (range_name, index_name):
             self.assertTrue((self.result_dir / "multikey" / name).exists())
         self.finish_and_deploy(outcome)
@@ -394,25 +375,26 @@ class PartialDeploymentTests(unittest.TestCase):
     def test_successful_packaging_uses_packaging_result_and_commits_pending(self) -> None:
         ordinary, companion = self.job("book"), self.job("book", multikey=True)
 
-        def compile_job(ui, assets, cfg, job):
-            self.artifact(RESULT_TYPE_MAIN_PDF, "companion.pdf" if job.multikey else "book.pdf")
+        def compile_job(ui, assets, cfg, job, staged):
+            self.artifact(ArtifactKind.PDF, "companion.pdf" if job.multikey else "book.pdf", staged=staged)
+            ui.warning_line("Font warning", source="TeX", category="fonts")
             return pipeline.CompilationResult(1, 8)
 
-        def finish_job(ui, cfg, job, source, compilation):
-            self.assertIn(self.record(RESULT_TYPE_MAIN_PDF, "companion.pdf"), resultlist.lines())
+        def finish_job(ui, cfg, job, source, compilation, inventory, staged):
+            self.assertIn(Artifact(ArtifactKind.PDF, "companion.pdf"), staged)
+            self.assertEqual(inventory.read().artifacts, (Artifact(ArtifactKind.PDF, "book.pdf"),))
             return pipeline.PackagingResult(2)
 
-        with patch.object(pipeline, "_start_compilation", side_effect=compile_job), \
+        with patch.object(pipeline, "_compile_one_job", side_effect=compile_job), \
                 patch.object(pipeline, "finish_multikey_job", side_effect=finish_job):
-            outcome = pipeline.run_jobs_parallel(self.ui, [companion, ordinary], Mock(), self.cfg)
+            outcome = pipeline.run_jobs_parallel(self.ui, [companion, ordinary], Mock(), self.cfg, self.inventory)
         self.assertEqual(outcome.failures, [])
         self.assertEqual({item.job: item.warning_count for item in outcome.successes},
                          {ordinary: 1, companion: 2})
         self.assertEqual(outcome.total_warnings, 3)
-        self.assertEqual(set(self.artifact_records()), {
-            self.record(RESULT_TYPE_MAIN_PDF, "book.pdf"),
-            self.record(RESULT_TYPE_MAIN_PDF, "companion.pdf"),
-        })
+        self.assertEqual(self.inventory.read().artifacts, (
+            Artifact(ArtifactKind.PDF, "book.pdf"), Artifact(ArtifactKind.PDF, "companion.pdf"),
+        ))
         self.finish_and_deploy(outcome)
         self.assertTrue((self.deploy_dir / "book.pdf").exists())
         self.assertTrue((self.deploy_dir / "companion.pdf").exists())
@@ -422,20 +404,20 @@ class PartialDeploymentTests(unittest.TestCase):
         independent = self.job("independent")
         for companion_first in (True, False):
             with self.subTest(companion_first=companion_first):
-                resultlist.initialize(self.result_dir, f"blocked-{companion_first}")
-                resultlist.write_header()
+                self.inventory = self.new_inventory(f"blocked-{companion_first}")
 
-                def compile_job(ui, assets, cfg, job):
-                    self.artifact(RESULT_TYPE_MAIN_PDF, build_job_basename(job) + ".pdf")
+                def compile_job(ui, assets, cfg, job, staged):
+                    self.artifact(ArtifactKind.PDF, build_job_basename(job) + ".pdf", staged=staged)
                     if job == ordinary:
                         raise pipeline.CompileError("ordinary failed")
                     return pipeline.CompilationResult(0, 8)
 
                 pair = [companion, ordinary] if companion_first else [ordinary, companion]
-                with patch.object(pipeline, "_start_compilation", side_effect=compile_job), \
+                with patch.object(pipeline, "_compile_one_job", side_effect=compile_job), \
                         patch.object(pipeline, "finish_multikey_job") as finish:
                     outcome = pipeline.run_jobs_parallel(
                         self.ui, pair + [independent], Mock(), replace(self.cfg, max_parallel=1),
+                        self.inventory,
                     )
                 finish.assert_not_called()
                 self.assertEqual(len(outcome.failures), 2)
@@ -443,15 +425,13 @@ class PartialDeploymentTests(unittest.TestCase):
                 self.assertEqual([item.job for item in outcome.blocked], [companion])
                 self.assertTrue(outcome.blocked[0].blocked)
                 self.assertEqual([item.job for item in outcome.successes], [independent])
-                self.assertEqual(self.artifact_records(), [
-                    self.record(RESULT_TYPE_MAIN_PDF, "independent.pdf"),
-                ])
+                self.assertEqual(self.inventory.read().artifacts, (Artifact(ArtifactKind.PDF, "independent.pdf"),))
                 companion_name = build_job_basename(companion) + ".pdf"
                 self.assertTrue((self.result_dir / companion_name).exists())
-                resultlist.finalize(runresult=outcome)
-                self.assertTrue(any(line.endswith("Jobs failed: 1") for line in resultlist.lines()))
-                self.assertTrue(any(line.endswith("Jobs blocked: 1") for line in resultlist.lines()))
-                deploy_results(self.ui, self.cfg)
+                published = self.inventory.finalize(self.result_dir, outcome)
+                self.assertIn(RunNote("Jobs failed: 1"), published.read().records)
+                self.assertIn(RunNote("Jobs blocked: 1"), published.read().records)
+                deploy_results(self.ui, self.cfg, published)
                 self.assertFalse((self.deploy_dir / "book.pdf").exists())
                 self.assertFalse((self.deploy_dir / companion_name).exists())
                 self.assertTrue((self.deploy_dir / "independent.pdf").exists())
@@ -459,46 +439,45 @@ class PartialDeploymentTests(unittest.TestCase):
     def test_scheduler_abort_serializes_and_deploys_only_already_committed_job(self) -> None:
         successful, interrupted = self.job("successful"), self.job("interrupted")
         committed = Event()
-        commit_job = resultlist.commit_job
+        commit_job = RunInventory.commit_job
 
-        def commit_and_signal(job):
-            commit_job(job)
-            if job == successful:
+        def commit_and_signal(inventory, records, **kwargs):
+            records = tuple(records)
+            commit_job(inventory, records, **kwargs)
+            if Artifact(ArtifactKind.PDF, "successful.pdf") in records:
                 committed.set()
 
-        def compile_job(ui, assets, cfg, job):
-            self.artifact(RESULT_TYPE_MAIN_PDF, job.doc_stem + ".pdf")
+        def compile_job(ui, assets, cfg, job, staged):
+            self.artifact(ArtifactKind.PDF, job.doc_stem + ".pdf", staged=staged)
             if job == interrupted:
                 self.assertTrue(committed.wait(timeout=5))
                 raise KeyboardInterrupt()
             return pipeline.CompilationResult(0, 8)
 
-        with patch.object(pipeline, "_start_compilation", side_effect=compile_job), \
-                patch.object(resultlist, "commit_job", side_effect=commit_and_signal):
+        with patch.object(pipeline, "_compile_one_job", side_effect=compile_job), \
+                patch.object(RunInventory, "commit_job", autospec=True, side_effect=commit_and_signal):
             with self.assertRaises(KeyboardInterrupt):
                 pipeline.run_jobs_parallel(
                     self.ui, [successful, interrupted], Mock(), replace(self.cfg, max_parallel=1),
+                    self.inventory,
                 )
-        resultlist.abort(self.result_dir)
-        self.assertTrue(any("Compilation ABORTED" in line for line in resultlist.lines()))
-        self.assertEqual(self.artifact_records(), [self.record(RESULT_TYPE_MAIN_PDF, "successful.pdf")])
+        published = self.inventory.abort(self.result_dir)
+        self.assertTrue(published.read().records[-1].text.startswith("Compilation ABORTED at:"))
+        self.assertEqual(published.read().artifacts, (Artifact(ArtifactKind.PDF, "successful.pdf"),))
         self.assertTrue((self.result_dir / "interrupted.pdf").exists())
-        deploy_results(self.ui, self.cfg)
+        deploy_results(self.ui, self.cfg, published)
         self.assertTrue((self.deploy_dir / "successful.pdf").exists())
         self.assertFalse((self.deploy_dir / "interrupted.pdf").exists())
 
     def test_deploy_last_selects_only_newest_mtime_and_reports_partial_deployment(self) -> None:
-        resultlist.delete()
-        resultlist.initialize(self.result_dir, "z-older")
-        self.artifact(RESULT_TYPE_MAIN_PDF, "older.pdf")
-        resultlist.finalize()
-        older = resultlist._resultlist_file
-        resultlist.initialize(self.result_dir, "a-newer")
-        self.artifact(RESULT_TYPE_MAIN_PDF, "newer.pdf")
-        resultlist.finalize(runresult=pipeline.ParallelRunResult(
+        self.inventory = self.new_inventory("a-newer")
+        self.artifact(ArtifactKind.PDF, "newer.pdf")
+        newer = self.inventory.finalize(self.result_dir, pipeline.ParallelRunResult(
             successes=[], failures=[pipeline.JobFailure(self.job("failed"), "failed")],
-        ))
-        newer = resultlist._resultlist_file
+        )).path
+        self.inventory = self.new_inventory("z-older")
+        self.artifact(ArtifactKind.PDF, "older.pdf")
+        older = self.inventory.path
         os.utime(older, ns=(1_000_000_000, 1_000_000_000))
         os.utime(newer, ns=(2_000_000_000, 2_000_000_000))
         cfg = replace(self.cfg, deploy_last=True)

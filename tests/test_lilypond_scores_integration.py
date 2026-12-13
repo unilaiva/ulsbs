@@ -25,10 +25,11 @@ from test_multikey_metadata import layer_page_dependencies
 from test_pdf_transposition_layers import rendered_pages, words_and_geometry
 from test_tex_integration import compile_fixture
 
-from ulsbs import lilypond_scores, pipeline, resultlist
+from ulsbs import lilypond_scores, pipeline
 from ulsbs.config import Config
 from ulsbs.engine_assets import EngineAssets
 from ulsbs.jobs import Job, build_job_basename
+from ulsbs.resultlist import OrdinaryReceipt, RunInventory
 
 
 def score_layer_drawings(pdf, *, generic=False, geometry=False):
@@ -137,14 +138,15 @@ theChords = \chordmode { c1 c1 }
                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 
             def build():
+                inventory = RunInventory(root / 'result', 'selection-score-integration')
+                inventory.write_header()
                 try:
-                    pipeline.compile_one_job(ui, EngineAssets(), cfg, job)
+                    pipeline.compile_one_job(ui, EngineAssets(), cfg, job, inventory)
                 except (pipeline.CompileError, SystemExit) as error:
                     logs = '\n'.join(str(p) + '\n' + p.read_text(errors='replace')[-3000:]
                                      for p in sorted(job.compile_dir.glob('*.log')))
                     self.fail(f'{error}\n{logs}')
 
-            resultlist.initialize(root / 'result', 'selection-score-integration')
             with patch.dict(os.environ, {'TEXMFVAR': str(root / 'texmf-cache'),
                                          'TEXMFCACHE': str(root / 'texmf-cache'),
                                          'ULSBS_SCORE_CACHE_DIR': str(root / 'score-cache')}), \
@@ -737,14 +739,15 @@ Unrelated text.
 
             pdfs = []
             cold_engraving_count = None
-            resultlist.initialize(root / 'result', 'score-integration')
-            try:
+            with tempfile.TemporaryDirectory(dir=root) as inventory_dir:
                 ordinary_job = None
                 for enabled, build in ((False, 'cold'), (True, 'cold'), (True, 'warm')):
                     # A fresh warm job proves that copying sources and deleting
                     # compilation output does not prevent persistent cache hits.
                     job = Job(doc, doc.stem, 'default', root / f'job-{enabled}-{build}', multikey=True)
                     job.compile_dir.mkdir(exist_ok=True)
+                    inventory = RunInventory(Path(inventory_dir), f'{enabled}-{build}')
+                    inventory.write_header()
                     with patch.dict(os.environ, {'TEXMFVAR': str(root / 'texmf-cache'),
                                                  'TEXMFCACHE': str(root / 'texmf-cache'),
                                                  'ULSBS_SCORE_CACHE_DIR': str(root / 'score-cache')}), \
@@ -756,10 +759,18 @@ Unrelated text.
                                 # reuse it across disabled, cold, and warm runs.
                                 ordinary_job = Job(doc, doc.stem, 'default', root / 'job-ordinary')
                                 ordinary_job.compile_dir.mkdir()
-                                pipeline.compile_one_job(ui, EngineAssets(), cfg, ordinary_job)
+                                pipeline.compile_one_job(ui, EngineAssets(), cfg, ordinary_job, inventory)
+                                snapshot = inventory.read()
+                                ordinary_records = (*snapshot.artifacts, *snapshot.receipts(OrdinaryReceipt).values())
+                            else:
+                                inventory.commit_job(ordinary_records)
                             job_cfg = replace(cfg, multikey_lilypond_scores=enabled)
-                            compilation = pipeline.compile_one_job(ui, EngineAssets(), job_cfg, job)
-                            pipeline.finish_multikey_job(ui, job_cfg, job, ordinary_job, compilation)
+                            compilation = pipeline.compile_one_job(ui, EngineAssets(), job_cfg, job, inventory)
+                            staged = []
+                            package = pipeline.finish_multikey_job(
+                                ui, job_cfg, job, ordinary_job, compilation, inventory, staged,
+                            )
+                            inventory.commit_job(staged, metadata=package.metadata)
                         except (pipeline.CompileError, SystemExit) as error:
                             logs = '\n'.join(str(p) + '\n' + p.read_text(errors='replace')[-5000:]
                                              for p in job.compile_dir.glob('*.log'))
@@ -827,8 +838,6 @@ Unrelated text.
                                 job.compile_dir / (outcome['graphic'] + '.ulsbs-boundaries')), original)
                     else:
                         self.assertFalse((job.compile_dir / (basename + '.ulsbs-scores.json')).exists())
-            finally:
-                resultlist.delete()
 
             with pikepdf.open(pdfs[0]) as before, pikepdf.open(pdfs[1]) as after:
                 self.assertEqual(len(before.pages), len(after.pages))

@@ -1444,10 +1444,11 @@ report job success. Once both matching compilations succeed, including ordinary
 media and JSON export, the coordinator submits `finish_multikey_job` to that
 same pool. It calls `step_multikey_ranges` to read the final-pass sidecar,
 extract and validate ranges in a short-lived subprocess, copy the family to
-`result/multikey/` with the index last, and update the ordinary JSON reference.
-The step holds its slot while the subprocess runs. Only then is the multikey job
-successful. Failed compilations prevent publication, and a missing ordinary
-edition fails its companion without starting it.
+`result/multikey/` with the index last, and prepare the ordinary JSON update.
+The step holds its slot while the subprocess runs. The coordinator accepts the
+companion only after the worker finishes and the receipt and JSON link commit.
+Failed compilations prevent packaging, and a missing ordinary edition fails
+its companion without starting it.
 
 There is no global end-of-build packaging barrier: ready pairs can publish while
 unrelated compilations continue. Pool capacity still bounds active work, and
@@ -1483,11 +1484,36 @@ scanned or cleaned by host setup; only the project's link is replaced. Do not
 run old and new compilers concurrently in the same project. An already-open
 container shell retains its original bind mount: reopen it after switching temp locations.
 
-Completed and aborted inventories are staged on the result filesystem and
-renamed into place. Finalization retires predecessors only after the rename;
-`--deploy-last` still selects the newest visible inventory and retires older
-ones before attempting deployment. This is not a transaction for all result
-files: a hard stop can leave uninventoried artifacts.
+#### Inventory ownership and failure semantics
+
+The CLI creates one `RunInventory` in `temp/`. Compilation and packaging
+workers stage typed artifacts and receipts in a private buffer per job; these
+records mean that files were written, not that they are deployable yet. The
+coordinator alone commits each successful job to scratch and discards the
+buffers of failed, blocked or unfinished jobs. A skipped companion contributes
+no edition records. Packaging reads only the committed ordinary receipt;
+its metadata candidate stays private until the coordinator accepts the outcome.
+
+A companion commit stages the scratch inventory and linked JSON before making
+replacements. The scratch receipt is installed first and restored if replacing
+the JSON fails. A receipt write or replace failure does not touch the ordinary
+JSON. Failed packaging can leave a newly written, unlisted range family, but
+does not add a package link to the ordinary edition. If packaging fails before
+the new family is installed, it invalidates a potentially stale result index.
+Explicitly disabling layers retires the prior owned family. An ordinary failure
+likewise discards records but does not restore result paths already written by
+completed stages. Untouched results and previous copies in `deploy/` are not
+rolled back by a build; automatic deployment is skipped for an incomplete run.
+Preview SyncTeX accompanies the local ordinary PDF, never the inventory.
+
+The CLI publishes completed and aborted inventories through a destination-local
+temporary file and rename. Finalization retires predecessors only after the
+rename; `--deploy-last` selects the newest visible inventory and retires older
+ones before attempting deployment. `InventoryFile` decodes the existing text
+format (including receipt-less lists), so old inventories need no migration.
+These are per-file replacements with rollback for handled errors, not a
+transaction spanning all files. A hard stop, or an I/O failure during rollback,
+can leave inconsistent or uninventoried files in `temp/` or `result/`.
 
 The initial compile worker acquires the job lock before preparing inputs. If
 the draft needs supplemental scores, it returns the prepared inputs and artifact
@@ -1644,17 +1670,19 @@ rollback. Cleanup recognizes only safe range basenames from that edition's
 previous index, not neighboring files. Unreadable or oversized old inventories
 conservatively leave orphan ranges rather than authorize a directory sweep.
 
-Deployment preflights package identities before copying the group and can include
-the paired ordinary PDF in the same rollback boundary. Result-list records and
-ordinary JSON references remain the caller's responsibility. Index-last ordering
-and rollback do not provide atomic multi-file visibility to concurrent HTTP
+Deployment uses one plan for the ordinary PDF, optional ranges and index, and
+ordinary JSON. It installs them in that order in one rollback boundary. Printouts,
+images, MIDI/audio directories and common assets are not edition identity and
+are copied separately. Ordering and rollback do not provide atomic multi-file visibility to concurrent HTTP
 readers. A live site needs an atomic edition-directory deployment for a consistent
 ordinary-PDF/index/ranges snapshot. The packager rejects unsupported numeric or
 direct-page Link destinations rather than attempting automatic normalization;
 the protocol's permitted normalization is not an implemented fallback.
 
-With either strict PDF deployment requirement enabled, the deployer uses a
-per-variant inventory. A committed ordinary job records its source/variant
+With neither PDF deployment requirement enabled, legacy unpaired ordinary
+outputs can still deploy without receipts, and all advertised range packages are
+preflighted before any deployment writes. With either strict requirement enabled,
+the same grouping requires per-edition receipts. A committed ordinary job records its variant
 eligibility and PDF/JSON digests; a committed multikey job records the index and
 updated ordinary JSON digests. Deployment trusts only records from the selected
 run and verifies their content. Incomplete or invalid edition groups are skipped

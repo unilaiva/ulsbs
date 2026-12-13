@@ -7,6 +7,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import replace
 import io
 import json
+import os
 from pathlib import Path
 import tempfile
 import threading
@@ -15,17 +16,12 @@ import unittest
 import warnings
 from unittest.mock import Mock, patch
 
-from ulsbs import pipeline, resultlist
+from ulsbs import pipeline
 from ulsbs.config import Config
-from ulsbs.constants import (
-    RESULT_TYPE_JSON,
-    RESULT_TYPE_MAIN_PDF,
-    RESULT_TYPE_MULTIKEY_JSON,
-    RESULT_TYPE_MULTIKEY_PDF,
-)
 from ulsbs.diagnostics import parse_tool_warnings, strip_tex_warnings
 from ulsbs.jobs import Job, build_job_basename
 from ulsbs.lock import JobLock
+from ulsbs.resultlist import Artifact, ArtifactKind, CompanionReceipt, OrdinaryReceipt, RunInventory, file_sha256
 from ulsbs.ui import UI
 
 
@@ -46,9 +42,9 @@ class WarningLogLifecycleTests(unittest.TestCase):
             in_container=False,
         ))
         self.ui = UI(use_colors=False)
-        resultlist.initialize(self.result_dir, "log-lifecycle")
-        self.addCleanup(resultlist.delete)
-        resultlist.write_header()
+        self.inventory = RunInventory(self.result_dir, "log-lifecycle")
+        self.inventory.write_header()
+        self.addCleanup(pipeline.ABORT_EVENT.clear)
 
     def test_library_warnings_are_collected_per_worker_and_hook_restored(self):
         other_dir = self.root / "other"
@@ -57,7 +53,7 @@ class WarningLogLifecycleTests(unittest.TestCase):
         barrier = threading.Barrier(2)
         original_hook = warnings.showwarning
 
-        def compile_book(ui, assets, cfg, job):
+        def compile_book(ui, assets, cfg, job, staged):
             barrier.wait(timeout=5)
             warnings.warn(f"library issue for {job.doc_stem}", UserWarning, stacklevel=1)
             return pipeline.CompilationResult(0, 2)
@@ -66,7 +62,7 @@ class WarningLogLifecycleTests(unittest.TestCase):
         with redirect_stdout(output), redirect_stderr(errors), \
                 patch.object(pipeline, "_compile_one_job", side_effect=compile_book):
             outcome = pipeline.run_jobs_parallel(
-                self.ui, [self.job, other], Mock(), replace(self.cfg, max_parallel=2),
+                self.ui, [self.job, other], Mock(), replace(self.cfg, max_parallel=2), self.inventory,
             )
         self.assertEqual(outcome.failures, [])
         self.assertEqual(outcome.total_warnings, 2)
@@ -100,6 +96,7 @@ class WarningLogLifecycleTests(unittest.TestCase):
         for emit_warnings in (True, False):
             with self.subTest(emit_warnings=emit_warnings):
                 worker = pipeline._JobUI(self.ui, self.job)
+                staged = []
 
                 def encode(args, emit_warnings=emit_warnings, **kwargs):
                     self.assertTrue(kwargs["append"])
@@ -116,11 +113,13 @@ class WarningLogLifecycleTests(unittest.TestCase):
                         patch.object(pipeline, "write_text", wraps=pipeline.write_text) as write:
                     next_step = pipeline.step_midi_audio(
                         worker, Mock(), cfg, self.job,
-                        self.compile_dir / f"{self.basename}.tex", db, 9,
+                        self.compile_dir / f"{self.basename}.tex", db, 9, staged,
                     )
                     count = pipeline.analyze_warnings(worker, cfg, self.job, None, None)
                 self.assertEqual(next_step, 11)
                 self.assertEqual(command.call_count, 2)
+                self.assertEqual({artifact.kind for artifact in staged}, {ArtifactKind.MIDI, ArtifactKind.AUDIO})
+                self.assertEqual(self.inventory.read().artifacts, ())
                 for path in (midi_log, audio_log):
                     resets = [call for call in write.call_args_list if call.args == (path, "")]
                     self.assertEqual(len(resets), 1)
@@ -182,7 +181,7 @@ class WarningLogLifecycleTests(unittest.TestCase):
                 self.assertIn("Fatal error occurred", text)
                 self.assertIn("compile/01_lilypond.log", text)
 
-    def assert_metadata_rollback(self, failure_stage):
+    def assert_failed_companion_keeps_ordinary_inventory(self, failure_stage):
         companion_dir = self.root / "multikey-compile"
         companion_dir.mkdir()
         companion = replace(self.job, compile_dir=companion_dir, multikey=True)
@@ -191,68 +190,97 @@ class WarningLogLifecycleTests(unittest.TestCase):
         metadata = metadata_dir / f"{self.basename}.json"
         original = b'{\n  "book_info": {"title": "Successful ordinary edition"}\n}\n'
         metadata.write_bytes(original)
-        resultlist.append_line(RESULT_TYPE_MAIN_PDF, f"{self.basename}.pdf")
-        resultlist.append_line(RESULT_TYPE_JSON, metadata.name)
-        committed = resultlist.lines()
+        pdf = self.result_dir / f"{self.basename}.pdf"
+        pdf.write_bytes(b"synthetic canonical PDF")
+        receipt = OrdinaryReceipt(pdf.name, self.job.variant, file_sha256(pdf), file_sha256(metadata))
+        ordinary_records = [Artifact(ArtifactKind.PDF, pdf.name), Artifact(ArtifactKind.JSON, metadata.name), receipt]
         index_name = build_job_basename(companion) + "_RANGES.json"
-        failure = pipeline.CompileError(f"Synthetic {failure_stage} failure")
+        replacement = companion_dir / "linked.json"
+        message = f"Synthetic {failure_stage} failure"
+        previous = []
+        commit_attempts = []
 
-        def package(*args):
+        def compile_book(ui, assets, cfg, job, staged):
+            if job == self.job:
+                staged.extend(ordinary_records)
+            return pipeline.CompilationResult(0, 9)
+
+        def package(ui, cfg, job, basename, ordinary_job, step, inventory, staged):
+            self.assertEqual((job, ordinary_job), (companion, self.job))
+            self.assertEqual(inventory.read().receipts(OrdinaryReceipt), {pdf.name: receipt})
+            previous.append(inventory.path.read_bytes())
+            self.assertEqual(metadata.read_bytes(), original)
             data = json.loads(metadata.read_text(encoding="utf-8"))
             data["book_info"]["multikey_json_file"] = f"multikey/{index_name}"
-            metadata.write_text(json.dumps(data), encoding="utf-8")
-            resultlist.append_line(RESULT_TYPE_MULTIKEY_PDF, "provisional-range.pdf")
-            resultlist.append_line(RESULT_TYPE_MULTIKEY_JSON, index_name)
+            replacement.write_text(json.dumps(data), encoding="utf-8")
+            index = self.result_dir / "multikey" / index_name
+            index.parent.mkdir(exist_ok=True)
+            index.write_text("{}", encoding="utf-8")
+            staged.extend([
+                Artifact(ArtifactKind.RANGE, "provisional-range.pdf"),
+                Artifact(ArtifactKind.INDEX, index_name),
+                CompanionReceipt(pdf.name, file_sha256(index), file_sha256(replacement)),
+            ])
             if failure_stage == "packaging":
-                raise failure
-            return self.result_dir / "multikey" / index_name, 10
+                raise pipeline.CompileError(message)
+            return index, step + 1, (replacement, metadata)
 
         write_report = pipeline.write_diagnostic_report
 
         def report(cfg, job, diagnostics, status, **kwargs):
-            if failure_stage == "report" and status == "success":
-                raise failure
+            if job == companion and status == "success":
+                self.assertEqual(metadata.read_bytes(), original)
+                self.assertEqual(self.inventory.path.read_bytes(), previous[0])
+                if failure_stage == "report":
+                    raise pipeline.CompileError(message)
             return write_report(cfg, job, diagnostics, status, **kwargs)
 
-        commit = resultlist.commit_job
+        replace_file = os.replace
 
-        def commit_or_fail(job):
-            if failure_stage == "commit":
-                raise failure
-            return commit(job)
+        def replace_or_fail(source, target):
+            if Path(target) == metadata:
+                commit_attempts.append(threading.current_thread())
+                if failure_stage == "commit":
+                    # The receipt is already in scratch; the coordinator must roll it back.
+                    self.assertIn(pdf.name, self.inventory.read().receipts(CompanionReceipt))
+                    self.assertEqual(metadata.read_bytes(), original)
+                    raise OSError(message)
+            return replace_file(source, target)
 
         output = io.StringIO()
         with redirect_stdout(output), redirect_stderr(output), \
+                patch.object(pipeline, "_compile_one_job", side_effect=compile_book), \
                 patch.object(pipeline, "step_multikey_ranges", side_effect=package) as step, \
                 patch.object(pipeline, "write_diagnostic_report", side_effect=report), \
-                patch.object(resultlist, "commit_job", side_effect=commit_or_fail):
-            with self.assertRaises(pipeline.CompileError) as caught:
-                pipeline.finish_multikey_job(
-                    self.ui, replace(self.cfg, json=True), companion, self.job,
-                    pipeline.CompilationResult(0, 9),
-                )
-        self.assertIs(caught.exception, failure)
+                patch("ulsbs.multikey_publish.os.replace", side_effect=replace_or_fail):
+            outcome = pipeline.run_jobs_parallel(
+                self.ui, [self.job, companion], Mock(),
+                replace(self.cfg, json=True, clean_temp=False, max_parallel=1), self.inventory,
+            )
+        self.assertEqual([item.job for item in outcome.successes], [self.job])
+        failure, = outcome.failures
+        self.assertEqual(failure.job, companion)
+        self.assertIn(message, failure.reason)
         step.assert_called_once()
+        self.assertEqual(commit_attempts, [threading.main_thread()] if failure_stage == "commit" else [])
         self.assertEqual(metadata.read_bytes(), original)
-        self.assertEqual(resultlist.lines(), committed)
-        with resultlist.job_scope(companion):
-            self.assertEqual(resultlist.lines(), committed)
+        self.assertEqual(self.inventory.path.read_bytes(), previous[0])
         diagnostic_report = (self.result_dir / "diagnostics"
                              / (build_job_basename(companion) + "_DIAGNOSTICS.json"))
         self.assertEqual(json.loads(diagnostic_report.read_text(encoding="utf-8"))["status"], "failed")
-        self.assertNotIn("SUCCESS", output.getvalue())
+        self.assertNotIn("MULTIKEY packaging successful", output.getvalue())
         lock = JobLock(companion_dir)
         lock.acquire()
         lock.release()
 
-    def test_metadata_restored_when_packaging_mutates_then_fails(self):
-        self.assert_metadata_rollback("packaging")
+    def test_metadata_unchanged_when_packaging_stages_then_fails(self):
+        self.assert_failed_companion_keeps_ordinary_inventory("packaging")
 
-    def test_metadata_restored_when_success_report_fails(self):
-        self.assert_metadata_rollback("report")
+    def test_metadata_unchanged_when_success_report_fails(self):
+        self.assert_failed_companion_keeps_ordinary_inventory("report")
 
     def test_metadata_restored_when_inventory_commit_fails(self):
-        self.assert_metadata_rollback("commit")
+        self.assert_failed_companion_keeps_ordinary_inventory("commit")
 
 
 if __name__ == "__main__":
