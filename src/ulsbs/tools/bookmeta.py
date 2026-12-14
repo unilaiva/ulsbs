@@ -14,7 +14,6 @@ CLI helper to:
 from __future__ import annotations
 
 import argparse
-from bisect import bisect_right
 from dataclasses import dataclass
 import os
 import re
@@ -37,6 +36,7 @@ if sys.version_info < REQUIRED:
 
 from ..constants import CONFIG_FILENAME, CONTENT_DIRNAME, INCLUDE_DIRNAME  # noqa: E402
 from ..songdb import SongInfo, SongbookData, build_song_database  # noqa: E402 (must test Python version first)
+from ..tex_source import SongHeader, comment_spans, literal_text, next_argument  # noqa: E402
 from ..ui import UI  # noqa: E402 (must test Python version first)
 from ..util import slugify  # noqa: E402 (must test Python version first)
 from .source_edit import SourceSnapshot, SymlinkSourceError, read_source  # noqa: E402
@@ -268,137 +268,32 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     return p
 
 
-def _parse_braced_argument(src: str, start: int) -> tuple[str, int]:
-    if start >= len(src) or src[start] != "{":
-        raise ValueError("Expected '{'")
-    depth = 0
-    i = start
-    out: list[str] = []
-    while i < len(src):
-        ch = src[i]
-        if ch == "{":
-            if depth > 0:
-                out.append(ch)
-            depth += 1
-        elif ch == "}":
-            depth -= 1
-            if depth == 0:
-                return "".join(out), i + 1
-            out.append(ch)
-        else:
-            out.append(ch)
-        i += 1
-    raise ValueError("Unterminated '{'")
-
-
-def _parse_optional_bracket_argument(src: str, start: int) -> tuple[str | None, int]:
-    if start >= len(src) or src[start] != "[":
-        return None, start
-    depth = 0
-    i = start
-    out: list[str] = []
-    while i < len(src):
-        ch = src[i]
-        if ch == "[":
-            if depth > 0:
-                out.append(ch)
-            depth += 1
-        elif ch == "]":
-            depth -= 1
-            if depth == 0:
-                return "".join(out), i + 1
-            out.append(ch)
-        else:
-            out.append(ch)
-        i += 1
-    raise ValueError("Unterminated '['")
-
-
-def _id_option_spans(raw: str) -> list[tuple[int, int]]:
-    """Locate ID options without reformatting the other options or their newlines."""
-    spans: list[tuple[int, int]] = []
-    i = 0
-    n = len(raw)
-    while i < n:
-        while i < n and raw[i] in " \t\r\n,":
-            i += 1
-        if i >= n:
-            break
-
-        key_start = i
-        while i < n and re.match(r"[A-Za-z0-9_*]", raw[i]):
-            i += 1
-        key = raw[key_start:i].strip()
-        if not key:
-            while i < n and raw[i] != ",":
-                i += 1
-            continue
-
-        key_end = i
-        while i < n and raw[i].isspace():
-            i += 1
-
-        # No '=' means a bare key, e.g. "ititle"
-        if i >= n or raw[i] != "=":
-            if key == "id":
-                spans.append((key_start, key_end))
-            continue
-        i += 1
-
-        while i < n and raw[i].isspace():
-            i += 1
-
-        if i < n and raw[i] == "{":
-            _, i = _parse_braced_argument(raw, i)
-            end = i
-        else:
-            val_start = i
-            while i < n and raw[i] != ",":
-                i += 1
-            end = val_start + len(raw[val_start:i].rstrip())
-        if key == "id":
-            spans.append((key_start, end))
-    return spans
-
-
-def _rewrite_beginsong_header(old_header: str, *, new_id: str) -> str:
-    """Insert a missing ID or replace a malformed one, preserving unrelated text."""
-
-    if not old_header.startswith("\\beginsong"):
-        raise ValueError("Expected header to start with \\\\beginsong")
-
-    i = len("\\beginsong")
-    while i < len(old_header) and old_header[i].isspace():
-        i += 1
-
-    if i >= len(old_header) or old_header[i] != "{":
-        raise ValueError("Malformed \\\beginsong: missing {title}")
-
-    _title, i_after_title = _parse_braced_argument(old_header, i)
-
-    j = i_after_title
-    while j < len(old_header) and old_header[j].isspace():
-        j += 1
-
+def _rewrite_beginsong_header(header: SongHeader, *, new_id: str) -> str:
+    """Change ID fields using the same ordered source spans used by metadata."""
+    raw = header.raw
     new_option = f"id={{{new_id}}}"
-    opts_raw, opts_end = _parse_optional_bracket_argument(old_header, j)
-    if opts_raw is None:
-        return old_header[:i_after_title] + f"[{new_option}]" + old_header[i_after_title:]
+    if header.options_start is None:
+        return raw + f"[{new_option}]"
 
-    spans = _id_option_spans(opts_raw)
-    if spans:
-        for start, end in reversed(spans[1:]):
-            # Remove duplicate ID options, leaving unrelated whitespace in place.
-            comma = end + len(opts_raw[end:]) - len(opts_raw[end:].lstrip())
-            if opts_raw[comma:comma + 1] == ",":
-                opts_raw = opts_raw[:comma] + opts_raw[comma + 1:]
-            opts_raw = opts_raw[:start] + opts_raw[end:]
-        start, end = spans[0]
-        opts_raw = opts_raw[:start] + new_option + opts_raw[end:]
-    else:
-        comma = "," if opts_raw.strip() else ""
-        opts_raw = new_option + comma + opts_raw
-    return old_header[:j + 1] + opts_raw + old_header[opts_end - 1:]
+    ids = [field for field in header.fields if field.key == "id"]
+    if not ids:
+        offset = header.options_start - header.start
+        comma = "," if literal_text(raw[offset:-1]).strip() else ""
+        return raw[:offset] + new_option + comma + raw[offset:]
+
+    for index in range(len(ids) - 1, -1, -1):
+        field = ids[index]
+        start, end = field.start - header.start, field.end - header.start
+        if index:
+            comma = next_argument(raw, end)
+            if raw[comma:comma + 1] == ",":
+                raw = raw[:comma] + raw[comma + 1:]
+        # A comment can occur even inside an assignment. Keep it and its
+        # original line ending when replacing the surrounding ID tokens.
+        old_field = raw[start:end]
+        comments = "".join(old_field[a:b] for a, b in comment_spans(old_field))
+        raw = raw[:start] + ("" if index else new_option) + comments + raw[end:]
+    return raw
 
 
 @dataclass(frozen=True)
@@ -414,11 +309,10 @@ class _PlannedChange:
 def _plan_id_fixes(songs: list[SongInfo], sources: dict[Path, SourceSnapshot]) -> list[_PlannedChange]:
     """Plan edits for the selected, writable songs that need an ID."""
     changes: list[_PlannedChange] = []
-    crlf_offsets: dict[Path, list[int]] = {}
-
     for song in songs:
         loc_key = _song_location_key(song)
-        if loc_key is None:
+        header = song._source_header
+        if loc_key is None or header is None:
             raise RuntimeError(
                 f"Song '{song.title}' is missing internal source location info; rebuild db with updated ulsbs"
             )
@@ -428,25 +322,17 @@ def _plan_id_fixes(songs: list[SongInfo], sources: dict[Path, SourceSnapshot]) -
         new_id = f"{base}-{_random_id_suffix(6)}"
 
         path = Path(loc_key[0])
-        src = sources[path].text
-        if path not in crlf_offsets:
-            # The scanner used universal newlines. Each CRLF shifts positions
-            # after that newline by one character in the raw snapshot.
-            crlf_offsets[path] = [match.end() - i - 1 for i, match in enumerate(re.finditer(r"\r\n", src))]
-        _, start, end = loc_key
-        offsets = crlf_offsets[path]
-        start += bisect_right(offsets, start)
-        end += bisect_right(offsets, end)
-        old_header = src[start:end]
-        new_header = _rewrite_beginsong_header(old_header, new_id=new_id)
+        if sources[path].text[header.start:header.end] != header.raw:
+            raise RuntimeError(f"Refusing to plan change: source header did not match snapshot: {path}")
+        new_header = _rewrite_beginsong_header(header, new_id=new_id)
 
         changes.append(
             _PlannedChange(
                 path=path,
                 line=song.beginsong_line,
-                start=start,
-                end=end,
-                old_header=old_header,
+                start=header.start,
+                end=header.end,
+                old_header=header.raw,
                 new_header=new_header,
             )
         )
@@ -671,7 +557,7 @@ def main(argv: list[str] | None = None) -> int:
             except OSError as exc:
                 raise OSError(f"{selected}: {exc}") from exc
             # Keep repeated includes on the same snapshot used for review and offsets.
-            return sources[path].text.replace("\r\n", "\n").replace("\r", "\n"), via_link
+            return sources[path].text, via_link
 
         # Decide which (optional) .ulsbs.psv file to use.
         # PSV is only applied in --json mode.

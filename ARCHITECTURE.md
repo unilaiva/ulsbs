@@ -2740,6 +2740,26 @@ The maintained toolchain supplies `ocgx2` through `texlive-latex-extra`. Layer
 creation remains TeX/LilyPond OCG output; qpdf packages and validates
 page ranges without re-engraving, flattening, rasterizing or print-to-PDF.
 
+## Book Metadata Source Reading
+
+`tex_source.py` reads the literal command, group and option syntax shared by
+metadata export and ID editing. A `SongHeader` preserves raw text, field order
+(including duplicate keys), and half-open character offsets in the original
+decoded source, including CRLF. Balanced braces protect brackets and commas;
+comments and escaped delimiters are recognized without adjusting the offsets.
+Unbalanced headers aren't exported or offered for editing. This is not a TeX
+interpreter or a migration parser; neither the runtime scanner nor the
+version-specific migration rules use it.
+
+`book_source.py` walks `.tex` and local `.cls` inputs depth-first, skipping only
+active cycles, not repeated imports. It retains selected path spellings for
+the edit reader and delivers class options after walking class defaults.
+`songdb.py` accumulates book/chapter metadata, normalizes song content and
+deduplicates occurrence IDs. Source numbers are literal counter estimates;
+matching `.ulsbs.psv` shipout facts override number and supply physical page
+and position. The JSON, plain-text and Markdown formats are independent of
+the internal source spans and shipout representation.
+
 ## Song-ID Editing
 
 `ulsbs-bookmeta --create-song-ids` scans strict UTF-8 and previews edits before
@@ -2752,7 +2772,9 @@ External links and the includes reached through them are read-only. Missing or
 malformed IDs there are reported with both paths and cause a nonzero exit
 without blocking confirmed local edits. Fix shared IDs in the owning project.
 
-The command rechecks the planned files and in-project link targets after
+Bookmeta plans ID-only changes from the same parsed header as the export,
+using the original snapshot rather than reconstructing fields from normalized
+metadata. The command rechecks the planned files and in-project link targets after
 confirmation. `source_edit.py` preserves line endings and file mode, stages
 beside the source, and rechecks its snapshot before atomic replacement. An error
 or interruption during apply stops the batch without rolling back completed

@@ -2,12 +2,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 """
-Song/chapter metadata extraction from a TeX tree.
+Book metadata accumulation, shipout reconciliation and export.
 
-This module parses a main .tex file (preferably already processed with
-lilypond-book to get the MIDI files it has produced), recursively follows
-\\input and \\include directives, and builds a small in-memory database of the
-songbook's metadata.
+Source occurrences come from book_source. The database normalizes titles,
+lyrics and other authored fields and overlays any compiled shipout facts.
 
 This file is part of the 'ulsbs' package.
 
@@ -271,9 +269,12 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 import re
-from typing import Any, Callable, Dict, List, Sequence, Tuple
+from typing import Any, Dict, List, Sequence, Tuple
 
-from .constants import TEX_SUFFIXES
+from .book_source import SourceReader, SourceSong, walk_book_source
+from .tex_source import SongHeader, next_command, option_values, read_audio
+from .tex_source import read_braced as _parse_braced_argument
+from .tex_source import read_optional as _parse_optional_bracket_argument
 from .util import slugify
 
 
@@ -338,7 +339,8 @@ class SongInfo:
     - title_slug:
         ASCII filename-friendly stem derived from the primary title.
     - number:
-        Song number taken from the current ulSongNumber counter, if known.
+        Runtime shipout number when available, otherwise the literal
+        ulSongNumber counter estimate, if known.
     - options:
         Parsed optional key/value arguments given to \\beginsong[..].
     - source_file_relative:
@@ -414,6 +416,7 @@ class SongInfo:
     lyrics: List[List[str]] | None = None
     lyrics_plain_lowercase: str | None = None
     translations: List[Translation] = field(default_factory=list)
+    _source_header: SongHeader | None = field(default=None, repr=False, compare=False)
 
     def set_midi_result_file_relative(self, path: Path) -> None:
         """Set the MIDI output path relative to the global result directory."""
@@ -625,7 +628,11 @@ class SongbookData:
                 return [_strip_optional_null_fields(item) for item in obj]
             return obj
 
-        raw = _strip_optional_null_fields(asdict(self))
+        raw = asdict(self)
+        for songs in (raw["songs_without_chapter"], *(chapter["songs"] for chapter in raw["chapters"])):
+            for song in songs:
+                del song["_source_header"]
+        raw = _strip_optional_null_fields(raw)
         raw.update(has_multikey_info=False, multikey_info=None)
         return json.dumps(raw, default=_default, indent=indent, ensure_ascii=False) + "\n"
 
@@ -957,13 +964,6 @@ class SongbookData:
 # =======
 
 
-_INPUT_MACROS = ("\\input", "\\include")
-_CHAPTER_MACROS = ("\\ulMainChapter", "\\chapter", "\\ulSongChapter")
-
-# Consume comments and the two control symbols that could otherwise start a
-# false match: \% (literal percent) and \\ (line break).
-_SONG_END_TOKENS = re.compile(r"\\(?:[%\\]|(?P<terminator>endsong))|%[^\r\n]*")
-
 # Macros whose braced argument should be preserved in lyrics (name without
 # leading backslash). For these, the macro name and braces are stripped but
 # the inner text is kept.
@@ -1106,326 +1106,15 @@ def _unescape_tex_url(text: str) -> str:
     return text.replace(r"\%", "%").replace(r"\#", "#").replace(r"\&", "&")
 
 
-def _parse_braced_argument(src: str, start: int) -> Tuple[str, int]:
-    """
-    Parse a single {...} argument starting at start.
-
-    Returns (content, next_index_after_argument).
-    Raises ValueError if the braces are unbalanced.
-    """
-
-    if start >= len(src) or src[start] != "{":
-        raise ValueError("Expected '{' at position %d" % start)
-    depth = 0
-    i = start
-    out_chars: List[str] = []
-    while i < len(src):
-        ch = src[i]
-        if ch == "{":
-            if depth > 0:
-                out_chars.append(ch)
-            depth += 1
-        elif ch == "}":
-            depth -= 1
-            if depth == 0:
-                return ("".join(out_chars), i + 1)
-            out_chars.append(ch)
-        else:
-            out_chars.append(ch)
-        i += 1
-    raise ValueError("Unterminated '{' starting at %d" % start)
-
-
-def _parse_optional_bracket_argument(src: str, start: int) -> Tuple[str | None, int]:
-    """
-    Parse an optional [ ... ] argument starting at start.
-
-    If there is no [ at start, returns (None, start).
-    Nested brackets are handled.
-    """
-
-    if start >= len(src) or src[start] != "[":
-        return None, start
-    depth = 0
-    i = start
-    out_chars: List[str] = []
-    while i < len(src):
-        ch = src[i]
-        if ch == "[":
-            if depth > 0:
-                out_chars.append(ch)
-            depth += 1
-        elif ch == "]":
-            depth -= 1
-            if depth == 0:
-                return "".join(out_chars), i + 1
-            out_chars.append(ch)
-        else:
-            out_chars.append(ch)
-        i += 1
-    raise ValueError("Unterminated '[' starting at %d" % start)
-
-
-def _parse_beginsong_header(src: str, start: int) -> Tuple[str, Dict[str, str], int]:
-    """
-    Parse \\beginsong{Title}[options] starting at start.
-
-    Returns (title, options_dict, next_index).
-    """
-
-    # Skip the macro name itself, which is known by the caller
-    i = start
-    # Consume macro token \\beginsong
-    assert src.startswith("\\beginsong", i)
-    i += len("\\beginsong")
-
-    # Skip whitespace
-    while i < len(src) and src[i].isspace():
-        i += 1
-
-    # Required {title}
-    if i >= len(src) or src[i] != "{":
-        raise ValueError("\\beginsong without {title} at position %d" % i)
-    title, i = _parse_braced_argument(src, i)
-
-    # Skip whitespace
-    while i < len(src) and src[i].isspace():
-        i += 1
-
-    # Optional [options]
-    opts_raw, i = _parse_optional_bracket_argument(src, i)
-    options: Dict[str, str] = {}
-    if opts_raw:
-        options = _parse_keyval_options(opts_raw)
-
-    return title, options, i
-
-
-def _parse_keyval_options(raw: str) -> Dict[str, str]:
-    """
-    Parse a simple comma-separated key=val list used in \\beginsong.
-
-    Values may use braces, e.g. by={Someone}.  Commas inside braces are
-    preserved and do not split options.
-    """
-
-    result: Dict[str, str] = {}
-    i = 0
-    n = len(raw)
-    while i < n:
-        # Skip whitespace and commas
-        while i < n and raw[i] in " \t\r\n,":
-            i += 1
-        if i >= n:
-            break
-
-        # Parse key
-        key_start = i
-        while i < n and re.match(r"[A-Za-z0-9_*]", raw[i]):
-            i += 1
-        key = raw[key_start:i].strip()
-        if not key:
-            # Skip junk until next comma
-            while i < n and raw[i] != ",":
-                i += 1
-            continue
-
-        # Skip whitespace
-        while i < n and raw[i].isspace():
-            i += 1
-
-        if i >= n or raw[i] != "=":
-            # Flag-style option without explicit value
-            result[key] = ""
-            continue
-        i += 1  # skip '='
-
-        # Skip whitespace before value
-        while i < n and raw[i].isspace():
-            i += 1
-
-        # Parse value
-        if i < n and raw[i] == "{":
-            val, i = _parse_braced_argument(raw, i)
-        else:
-            # Read until next comma
-            val_start = i
-            while i < n and raw[i] != ",":
-                i += 1
-            val = raw[val_start:i].strip()
-
-        result[key] = val
-    return result
-
-
-def _resolve_include(name: str, current_file: Path, search_paths: Sequence[Path]) -> Path | None:
-    """Resolve an \\input / \\include target to an actual file.
-
-    The search order is:
-      1. Path relative to the current file directory
-      2. Each directory in search_paths (as-is and with common TeX suffixes
-         appended)
-    """
-
-    candidates: List[Path] = []
-    name = name.strip()
-    if not name:
-        return None
-
-    # If the name already has an extension, try it as-is first
-    explicit = Path(name)
-
-    # Skip ulsbs .ly files as they contain no info we need.
-    if explicit.suffix == ".ly" and re.match(r"ulsbs-(?:include|internal)", explicit.stem):
-        return None
-
-    # Try the given name as-is in current dir first
-    # Keep the selected spelling so a source editor can reject symlink components.
-    candidates.append(current_file.parent / explicit)
-
-    # Then try common TeX suffixes in current dir
-    for suffix in TEX_SUFFIXES:
-        if explicit.suffix != suffix:
-            candidates.append(current_file.parent / (name + suffix))
-
-    # Then loop through given search paths
-    for base in search_paths:
-        # First with the name as-is
-        candidates.append(base / explicit)
-        # And then with common TeX suffixes
-        for suffix in TEX_SUFFIXES:
-            if explicit.suffix != suffix:
-                candidates.append(base / (name + suffix))
-
-    for cand in candidates:
-        if cand.is_file():
-            return cand
-    return None
-
-
-def _resolve_documentclass(
-    classname: str, current_file: Path, search_paths: Sequence[Path]
-) -> Path | None:
-    """Resolve a \\documentclass{...} argument to a .cls file.
-
-    The search order is:
-      1. Path relative to the current file directory
-      2. Each directory in search_paths
-    """
-
-    name = classname.strip()
-    if not name:
-        return None
-
-    explicit = Path(name)
-    candidates: List[Path] = []
-
-    if explicit.suffix:
-        # Name already includes an extension (e.g. .cls)
-        candidates.append(current_file.parent / explicit)
-        for base in search_paths:
-            candidates.append(base / explicit)
-    else:
-        explicit_cls = explicit.with_suffix(".cls")
-        candidates.append(current_file.parent / explicit_cls)
-        for base in search_paths:
-            candidates.append(base / explicit_cls)
-
-    for cand in candidates:
-        if cand.is_file():
-            return cand
-    return None
-
-
-def _parse_audio_command(src: str, start: int) -> Tuple[AudioLink | None, int]:
-    """
-    Parse \\audio invocations starting at *start*.
-
-    Supported forms are::
-
-        \audio{url}[key=...,title=...,pitch=...]
-        \audio[key=...,title=...,pitch=...]{url}
-
-    *start* must point to the \\ of \\audio.
-
-    Returns (AudioLink, next_index) on success, or (None, start) on
-    failure. The optional bracket argument may contain key, title
-    and/or pitch in any order.
-    """
-
-    i = start
-    assert src.startswith("\\audio", i)
-    i += len("\\audio")
-
-    n = len(src)
-
-    # Skip whitespace
-    while i < n and src[i].isspace():
-        i += 1
-
-    if i >= n or src[i] not in "[{":
-        return None, start
-
-    opts_raw: str | None = None
-    url: str | None = None
-
-    # Two supported syntaxes: {url}[opts] or [opts]{url}
-    if src[i] == "{":
-        # {url}[opts]
-        try:
-            url, i = _parse_braced_argument(src, i)
-        except ValueError:
-            return None, start
-
-        # Skip whitespace before optional [...]
-        j = i
-        while j < n and src[j].isspace():
-            j += 1
-        if j < n and src[j] == "[":
-            try:
-                opts_raw, i = _parse_optional_bracket_argument(src, j)
-            except ValueError:
-                # Treat as if there were no options
-                opts_raw = None
-    else:
-        # [opts]{url}
-        try:
-            opts_raw, i = _parse_optional_bracket_argument(src, i)
-        except ValueError:
-            return None, start
-
-        while i < n and src[i].isspace():
-            i += 1
-        if i >= n or src[i] != "{":
-            return None, start
-        try:
-            url, i = _parse_braced_argument(src, i)
-        except ValueError:
-            return None, start
-
-    if url is None:
-        return None, start
-
-    key: str | None = None
-    title: str | None = None
-    pitch: str | None = None
-    if opts_raw is not None:
-        kv = _parse_keyval_options(opts_raw)
-        key = kv.get("key") or None
-        title = kv.get("title") or None
-        pitch = kv.get("pitch") or None
-
-    # Normalise simple TeX constructs in option values
-    if key is not None:
-        key = _tex_to_plain_text_keylike(key)
-    if title is not None:
-        title = _tex_to_plain_text(title)
-    if pitch is not None:
-        pitch = _tex_to_plain_text_keylike(pitch)
-
-    normalised_url = _unescape_tex_url(url.strip())
-
-    return AudioLink(url=normalised_url, key=key, title=title, pitch=pitch), i
+def _audio_link(url: str, options: str | None) -> AudioLink:
+    """Normalize an already-read audio directive for metadata export."""
+    fields = option_values(options) if options else {}
+    return AudioLink(
+        url=_unescape_tex_url(url.strip()),
+        key=_tex_to_plain_text_keylike(fields["key"]) if fields.get("key") else None,
+        title=_tex_to_plain_text(fields["title"]) if fields.get("title") else None,
+        pitch=_tex_to_plain_text_keylike(fields["pitch"]) if fields.get("pitch") else None,
+    )
 
 
 def _collect_audio_links_from_block(raw_block: str) -> List[AudioLink]:
@@ -1433,21 +1122,15 @@ def _collect_audio_links_from_block(raw_block: str) -> List[AudioLink]:
 
     links: List[AudioLink] = []
     i = 0
-    n = len(raw_block)
-    while i < n:
-        idx = raw_block.find("\\audio", i)
-        if idx == -1:
-            break
-        # Make sure it's not e.g. \audiolink or similar
-        after = idx + len("\\audio")
-        if after < n and raw_block[after].isalpha():
-            i = after
+    while (command := next_command(raw_block, i)) is not None:
+        i = command.end()
+        if command["name"] != "audio":
             continue
-        link, i = _parse_audio_command(raw_block, idx)
-        if link is not None:
-            links.append(link)
-        else:
-            i = idx + len("\\audio")
+        try:
+            url, options, i = read_audio(raw_block, i)
+        except ValueError:
+            continue
+        links.append(_audio_link(url, options))
     return links
 
 
@@ -1896,8 +1579,8 @@ def _extract_translations_from_song_block(
         return []
 
 
-# Main walker
-# ===========
+# Source metadata and shipout facts
+# ================================
 
 
 def _relative_to_doc_root(path: Path, doc_root: Path) -> Path:
@@ -2000,7 +1683,24 @@ def _deduplicate_imported_id(imported_id: str, existing_ids: set[str]) -> str:
     return final_id
 
 
-def _parse_ulsbs_psv_file(psv_file: Path) -> Dict[str, Tuple[str, int, int | None]]:
+@dataclass(frozen=True, slots=True)
+class _Shipout:
+    """Compiled facts, separate from authored metadata and counter estimates."""
+
+    number: str
+    page: int
+    y_sp: int | None
+
+    def apply_to(self, song: SongInfo, paper: str | None) -> None:
+        """Overlay factual placement while keeping the existing export fields."""
+        song.number = self.number
+        song.page = self.page
+        song.page_y_sp = self.y_sp
+        if self.y_sp is not None and (height := _paper_height_bp(paper)) is not None:
+            song.page_y_pdf_bp = _page_y_sp_to_pdf_bp(self.y_sp, height)
+
+
+def _parse_ulsbs_psv_file(psv_file: Path) -> dict[str, _Shipout]:
     """Parse a .ulsbs.psv file containing song IDs, numbers, pages and optional y-positions.
 
     Supported non-comment line formats are:
@@ -2010,8 +1710,8 @@ def _parse_ulsbs_psv_file(psv_file: Path) -> Dict[str, Tuple[str, int, int | Non
 
     Lines whose first non-whitespace character is '#' are ignored.
 
-    Returns a mapping from (possibly de-duplicated) id to
-    (songnumber, page, y_pos_sp) where *y_pos_sp* is an integer TeX
+    Returns a mapping from (possibly de-duplicated) id to shipout records
+    where *y_sp* is an integer TeX
     scaled-point value or None when the file uses the older 4-field
     format.
 
@@ -2029,7 +1729,7 @@ def _parse_ulsbs_psv_file(psv_file: Path) -> Dict[str, Tuple[str, int, int | Non
     except UnicodeDecodeError as e:
         raise ValueError(f"PSV file is not valid UTF-8: {psv_file}") from e
 
-    id_to_nr_page: Dict[str, Tuple[str, int, int | None]] = {}
+    shipouts: dict[str, _Shipout] = {}
     seen_ids: set[str] = set()
 
     for lineno, line in enumerate(txt.splitlines(), start=1):
@@ -2087,9 +1787,9 @@ def _parse_ulsbs_psv_file(psv_file: Path) -> Dict[str, Tuple[str, int, int | Non
         # creating the .psv file, so this shouldn't really be needed here.
         # It is done just to be extra safe. :)
         final_id = _deduplicate_imported_id(imported_id, seen_ids)
-        id_to_nr_page[final_id] = (songnr, page, y_pos_sp)
+        shipouts[final_id] = _Shipout(songnr, page, y_pos_sp)
 
-    return id_to_nr_page
+    return shipouts
 
 
 def build_song_database(
@@ -2099,7 +1799,7 @@ def build_song_database(
     plain_lowercase_lyrics: bool = False,
     ulsbs_psv_file: Path | None = None,
     *,
-    source_reader: Callable[[Path, Path, Path | None], tuple[str, Path | None]] | None = None,
+    source_reader: SourceReader | None = None,
 ) -> SongbookData:
     """
     Parse processed_tex and all its inputs into a SongbookData class.
@@ -2123,7 +1823,8 @@ def build_song_database(
     - source_reader:
         Optional source-edit reader. It receives the selected spelling, resolved
         file, and inherited read-only route, and returns text and the route to
-        carry into nested includes. The default reader retains forgiving UTF-8.
+        carry into nested includes. Text should retain original newlines for
+        source offsets. The default reader retains forgiving UTF-8.
 
     Returns SongbookData (Complete chapter + song information for this document).
     """
@@ -2135,36 +1836,26 @@ def build_song_database(
     doc_root = processed_tex.parent
     search_paths = [p.resolve() if source_reader is None else p.absolute() for p in include_search_paths]
 
-    psv_id_to_nr_page: Dict[str, Tuple[str, int, int | None]] | None = None
-    if ulsbs_psv_file is not None:
-        psv_id_to_nr_page = _parse_ulsbs_psv_file(ulsbs_psv_file)
+    shipouts = _parse_ulsbs_psv_file(ulsbs_psv_file) if ulsbs_psv_file is not None else {}
 
     book_info = BookInfo()
     book_info.variant = variant
     chapters: List[ChapterInfo] = []
     songs_without_chapter: List[SongInfo] = []
-    visiting: set[Path] = set()
+    # Keep the paper in force at each occurrence, as in the source-only scan.
+    matched_shipouts: list[tuple[SongInfo, _Shipout, str | None]] = []
 
     seen_song_ids: set[str] = set()
     current_chapter: ChapterInfo | None = None
     current_songnum: int | None = None
-    current_song_in_progress: bool | None = None
     order_counter = 0
 
-    def add_song(
-        *,
-        title: str,
-        options: Dict[str, str],
-        tex_file: Path,
-        beginsong_line: int,
-        beginsong_start: int,
-        beginsong_header_end: int,
-        raw_block: str,
-    ) -> None:
+    def add_song(tex_file: Path, occurrence: SourceSong) -> SongInfo:
         """Extract and normalize a song block, then append it to the current collection."""
         nonlocal current_songnum, order_counter
 
-        raw_title = title.strip()
+        header = occurrence.header
+        raw_title = header.title.strip()
         # Split possible alternative titles on explicit TeX line breaks.
         parts = [p.strip() for p in re.split(r"\\\\", raw_title) if p.strip()]
         if parts:
@@ -2187,7 +1878,7 @@ def build_song_database(
         # accidental shorthands.
         _keylike_fields = {"key", "gk", "pitch"}
         normalised_options: Dict[str, str] = {}
-        for k, v in options.items():
+        for k, v in {item.key: item.value for item in header.fields}.items():
             if k.lower() in _keylike_fields:
                 normalised_options[k] = _tex_to_plain_text_keylike(v)
             else:
@@ -2199,18 +1890,9 @@ def build_song_database(
         if song_id is not None:
             song_id = _deduplicate_imported_id(song_id, seen_song_ids)
 
-        page: int | None = None
-        page_y_sp: int | None = None
-        page_y_pdf_bp: float | None = None
-        if psv_id_to_nr_page is not None and song_id is not None:
-            nr_page = psv_id_to_nr_page.get(song_id)
-            if nr_page is not None:
-                number, page, page_y_sp = nr_page
-                if page_y_sp is not None:
-                    height_bp = _paper_height_bp(book_info.paper)
-                    if height_bp is not None:
-                        page_y_pdf_bp = _page_y_sp_to_pdf_bp(page_y_sp, height_bp)
-
+        # Lyric normalization historically works on universal newlines. Keep
+        # that local to the body, not the source coordinates used for editing.
+        raw_block = occurrence.body.replace("\r\n", "\n").replace("\r", "\n")
         midi_compile_file_relative = _find_midi_in_song_block(raw_block, doc_root)
         audio_links = _collect_audio_links_from_block(raw_block)
         lyrics, lyrics_plain_lowercase = _extract_lyrics_from_song_block(
@@ -2234,323 +1916,60 @@ def build_song_database(
             chapter_title=current_chapter.title if current_chapter else None,
             chapter_slug=current_chapter.slug if current_chapter else None,
             id=song_id,
-            page=page,
-            page_y_sp=page_y_sp,
-            page_y_pdf_bp=page_y_pdf_bp,
             source_file_absolute=tex_file,
-            beginsong_line=beginsong_line,
-            beginsong_start=beginsong_start,
-            beginsong_header_end=beginsong_header_end,
+            beginsong_line=occurrence.line,
+            beginsong_start=header.start,
+            beginsong_header_end=header.end,
             alt_titles=alt_titles,
             audio_links=audio_links,
             lyrics=lyrics,
             lyrics_plain_lowercase=lyrics_plain_lowercase,
             translations=translations,
+            _source_header=header,
         )
 
         if current_chapter is None:
             songs_without_chapter.append(song)
         else:
             current_chapter.songs.append(song)
+        return song
 
-    def process_file(path: Path, *, via_link: Path | None = None) -> None:  # noqa: C901
-        """Collect metadata recursively from a TeX file, skipping cyclic include chains."""
-        nonlocal current_chapter, current_songnum, current_song_in_progress, order_counter
-
-        selected = path
-        path = path.resolve()
-        if path in visiting:
-            # Prevent infinite recursion on cyclic includes/documentclass chains,
-            # but allow the same file to be included multiple times in different
-            # places in the document tree.
-            return
-        visiting.add(path)
-
-        if source_reader is None:
+    for path, record in walk_book_source(
+        processed_tex, search_paths, _BOOK_COMMAND_TO_FIELD, source_reader=source_reader,
+    ):
+        if isinstance(record, SourceSong):
+            song = add_song(path, record)
+            if song.id is not None and (shipout := shipouts.get(song.id)) is not None:
+                matched_shipouts.append((song, shipout, book_info.paper))
+        elif record.name == "documentclass":
+            classname = record.arguments[0].strip()
+            if classname and book_info.document_class is None:
+                book_info.document_class = classname
+        elif record.name == "class_options":
+            for key, value in option_values(record.options or "").items():
+                if (field_name := _BOOK_OPTION_TO_FIELD.get(key)) is not None:
+                    _apply_book_field(book_info, field_name, value)
+        elif record.name == "book_macro":
+            macro, value = record.arguments
+            _apply_book_field(book_info, _BOOK_COMMAND_TO_FIELD[macro], value)
+        elif record.name == "chapter":
+            title = _tex_to_plain_text(record.arguments[0].strip())
+            current_chapter = ChapterInfo(
+                title=title, slug=slugify(title, default="chapter"),
+                source_file_relative=_relative_to_doc_root(path, doc_root),
+            )
+            chapters.append(current_chapter)
+        elif record.name == "setcounter":
             try:
-                src = path.read_text(encoding="utf-8")
-            except UnicodeDecodeError:
-                # Fallback with replacement to stay robust in read-only exports.
-                src = path.read_text(encoding="utf-8", errors="replace")
-        else:
-            src, via_link = source_reader(selected, path, via_link)
+                current_songnum = int(record.arguments[0].strip())
+            except ValueError:
+                current_songnum = None
+        elif record.name == "audio":
+            owner = current_chapter if current_chapter is not None else book_info
+            owner.audio_links.append(_audio_link(record.arguments[0], record.options))
 
-        i = 0
-        n = len(src)
-        while i < n:
-            ch = src[i]
-            if ch == "%":
-                backslashes = 0
-                j = i - 1
-                while j >= 0 and src[j] == "\\":
-                    backslashes += 1
-                    j -= 1
-                if backslashes % 2 == 0:
-                    newline = src.find("\n", i)
-                    i = newline + 1 if newline != -1 else n
-                    continue
-            if ch != "\\":
-                i += 1
-                continue
-
-            # \documentclass
-            # \\PassOptionsToClass{options}{class}
-            if src.startswith("\\PassOptionsToClass", i):
-                i += len("\\PassOptionsToClass")
-                while i < n and src[i].isspace():
-                    i += 1
-                if i >= n or src[i] != "{":
-                    continue
-                try:
-                    opts_raw, i = _parse_braced_argument(src, i)
-                except ValueError:
-                    continue
-                # Skip whitespace before class-name argument and parse it to
-                # advance the cursor, but we don't currently use it.
-                while i < n and src[i].isspace():
-                    i += 1
-                if i < n and src[i] == "{":
-                    try:
-                        _, i = _parse_braced_argument(src, i)
-                    except ValueError:
-                        pass
-                if opts_raw:
-                    for opt_key, opt_val in _parse_keyval_options(opts_raw).items():
-                        field_name = _BOOK_OPTION_TO_FIELD.get(opt_key)
-                        if field_name is not None:
-                            _apply_book_field(book_info, field_name, opt_val)
-                continue
-
-            # \\documentclass
-            if src.startswith("\\documentclass", i):
-                i += len("\\documentclass")
-                while i < n and src[i].isspace():
-                    i += 1
-                # Optional [key=val,...] options
-                opts_raw, i = _parse_optional_bracket_argument(src, i)
-                while i < n and src[i].isspace():
-                    i += 1
-                # Required {classname}
-                classname: str | None = None
-                if i < n and src[i] == "{":
-                    try:
-                        classname, i = _parse_braced_argument(src, i)
-                    except ValueError:
-                        classname = None
-                if classname:
-                    classname = classname.strip()
-                    # The first encountered document class is the most specific
-                    # one; keep it.
-                    if book_info.document_class is None:
-                        book_info.document_class = classname
-                    # Also process the corresponding .cls file recursively so
-                    # that any \renewcommand definitions it contains are seen.
-                    cls_path = _resolve_documentclass(classname, path, search_paths)
-                    if cls_path is not None:
-                        process_file(cls_path, via_link=via_link)
-                if opts_raw:
-                    for opt_key, opt_val in _parse_keyval_options(opts_raw).items():
-                        field_name = _BOOK_OPTION_TO_FIELD.get(opt_key)
-                        if field_name is not None:
-                            _apply_book_field(book_info, field_name, opt_val)
-                continue
-
-            # \renewcommand / \newcommand / \providecommand for known book macros
-            for cmd_macro in ("\\renewcommand", "\\newcommand", "\\providecommand"):
-                if src.startswith(cmd_macro, i):
-                    j = i + len(cmd_macro)
-                    while j < n and src[j].isspace():
-                        j += 1
-                    # Argument can be \macroname or {\macroname}
-                    macro_name: str | None = None
-                    if j < n and src[j] == "{":
-                        # {\macroname}
-                        if j + 1 < n and src[j + 1] == "\\":
-                            try:
-                                inner, j2 = _parse_braced_argument(src, j)
-                                macro_name = inner.strip().lstrip("\\")
-                                j = j2
-                            except ValueError:
-                                pass
-                    elif j < n and src[j] == "\\":
-                        # \macroname (unbraced)
-                        j += 1  # skip leading backslash
-                        name_start = j
-                        while j < n and src[j].isalpha():
-                            j += 1
-                        macro_name = src[name_start:j]
-                    if macro_name and macro_name in _BOOK_COMMAND_TO_FIELD:
-                        # Skip optional [nargs] or [nargs][default]
-                        while j < n and src[j].isspace():
-                            j += 1
-                        if j < n and src[j] == "[":
-                            _, j = _parse_optional_bracket_argument(src, j)
-                            while j < n and src[j].isspace():
-                                j += 1
-                            if j < n and src[j] == "[":
-                                _, j = _parse_optional_bracket_argument(src, j)
-                                while j < n and src[j].isspace():
-                                    j += 1
-                        # The replacement text
-                        if j < n and src[j] == "{":
-                            try:
-                                value, j = _parse_braced_argument(src, j)
-                                field_name = _BOOK_COMMAND_TO_FIELD[macro_name]
-                                _apply_book_field(book_info, field_name, value)
-                                i = j
-                            except ValueError:
-                                pass
-                    break  # matched one of the cmd_macros prefixes
-
-            # Try inputs/includes
-            if any(src.startswith(m, i) for m in _INPUT_MACROS):
-                if src.startswith("\\input", i):
-                    i += len("\\input")
-                else:
-                    i += len("\\include")
-
-                # Skip whitespace
-                while i < n and src[i].isspace():
-                    i += 1
-                if i >= n or src[i] != "{":
-                    continue
-                try:
-                    target, i = _parse_braced_argument(src, i)
-                except ValueError:
-                    continue
-                target_path = _resolve_include(target, path, search_paths)
-                if target_path is not None:
-                    process_file(target_path, via_link=via_link)
-                continue
-
-            # Chapters
-            if any(src.startswith(m, i) for m in _CHAPTER_MACROS):
-                if src.startswith("\\ulMainChapter", i):
-                    macro = "\\ulMainChapter"
-                elif src.startswith("\\ulSongChapter", i):
-                    macro = "\\ulSongChapter"
-                else:
-                    macro = "\\chapter"
-                i += len(macro)
-
-                # For ulMainChapter, the syntax is
-                #   \ulMainChapter[short]{long}{colorname}
-                # For chapter/songchapter we only care about the first {title}.
-
-                # Optional [..]
-                while i < n and src[i].isspace():
-                    i += 1
-                if i < n and src[i] == "[":
-                    _, i = _parse_optional_bracket_argument(src, i)
-                    while i < n and src[i].isspace():
-                        i += 1
-
-                if i >= n or src[i] != "{":
-                    continue
-                try:
-                    raw_title, i = _parse_braced_argument(src, i)
-                except ValueError:
-                    continue
-
-                display_title = _tex_to_plain_text(raw_title.strip())
-                slug = slugify(display_title, default="chapter")
-                source_file_relative = _relative_to_doc_root(path, doc_root)
-                chap = ChapterInfo(
-                    title=display_title,
-                    slug=slug,
-                    source_file_relative=source_file_relative,
-                )
-                chapters.append(chap)
-                current_chapter = chap
-                # Do *not* reset ulSongNumber; we follow whatever \setcounter does
-                continue
-
-            # ulSongNumber counter
-            if src.startswith("\\setcounter", i):
-                i += len("\\setcounter")
-                while i < n and src[i].isspace():
-                    i += 1
-                if i >= n or src[i] != "{":
-                    continue
-                try:
-                    counter_name, i2 = _parse_braced_argument(src, i)
-                except ValueError:
-                    i += 1
-                    continue
-                counter_name = counter_name.strip()
-                i = i2
-                while i < n and src[i].isspace():
-                    i += 1
-                if i >= n or src[i] != "{":
-                    continue
-                try:
-                    val_str, i = _parse_braced_argument(src, i)
-                except ValueError:
-                    continue
-                if counter_name == "ulSongNumber":
-                    try:
-                        current_songnum = int(val_str.strip())
-                    except ValueError:
-                        current_songnum = None
-                continue
-
-            # \audio outside a song block
-            if src.startswith("\\audio", i):
-                audio_link, i_after = _parse_audio_command(src, i)
-                if audio_link is not None:
-                    if current_song_in_progress is None:
-                        # Outside any song: attach to chapter or book
-                        if current_chapter is not None:
-                            current_chapter.audio_links.append(audio_link)
-                        else:
-                            book_info.audio_links.append(audio_link)
-                    # If inside a song block the link is collected via
-                    # _collect_audio_links_from_block after \endsong.
-                    i = i_after
-                    continue
-                i += 1
-                continue
-
-            # Songs
-            if src.startswith("\\beginsong", i):
-                song_start = i
-                try:
-                    title, options, i_after_header = _parse_beginsong_header(src, i)
-                except ValueError:
-                    i += len("\\beginsong")
-                    continue
-
-                # The outer scanner skips comments, but this search jumps over
-                # the body. Scan its tokens without rewriting source offsets.
-                end_idx = i_after_end = n
-                for token in _SONG_END_TOKENS.finditer(src, i_after_header):
-                    if token["terminator"] and (token.end() == n or not src[token.end()].isalpha()):
-                        end_idx, i_after_end = token.span()
-                        break
-                raw_block = src[song_start:end_idx]
-
-                current_song_in_progress = True
-                beginsong_line = src.count("\n", 0, song_start) + 1
-                add_song(
-                    title=title.strip(),
-                    options=options,
-                    tex_file=path,
-                    beginsong_line=beginsong_line,
-                    beginsong_start=song_start,
-                    beginsong_header_end=i_after_header,
-                    raw_block=raw_block,
-                )
-                current_song_in_progress = None
-
-                i = i_after_end
-                continue
-
-            # Default: skip this backslash and continue
-            i += 1
-
-        visiting.remove(path)
-
-    process_file(processed_tex)
+    for song, shipout, paper in matched_shipouts:
+        shipout.apply_to(song, paper)
 
     db_source_file_relative = _relative_to_doc_root(processed_tex, doc_root)
     creation_time = datetime.now(timezone.utc).isoformat()

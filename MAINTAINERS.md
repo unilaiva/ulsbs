@@ -45,6 +45,11 @@ Before distributing an engine change:
   no-write behavior in every mode, including `--write`. Installed semantic smoke
   is not full installed raw-score/TeX or release acceptance. Unsupported TeX forms
   remain diagnostics, not invitations to widen conversion heuristics.
+- For [book metadata source reading](ARCHITECTURE.md#book-metadata-source-reading),
+  run `test_songdb` and `test_source_edits`, then check compiler JSON against a
+  disposable book's shipout data and preview/apply a bookmeta ID edit. Keep the
+  shared reader literal and span-preserving; leave version-specific rules to
+  the migration tools and runtime facts to the compiled sidecar.
 - Keep corpus migration separate: manually review each main source's availability
   and root/profile `variants` selection, known scripts and consumer catalog IDs.
   `--config-file` reviews selected configs but never writes or follows their book
