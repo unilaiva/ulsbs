@@ -88,7 +88,8 @@
             \exp_args:Nx \IfFileExists {\l__ulsbs_score_filename_tl.pdf}
               {\hbox_set:Nn \l__ulsbs_score_alt_box
                 {\includegraphics{\l__ulsbs_score_filename_tl}}}
-              {\PackageWarning{ulsbs}{Missing~score~#1~system~#2~offset~#3;
+              {\ulsbs@warningcontext{ulsbs}
+               \PackageWarning{ulsbs}{Missing~score~#1~system~#2~offset~#3;
                  ~original~notation~substituted}}
           }
       }
@@ -118,7 +119,8 @@
           {\box_ht:N\l__ulsbs_score_alt_box+\box_dp:N\l__ulsbs_score_alt_box}
           -\dim_to_fp:n {\box_ht:N\l__ulsbs_score_base_box+\box_dp:N\l__ulsbs_score_base_box})}
       >{\dim_to_fp:n {1sp}}
-      {\PackageWarning{ulsbs}{Score~#1~system~#2~offset~#3~is~too~small;
+      {\ulsbs@warningcontext{ulsbs}
+       \PackageWarning{ulsbs}{Score~#1~system~#2~offset~#3~is~too~small;
          ~original~notation~substituted}
        \box_clear:N \l__ulsbs_score_alt_box}
     \box_if_empty:NTF \l__ulsbs_score_alt_box

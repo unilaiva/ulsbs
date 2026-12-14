@@ -13,6 +13,7 @@
 -- The paragraph callback resolves physical-line geometry; finish_verse applies
 -- stanza-wide minima, fits line extents and repairs glue in the caller's box.
 -- TeX retains ownership of that box and its nodes throughout both phases.
+-- Opt-in explanations use the same geometry for the TeX log and compiler report.
 
 local M = {}
 
@@ -496,7 +497,8 @@ function M.setup(a)
   -- Resolve each physical line once. Independent raised/lowered wrappers keep
   -- separate annotation baselines, but a horizontal overhang can still reach
   -- neighboring lyrics. Raw no-lyrics runs retain their authored placement.
-  local function align_line(line)
+  -- If reporting, return the strongest ink-driven lift on the line (in sp).
+  local function align_line(line, report)
     local groups, highest = {}, -math.huge
     local collect
     collect = function(n, id, x, y)
@@ -533,12 +535,14 @@ function M.setup(a)
         elseif width > 0 then lyrics[#lyrics + 1] = {x, x + width, y + n.height} end
       end
     end
+    local strongest
     for y, group in pairs(groups) do
       local nominal = y + group.baseline
       local target = nominal
+      local cause
       for _, entry in ipairs(group.rows) do
         if entry.limit and highest > -math.huge then
-          local function compare(left, right, bottom)
+          local function compare(left, right, bottom, kind)
             -- The tallest lyric anywhere on the line is an upper bound. Only
             -- material that fails this quick test needs horizontal intervals.
             if nominal + bottom - highest >= entry.limit then return end
@@ -547,8 +551,18 @@ function M.setup(a)
               walk_at(line, 0, 0, add_lyric)
             end
             for _, ink in ipairs(lyrics) do
-              if left < ink[2] and ink[1] < right and nominal + bottom - ink[3] < entry.limit then
-                target = math.max(target, ink[3] + entry.gap - bottom)
+              if left < ink[2] and ink[1] < right then
+                local clearance = nominal + bottom - ink[3]
+                if clearance < entry.limit then
+                  local required = ink[3] + entry.gap - bottom
+                  if required > target then
+                    target = required
+                    if report then
+                      cause = {kind = kind, x = math.max(left, ink[1]), clearance = clearance,
+                        limit = entry.limit, gap = entry.gap}
+                    end
+                  end
+                end
               end
             end
           end
@@ -560,17 +574,26 @@ function M.setup(a)
               if center then
                 local radius = node.has_attribute(n, a.note_radius)
                 local middle = x + width / 2
-                compare(middle - radius, middle + radius, baseline + center - radius)
+                compare(middle - radius, middle + radius, baseline + center - radius, 'melody_note')
               elseif drop or chord then
-                compare(x, x + width, baseline - (drop or n.depth))
+                compare(x, x + width, baseline - (drop or n.depth), drop and 'beat_mark' or 'chord')
               elseif n.list then walk_at(n, x, baseline, annotation_ink) end
             elseif (id == glyph or id == rule or id == vlist) and width > 0 then
               -- Includes visible custom note tags. Intentionally smashed
               -- alternates have zero dimensions and never reach this branch.
-              compare(x, x + width, baseline - n.depth)
+              compare(x, x + width, baseline - n.depth, 'annotation_ink')
             end
           end
           walk_at(entry.row, entry.x + entry.row.shift, 0, annotation_ink)
+        end
+      end
+      if cause then
+        -- Exclude ordinary alignment to the group's shared nominal baseline.
+        -- Break ties between wrapper groups by height, not Lua table order.
+        cause.lift, cause.baseline = math.ceil(target - nominal), y
+        if not strongest or cause.lift > strongest.lift
+          or (cause.lift == strongest.lift and y > strongest.baseline) then
+          strongest = cause
         end
       end
       for _, entry in ipairs(group.rows) do
@@ -585,6 +608,7 @@ function M.setup(a)
         end
       end
     end
+    return strongest
   end
 
   -- Collect effective-original geometry relative to the physical-line baseline.
@@ -833,18 +857,94 @@ function M.setup(a)
     if prefix then
       for line in node.traverse_id(hlist, first_line.next) do copy_repeat_prefix(line, prefix, x) end
     end
+    local report = token.get_macro('ulsbs@verse@reportmusiclayout') == '1'
     for line in node.traverse_id(hlist, head) do
       node.set_attribute(line, a.config, find_attribute(line.list, a.config)
         or node.has_attribute(line, a.config) or M.capture_config())
-      align_line(line)
+      local lift = align_line(line, report)
       local info = inspect_line(line)
       property(line).ulsbs_music = {baseline = skip_spec(tex.skip.baselineskip),
         lineskip = skip_spec(tex.skip.lineskip), limit = tex.dimen.lineskiplimit,
-        level = info.level, references = info.refs, geometry = info}
+        level = info.level, references = info.refs, geometry = info, layout_lift = lift}
       adjust_line(line, info)
     end
     return head
   end, 'ulsbs-measure-reach')
+
+  local layout_path = os.getenv('ULSBS_MUSIC_LAYOUT_FILE')
+  local escape_json
+  local kind_labels = {melody_note = 'a melody note', beat_mark = 'a beat mark',
+    chord = 'a chord', annotation_ink = 'annotation ink'}
+  local spacing_labels = {minimum_ink_gap = 'minimum ink gap',
+    baseline_to_top = 'baseline-to-top gap', font_lineskip = 'font lineskip'}
+
+  -- Report retained evidence in physical line order, including wrapped lines.
+  -- Song serial/ID and stanza ordinal are supplied by the source lifecycle;
+  -- LuaTeX's current input line cannot locate an individual retained annotation.
+  function M.report_verse_layout(box_id, song_serial, song_id, stanza)
+    local line_number = 0
+    local sp_per_pt = 65536
+    local id = song_id == '' and '' or string.format(' (id %q)', song_id)
+    local records, json_id
+    local function add_record(format, ...)
+      if not layout_path then return end
+      if not records then
+        escape_json = escape_json or dofile(kpse.find_file('ulsbs-json-escape.lua', 'tex'))
+        json_id = song_id == '' and 'null' or ('"' .. escape_json(song_id) .. '"')
+        records = {}
+      end
+      records[#records + 1] = string.format(format, song_serial, json_id, stanza, ...)
+    end
+    for line in node.traverse_id(hlist, tex.box[box_id].list) do
+      local data = (node.getproperty(line) or {}).ulsbs_music
+      if data then
+        line_number = line_number + 1
+        local lift = data.layout_lift
+        if lift then
+          local x, amount = lift.x / sp_per_pt, lift.lift / sp_per_pt
+          local clearance, limit, gap = lift.clearance / sp_per_pt, lift.limit / sp_per_pt, lift.gap / sp_per_pt
+          texio.write_nl('log', string.format(
+            'Info: ULSBS music layout: song %d%s, stanza %d, line %d\n'
+              .. '  Lifted by %.5fpt for %s near x=%.2fpt.\n'
+              .. '  Nominal gap %.5fpt; threshold %.5fpt; fallback gap %.5fpt.\n',
+            song_serial, id, stanza, line_number, amount, kind_labels[lift.kind], x, clearance, limit, gap))
+          add_record('{"song_number":%d,"song_id":%s,"stanza":%d,"line":%d,"annotation":"%s",'
+              .. '"overlap_x_pt":%.5f,"lift_pt":%.5f,"nominal_gap_pt":%.5f,'
+              .. '"threshold_pt":%.5f,"fallback_gap_pt":%.5f}\n',
+            line_number, lift.kind, x, amount, clearance, limit, gap)
+        end
+        local spacing = data.layout_spacing
+        if spacing then
+          local nominal, chosen = data.baseline.width / sp_per_pt, spacing.chosen / sp_per_pt
+          local depth, height = spacing.previous_depth / sp_per_pt, spacing.next_height / sp_per_pt
+          texio.write_nl('log', string.format(
+            'Info: ULSBS interline spacing: song %d%s, stanza %d, lines %d to %d\n'
+              .. '  Baseline distance %.5fpt (nominal %.5fpt): %s.\n'
+              .. '  Previous depth %.5fpt; next height %.5fpt.\n',
+            song_serial, id, stanza, line_number - 1, line_number, chosen, nominal,
+            spacing_labels[spacing.reason], depth, height))
+          add_record('{"kind":"interline_spacing","song_number":%d,"song_id":%s,"stanza":%d,'
+              .. '"previous_line":%d,"line":%d,"nominal_baseline_pt":%.5f,"chosen_baseline_pt":%.5f,'
+              .. '"previous_depth_pt":%.5f,"next_height_pt":%.5f,"reason":"%s"}\n',
+            line_number - 1, line_number, nominal, chosen, depth, height, spacing.reason)
+        end
+      end
+    end
+    -- One append per affected stanza keeps completed evidence available if a
+    -- later stanza fails. The compiler provides a fresh path for each pass.
+    if records then
+      local file, err = io.open(layout_path, 'ab')
+      if file then
+        local _, write_error = file:write(table.concat(records))
+        local _, close_error = file:close()
+        err = write_error or close_error
+      end
+      if err then
+        texio.write_nl('log', 'Info: Could not write ULSBS music layout records: ' .. err .. '\n')
+        layout_path = nil -- The human-readable entries remain available in the TeX log.
+      end
+    end
+  end
 
   -- Stanza phase: find a shared chord minimum (actual chords outrank nominal
   -- note anchors), fit marked lines, and repair baseline glue.
@@ -885,7 +985,8 @@ function M.setup(a)
     end
     -- Revisit only baseline/lineskip glue between retained lines; unrelated glue
     -- and intervening boxes retain their own layout semantics.
-    local previous_depth, pending
+    local report = token.get_macro('ulsbs@verse@reportmusiclayout') == '1'
+    local previous_depth, pending, previous_lyric
     for n in node.traverse(box.list) do
       if n.id == glue and (n.subtype == glue_types.baselineskip or n.subtype == glue_types.lineskip) then
         pending = n
@@ -909,12 +1010,27 @@ function M.setup(a)
               minimum_gap = math.max(minimum_gap, config.topgap - previous_depth)
             end
             -- Keep finite shrink above both clearance floors.
+            local floor_wins = previous_lyric and minimum_gap > width
             width = math.max(width, minimum_gap)
             pending.width, pending.stretch, pending.stretch_order = width, spec.stretch, spec.stretch_order
             pending.shrink = spec.shrink_order == 0 and math.min(spec.shrink, width - minimum_gap) or 0
             pending.shrink_order = 0
+            if previous_lyric then
+              local chosen = previous_depth + width + n.height
+              if chosen > data.baseline.width then
+                -- A tie keeps the candidate already selected: the ink floor
+                -- over an equal top floor, and font lineskip over an equal floor.
+                local reason = 'font_lineskip'
+                if floor_wins then
+                  reason = minimum_gap > config.linegap and 'baseline_to_top' or 'minimum_ink_gap'
+                end
+                data.layout_spacing = {chosen = chosen, previous_depth = previous_depth,
+                  next_height = n.height, reason = reason}
+              end
+            end
           end
         end
+        previous_lyric = report and n.id == hlist and data ~= nil
         previous_depth, pending = n.depth, nil
       end
     end

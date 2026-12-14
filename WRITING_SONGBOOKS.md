@@ -1537,6 +1537,43 @@ and fully hidden annotations reserve no phantom width or height. Visible pitches
 and authored offsets still get their required clearance. Replay stays synchronized
 across local visibility changes. Recheck pagination after changing visible features.
 
+#### Explain why an annotation row moved
+
+If an annotation row sits higher than expected or two lyric lines are farther
+apart than expected, put
+`\ulMusicLayoutDiagnostics{true}` before the stanza (or in the preamble for the
+whole book). The setting is off by default and respects TeX groups; use
+`\ulMusicLayoutDiagnostics{false}` to turn it off again before another stanza.
+`ulsbs-compile` can override all source settings with
+`--music-layout-diagnostics`, `--no-music-layout-diagnostics`, or the
+`music-layout-diagnostics` boolean in the project configuration or profile.
+With `ulsbs-compile`, look for `music_layout` in the edition's
+`result/diagnostics/<book-basename>_DIAGNOSTICS.json`. These entries come from
+the final typesetting pass and are retained without `--keep-temp`. For a direct
+LuaLaTeX build, or if you kept the full logs, search the TeX log for
+`Info: ULSBS music layout:` or `Info: ULSBS interline spacing:`.
+
+Each entry identifies the song by its source-order number and, when available,
+its ID. Stanzas are counted from the start of the song, including unnumbered
+stanzas. Lines are counted within the stanza as rendered, so a wrap counts as
+another line. The report can include songs processed but not printed by song
+selection. It does not guess the source file or line number.
+
+An annotation entry shows which kind of annotation required the largest lift on that
+line and roughly where its ink overlaps the lyric, in points from the left edge
+of the line box. A negative nominal gap means the ink would have overlapped
+before lifting. When the nominal gap is below the threshold, the engine can
+lift the row to reach the fallback gap. For instance, a low melody note over a
+tall lyric may look better with the note in a higher lane or its authored offset
+adjusted.
+
+An interline entry (`kind: interline_spacing` in JSON) explains why two
+consecutive rendered lyric lines ended up farther apart than their nominal
+baseline distance. It shows the chosen distance before any page stretching
+and the rule that won: minimum ink gap, minimum baseline-to-top gap, or the
+font's fallback line skip. The report does not change layout, pagination,
+warnings, or spacing advisories.
+
 #### Lane-aware annotation spacing
 
 By default, a chord label can extend over later syllables of the same word

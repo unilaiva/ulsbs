@@ -217,7 +217,8 @@
                   {
                     \int_compare:nNnT {\l_tmpa_tl} = {0}
                       {
-                        \msg_warning:nnxx {ulsbs-selection}{duplicate}
+                         \ulsbs@warningcontext{ulsbs-selection}
+                         \msg_warning:nnxx {ulsbs-selection}{duplicate}
                           {\bool_if:NTF \g__ulsbs_song_selection_by_id_bool {ID}{number}}
                           {\l__ulsbs_song_selection_key_tl}
                         \prop_gput:NVn \g__ulsbs_song_selection_matches_prop
@@ -616,7 +617,8 @@
     \dim_compare:nNnT {\ulSongNumberWidth}>{0pt}
       {\dim_sub:Nn \l__ulsbs_song_title_width_dim {\ulSongNumberWidth+2\fboxsep+3pt}}
     \dim_compare:nNnF {\l__ulsbs_song_title_width_dim}>{0pt}
-      {\msg_warning:nn {ulsbs-song}{heading-width}
+      {\ulsbs@warningcontext{ulsbs-song}
+       \msg_warning:nn {ulsbs-song}{heading-width}
        \dim_set:Nn \l__ulsbs_song_title_width_dim {1pt}}
     \vbox_set:Nn \l__ulsbs_song_prelude_box
       {
@@ -636,7 +638,8 @@
               {\dim_sub:Nn \l__ulsbs_song_title_available_dim
                  {\l__ulsbs_song_badge_width_dim+.5em}
                \dim_compare:nNnF {\l__ulsbs_song_title_available_dim}>{0pt}
-                 {\msg_warning:nn {ulsbs-song}{badge-width}
+                 {\ulsbs@warningcontext{ulsbs-song}
+                  \msg_warning:nn {ulsbs-song}{badge-width}
                   \dim_set:Nn \l__ulsbs_song_title_available_dim {1pt}}}
           \fi
           \vbox_set_top:Nn \l__ulsbs_song_titles_box

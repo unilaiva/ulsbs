@@ -531,6 +531,13 @@ function registerCompletionProvider(vscode, context) {
               isAllowed: () => true
             },
             {
+              name: "ulMusicLayoutDiagnostics",
+              title: "Music layout diagnostics (ULSBS)",
+              doc: "Set `true` before a stanza or in the preamble to explain annotation lifts and extra lyric spacing. Does not change layout.",
+              snippet: "ulMusicLayoutDiagnostics{${1|true,false|}}",
+              isAllowed: (ctx) => !ctx.inVerse && !ctx.inTranslation
+            },
+            {
               name: "ulSpace",
               title: "Explicit lyric space (ULSBS)",
               doc: "Insert a breakable lyric space, including between adjacent measure bars. Use `\\ulSpace*` to center a continuation hyphen within a word. An optional multiplier such as `[1.5]` scales the space.",

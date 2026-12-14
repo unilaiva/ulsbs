@@ -376,8 +376,9 @@ when a summary needs explanation.
 
 The final summary identifies warned jobs, failures, blocked companions, and
 intentionally skipped outputs. Per-job `<book-basename>_DIAGNOSTICS.json` reports
-remain under `result/diagnostics/`, with separate warning and advisory lists, even
-when temporary files are cleaned. Paths use host locations, including in container
+remain under `result/diagnostics/`, even when temporary files are cleaned. They
+keep warnings, spacing advisories, and [opt-in music layout explanations](WRITING_SONGBOOKS.md#explain-why-an-annotation-row-moved)
+in separate lists. Paths use host locations, including in container
 builds. TeX error links can refer to staged/generated files rather than the
 original source. By default each successful job's temp directory is removed as
 soon as its outputs are complete, even if another job fails. Failed, blocked,
@@ -386,6 +387,19 @@ reruns. Use `--keep-temp` to also retain successful jobs' full logs and build
 files. A later compiler invocation normally starts with a clean temp directory.
 See [diagnostic details](ARCHITECTURE.md#build-diagnostics) for classification
 and reporting contracts.
+
+Use `--music-layout-diagnostics` to explain annotation lifts and extra lyric line spacing for a build
+without editing source, or `--no-music-layout-diagnostics` to suppress the reports.
+For recurring builds, set `music-layout-diagnostics = true` in a `dev` profile or
+`false` in a `prod` profile. A CLI flag overrides the profile; if neither the
+CLI nor the resolved TOML configuration sets it, source settings decide.
+The `music_layout` array is retained even with `--no-json` (which disables
+songbook metadata, not build reports).
+
+Warnings with a known song include `song_id`. Where the compiler can verify an
+original TeX location using an existing SyncTeX map, `source_file` and
+`source_line` give the editable location; `file` and `line` keep the tool's
+location. Unknown fields are omitted rather than inferred from the log.
 
 A failed job does not abort independent jobs. A multikey companion whose ordinary
 edition failed is blocked from publication. Any failure or dependency block

@@ -989,6 +989,19 @@ baseline groups; vertical boxes and raw no-lyrics runs retain their placement.
 `\ilsl` stacks instead contribute their manually configured TeX clearance.
 The stanza pass reuses the resolved geometry without inspecting it again.
 
+Music layout diagnostics snapshot the scoped switch at stanza entry unless the
+compiler supplies an explicit on/off override. The compiler resolves CLI and
+TOML settings normally and passes the result privately to LuaLaTeX, without
+rewriting source; an unset override leaves scoped source settings in control.
+The paragraph callback records the overlap that drove the largest positive lift
+above its group's shared nominal baseline, not the lift due to baseline alignment
+alone. It uses the geometry pass's existing comparisons. The stanza glue repair
+also records the winning spacing rule when it increases the natural baseline
+distance between consecutive lyric lines. Before unpacking the finished stanza
+box, the reporter numbers the retained paragraph lines and logs
+that evidence with the song serial, available ID, and stanza ordinal from the
+TeX lifecycle. Reporting neither changes retained nodes nor runs at shipout.
+
 `\ulMelodySize` selects the font size for both neutral note slots and rendered
 circles. `\ulMelodySymbolStyle` and tag hooks are drawing-only; they are not called
 for measurement or hidden pitches. Shared sizing keeps hidden voices, rests and
@@ -1363,14 +1376,45 @@ resource and cleanup advisories recorded by the run-level UI remain independent
 of both per-job classifications and their totals.
 
 Per-job `<book-basename>_DIAGNOSTICS.json` reports retain the existing warning-only
-`warnings` array and separate `advisories` array. Existing keys and status/error
-fields are unchanged. Records add `phase`, `tool`, `file`, `line` and `column`
-(null when unknown); paths under the project root are translated to host paths.
+`warnings` array and separate `advisories` array. Each entry includes `source`,
+`category`, `message`, and `occurrences`; other fields such as `phase`, `tool`,
+and source locations are omitted when unknown. Paths under the project root
+are translated to host paths. ULSBS warning sites emit explicit
+context beside their own warnings; generic warnings and advisories do not
+inherit song context. `file` and `line` record the tool's location, and the
+optional `source_file` and `source_line` identify the verified original line
+at the warning site, not necessarily the token that caused the problem. The
+collector reuses the map already requested for SyncTeX, rejecting approximate
+snippet anchors and checking the entire mapped line. It neither requests
+additional maps nor guesses the file from TeX's input stack in the log.
 The failed invocation's source location and excerpt are extracted once before
 rendering, preserving the existing clickable TeX error link and deduplication.
 Reports remain under `result/diagnostics/` after successful temporary-directory
 cleanup; a recorded log path still identifies the original invocation, but the
 file itself requires `--keep-temp` for successful jobs.
+
+The separate `music_layout` array contains annotation lifts and interline spacing, in stanza
+and physical-line order, from the latest full LuaLaTeX invocation of that job.
+It is empty if that invocation produced none or no full invocation ran. Each
+record has `song_number` (one-based source order), `song_id` (null if absent),
+`stanza`, and `line` (one-based rendered line within the stanza). Annotation
+lift records have `annotation` (`melody_note`, `beat_mark`, `chord`, or
+`annotation_ink`). The fields
+`overlap_x_pt`, `lift_pt`, `nominal_gap_pt`, `threshold_pt`, and `fallback_gap_pt`
+are in TeX points. Records with `kind: interline_spacing` also identify
+`previous_line` and the winning `reason` (`minimum_ink_gap`, `baseline_to_top`,
+or `font_lineskip`). `nominal_baseline_pt` and `chosen_baseline_pt` give the
+baseline distances before page stretching; `previous_depth_pt` and
+`next_height_pt` give the adjacent box dimensions. No source line or warning
+severity is inferred for layout records.
+
+Because TeX can wrap the human-readable log, the compiler supplies a fresh
+private JSON-lines path for each full pass. The stanza reporter appends there
+only when it has opted-in records; direct LuaLaTeX and compiler draft passes
+still produce only the human-readable log. The collector reads the sidecar of
+the selected pass once, before retirement, and retains complete records even
+if the pass failed. A missing file or malformed line is not a build error.
+These records do not enter terminal warning/advisory reporting or totals.
 
 Recognition of warning headers is distinct from message categorization: unfamiliar
 messages matching supported TeX or generic tool-header patterns are retained

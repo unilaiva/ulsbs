@@ -206,6 +206,7 @@ Use Tab to move between a snippet's editable fields.
 | `ulMelodyPrimaryPosition`, `ulMelodySecondaryPosition`, `ulMelodyStyleMapping` | Scoped melody-placement/style commands |
 | `ulMelodyAccidentalFit` | Set `false` to opt out of default accidental fitting for four circled melody notes |
 | `ulLaneAwareAnnotationSpacing` | Set `false` to opt out of default lane-aware annotation spacing |
+| `ulMusicLayoutDiagnostics` | Set `true` before a stanza or in the preamble to explain annotation lifts and extra lyric spacing |
 | `ulSpace`, `ulSpace*` | Insert a breakable lyric space (including between measure bars), or center a continuation hyphen within a word; both accept an optional multiplier |
 | `ulTagFile` | Preamble-only tag filename setter with its required argument |
 | `ulNewIndex`, `ulNewAuthorIndex`, `ulNewTagIndex` | Title/author/tag index declaration with identifier and filename-stem arguments |

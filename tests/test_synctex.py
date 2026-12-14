@@ -7,6 +7,7 @@ from contextlib import redirect_stderr
 import gzip
 import importlib.metadata
 import io
+import json
 import os
 from pathlib import Path
 import re
@@ -19,7 +20,7 @@ import unittest
 
 from ulsbs.cli import build_arg_parser
 from ulsbs.config import build_config
-from ulsbs.synctex import _rewrite
+from ulsbs.synctex import MAP_NAME, _rewrite, map_diagnostic_sources
 from ulsbs.ui import UI
 
 
@@ -61,6 +62,26 @@ class SyncTeXConfigTests(unittest.TestCase):
 
 
 class SyncTeXRewriteTests(unittest.TestCase):
+    def test_diagnostics_only_accept_verified_copied_lines(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        original = root / "book.lytex"
+        original.write_text("Valid warning\nSnippet anchor\nAuthored text\n", encoding="utf-8")
+        compile_dir = root / "build"
+        staged_dir = compile_dir / "_lp-source"
+        staged_dir.mkdir(parents=True)
+        staged = staged_dir / "book.lytex"
+        staged.write_text("Compiler preamble\n" + original.read_text(encoding="utf-8"), encoding="utf-8")
+        generated = compile_dir / "book.tex"
+        generated.write_text("Compiler preamble\nValid warning\nSnippet anchor\nModified text\n", encoding="utf-8")
+        source_map = staged_dir / MAP_NAME
+        source_map.write_text(json.dumps({str(compile_dir / "_lp/book.tex"): [str(staged), [1, 2, -3, 4]]}),
+                              encoding="utf-8")
+        locations = [(generated, line) for line in range(1, 6)] + [(None, 2)]
+        self.assertEqual(map_diagnostic_sources(locations, compile_dir, staged, original),
+                         {(generated, 2): (original, 1)})
+        source_map.unlink()
+        self.assertEqual(map_diagnostic_sources(locations, compile_dir, staged, original), {})
+
     def test_reopened_sources_share_tag_and_form_and_geometry_are_preserved(self):
         work = Path("/container/build")
         project = Path("/container")
@@ -120,7 +141,7 @@ MainDocumentAnchor\par
 \input{content/second.tex}
 """,
             "content/song.tex": r"""% !TeX root = ../book.tex
-\beginsong{First Song}[id={first},key={C}]
+\beginsong{First Song}[id={first},key={C \& G}]
 \beginverse+
 |\[C]FirstLyricAnchor
 |\[<C D;E F>G7]MelodyLyricAnchor
@@ -160,7 +181,18 @@ MainDocumentAnchor\par
             self.assertEqual(process.returncode, 0, output)
             return output
 
+        def key_warning():
+            path = root / "result/diagnostics/book_DIAGNOSTICS.json"
+            report = json.loads(path.read_text(encoding="utf-8"))
+            return next(item for item in report["warnings"] if "unsupported key" in item["message"])
+
         run([*argv, "--quick", book])
+        warning = key_warning()
+        build_log = Path(warning["log"]).read_text(encoding="utf-8")
+        self.assertEqual(warning["song_id"], "first", "\n".join(
+            line for line in build_log.splitlines() if "warning-context" in line or "unsupported key" in line))
+        self.assertEqual((warning["source_file"], warning["source_line"]), (str(root / "content/song.tex"), 2))
+        self.assertEqual(warning["occurrences"], 1)
         data = gzip.decompress(sidecar.read_bytes()).decode("utf-8")
         for name, lines in {"book.tex": (3,), "content/song.tex": (4, 5, 13),
                             "content/second.tex": (4,)}.items():
@@ -189,6 +221,10 @@ MainDocumentAnchor\par
         uncompressed = pdf.with_suffix(".synctex")
         uncompressed.write_text("stale", encoding="utf-8")
         run([*argv, "--quick", "--no-synctex", book])
+        warning = key_warning()
+        self.assertEqual(warning["song_id"], "first")
+        self.assertNotIn("source_file", warning)
+        self.assertNotIn("source_line", warning)
         self.assertTrue(pdf.is_file())
         self.assertFalse(sidecar.exists())
         self.assertFalse(uncompressed.exists())

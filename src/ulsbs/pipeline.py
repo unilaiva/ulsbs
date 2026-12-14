@@ -32,7 +32,7 @@ import time
 import traceback
 from collections import deque
 from contextlib import ExitStack, nullcontext
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, List
 from fnmatch import fnmatch
@@ -47,7 +47,7 @@ from .constants import (
 )
 from .engine_assets import EngineAssets
 from .diagnostics import (
-    Diagnostic, ErrorEvidence, JobDiagnostics, ToolLog, advisory_count, capture_library_warnings,
+    Diagnostic, ErrorEvidence, JobDiagnostics, LayoutRecord, ToolLog, advisory_count, capture_library_warnings,
     dispatch_library_warnings, host_text, read_error_evidence, warning_count,
 )
 from .jobs import Job, build_job_basename
@@ -110,6 +110,7 @@ class CompileError(RuntimeError):
         super().__init__(message)
         self.log_path = log_path
         self.diagnostics: tuple[Diagnostic, ...] = ()
+        self.music_layout: tuple[LayoutRecord, ...] = ()
         self.evidence: ErrorEvidence | None = None
 
 
@@ -127,6 +128,7 @@ class CompilationResult:
     next_step: int
     diagnostics: tuple[Diagnostic, ...] = ()
     timings: Timings | None = field(default=None, compare=False, repr=False)
+    music_layout: tuple[LayoutRecord, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -192,6 +194,7 @@ class PackagingResult:
     diagnostics: tuple[Diagnostic, ...] = ()
     skipped: bool = False
     metadata: tuple[Path, Path] | None = None
+    music_layout: tuple[LayoutRecord, ...] = ()
 
 
 def _output_block(ui):
@@ -219,23 +222,33 @@ def _failure_evidence(cfg: Config, job: Job, error: Exception) -> ErrorEvidence 
     return evidence
 
 
-def write_diagnostic_report(cfg, job, diagnostics, status, *, error=None):
+def write_diagnostic_report(cfg, job, diagnostics, status, *, music_layout=(), error=None):
     """Retain compact diagnostics even when successful temp directories are cleaned."""
     path = cfg.runtime.project_paths.result_dir / job.edition.diagnostics
     ensure_dir(path.parent)
     data = {
         "book": str(_host_path(job.doc_tex_abs, cfg)), "variant": job.variant,
         "edition": job.edition.kind, "status": status,
+        "music_layout": [asdict(item) for item in music_layout],
     }
     for severity, key in (("warning", "warnings"), ("advisory", "advisories")):
-        data[key] = [{"source": item.source, "category": item.category,
-                      "message": host_text(item.message, cfg), "occurrences": item.occurrences,
-                      "affected_count": item.affected_count,
-                      "log": str(_host_path(item.log_path, cfg)) if item.log_path else None,
-                      "phase": item.phase, "tool": item.tool,
-                      "file": str(_host_path(item.file, cfg)) if item.file else None,
-                      "line": item.line, "column": item.column}
-                     for item in diagnostics if item.severity == severity]
+        entries = []
+        for item in diagnostics:
+            if item.severity != severity:
+                continue
+            entry = {
+                "source": item.source, "category": item.category,
+                "message": host_text(item.message, cfg), "occurrences": item.occurrences,
+                "affected_count": item.affected_count,
+                "log": str(_host_path(item.log_path, cfg)) if item.log_path else None,
+                "phase": item.phase, "tool": item.tool,
+                "file": str(_host_path(item.file, cfg)) if item.file else None,
+                "line": item.line, "column": item.column, "song_id": item.song_id,
+                "source_file": str(_host_path(item.source_file, cfg)) if item.source_file else None,
+                "source_line": item.source_line,
+            }
+            entries.append({name: value for name, value in entry.items() if value is not None})
+        data[key] = entries
     if error is not None:
         log_path = getattr(error, "log_path", None)
         detail = {"message": host_text(str(error), cfg),
@@ -668,8 +681,30 @@ def step_lualatex_pass(
     (cwd / f"{basename}.ulsbs-multikey.json").unlink(missing_ok=True)
     txt_doc = ui.fmt_doc(job)
     log_path = cwd / f"{step:02d}_lualatex-pass{pass_no}.log"
+    pass_env = env.copy()
+    pass_env.pop("ULSBS_INTERNAL_WARNING_CONTEXT", None)
+    # Pass a private override, not a source assignment that can be changed later.
+    override_key = "ULSBS_INTERNAL_MUSIC_LAYOUT_DIAGNOSTICS"
+    if cfg.music_layout_diagnostics is None:
+        pass_env.pop(override_key, None)
+    else:
+        pass_env[override_key] = "1" if cfg.music_layout_diagnostics else "0"
+    # Only full passes write structured records, and each starts fresh.
+    pass_env.pop("ULSBS_MUSIC_LAYOUT_FILE", None)
     if diagnostics is not None:
-        diagnostics.track(ToolLog(log_path, "TeX", "draft" if draftmode else "typeset", "lualatex", cwd))
+        pass_env["ULSBS_INTERNAL_WARNING_CONTEXT"] = "1"
+        layout_path = None
+        if not draftmode:
+            candidate = log_path.with_suffix(".music-layout.jsonl")
+            try:
+                candidate.unlink(missing_ok=True)
+            except OSError:
+                pass  # Do not read stale records or block the build over optional diagnostics.
+            else:
+                layout_path = candidate
+                pass_env["ULSBS_MUSIC_LAYOUT_FILE"] = layout_path.name
+        diagnostics.track(ToolLog(log_path, "TeX", "draft" if draftmode else "typeset", "lualatex", cwd,
+                                  music_layout_path=layout_path))
     label = f"lualatex (pass {pass_no})"
     ui.exec_line(f"{txt_doc} {ui.fmt_step(step)} {label}")
     args = [
@@ -688,7 +723,7 @@ def step_lualatex_pass(
     started = time.perf_counter()
     try:
         with measure(f"lualatex.pass{pass_no}"):
-            run_cmd(args, cwd=cwd, stdout_path=log_path, stderr_to_stdout=True, check=True, env=env)
+            run_cmd(args, cwd=cwd, stdout_path=log_path, stderr_to_stdout=True, check=True, env=pass_env)
     except Exception:
         raise CompileError(f"Compilation error running {label}!", log_path) from None
 
@@ -1555,6 +1590,7 @@ def _compile_one_job(ui, assets, cfg, job, staged: list[JobRecord],
     cwd = job.compile_dir
     prepare_compile_dir(ui=ui, assets=assets, cfg=cfg, job=job)
     input_tex = make_variant_tex(job, cfg)
+    diagnostics.tex_sources = (cwd, cwd / "_lp-source" / input_tex.name, job.doc_tex_abs)
     env, lp_include_args, db_include_paths = build_include_paths(cfg=cfg, job=job)
     score_layers = job.multikey and cfg.multikey_books and cfg.multikey_lilypond_scores
     if score_layers:
@@ -1747,7 +1783,7 @@ def compile_one_job(ui: UI, assets: EngineAssets, cfg: Config, job: Job,
         try:
             _commit_job_output(inventory, staged, result)
         except CompileError as error:
-            write_diagnostic_report(cfg, job, result.diagnostics, "failed", error=error)
+            write_diagnostic_report(cfg, job, result.diagnostics, "failed", music_layout=result.music_layout, error=error)
             raise
         _report_committed_job(ui, cfg, job, result.diagnostics, result.timings)
     return result
@@ -1820,7 +1856,9 @@ def _advance_compilation(ui, assets, cfg, job, staged, *, defer_scores=False, su
                     _failure_evidence(cfg, job, failure)
                     lease_scope.close()
                     failure.diagnostics = tuple(diagnostics.records)
-                    write_diagnostic_report(cfg, job, failure.diagnostics, "failed", error=failure)
+                    failure.music_layout = diagnostics.music_layout
+                    write_diagnostic_report(cfg, job, failure.diagnostics, "failed",
+                                            music_layout=failure.music_layout, error=failure)
                     if failure is error:
                         raise
                     raise failure from error
@@ -1829,10 +1867,10 @@ def _advance_compilation(ui, assets, cfg, job, staged, *, defer_scores=False, su
                     lease_scope.close()
                     assert isinstance(result, CompilationResult)
                     result = replace(result, diagnostics=tuple(diagnostics.records), timings=timings,
-                                     warning_count=warning_count(diagnostics.records))
+                                     warning_count=warning_count(diagnostics.records), music_layout=diagnostics.music_layout)
                     status = "compiled" if job.multikey else "success"
                     if not job.multikey:
-                        write_diagnostic_report(cfg, job, result.diagnostics, "success")
+                        write_diagnostic_report(cfg, job, result.diagnostics, "success", music_layout=result.music_layout)
                     return result
         finally:
             if handoff is None:
@@ -1895,15 +1933,19 @@ def _finish_multikey_job(
                 )
                 diagnostics = tuple(records)
                 count = compilation.warning_count + warning_count(diagnostics[len(compilation.diagnostics):])
-                write_diagnostic_report(cfg, job, diagnostics, "skipped" if output is None else "success")
+                write_diagnostic_report(cfg, job, diagnostics, "skipped" if output is None else "success",
+                                        music_layout=compilation.music_layout)
             except Exception as error:
                 failure = error if isinstance(error, CompileError) else CompileError(str(error))
                 failure.diagnostics = tuple(records)
-                write_diagnostic_report(cfg, job, failure.diagnostics, "failed", error=failure)
+                failure.music_layout = compilation.music_layout
+                write_diagnostic_report(cfg, job, failure.diagnostics, "failed",
+                                        music_layout=failure.music_layout, error=failure)
                 if failure is error:
                     raise
                 raise failure from error
-            return PackagingResult(count, diagnostics, skipped=output is None, metadata=metadata)
+            return PackagingResult(count, diagnostics, skipped=output is None, metadata=metadata,
+                                   music_layout=compilation.music_layout)
         finally:
             lock.release()
 
@@ -1928,6 +1970,7 @@ def _commit_job_output(inventory: RunInventory, staged: list[JobRecord],
     except Exception as error:
         failure = CompileError(f"Failed to commit job inventory: {error}")
         failure.diagnostics = result.diagnostics
+        failure.music_layout = result.music_layout
         raise failure from error
 
 
@@ -2035,15 +2078,19 @@ def run_jobs_parallel(
     def record_failure(job: Job, reason: str, *, error=None, blocked=False) -> None:
         """Deduplicate dependency failure and a later error from its running job."""
         diagnostics = tuple(getattr(error, "diagnostics", ()))
+        music_layout = getattr(error, "music_layout", ())
         if not diagnostics and job in compiled:
             diagnostics = compiled[job].diagnostics
+        if not music_layout and job in compiled:
+            music_layout = compiled[job].music_layout
         if job not in failed or (not blocked and any(f.job == job and f.blocked for f in failures)):
             evidence = _failure_evidence(cfg, job, error) if error is not None else None
             failure = JobFailure(job, reason, diagnostics, getattr(error, "log_path", None), blocked, evidence)
             failed.add(job)
             failures[:] = [item for item in failures if item.job != job]
             failures.append(failure)
-            write_diagnostic_report(cfg, job, diagnostics, "blocked" if blocked else "failed", error=error)
+            write_diagnostic_report(cfg, job, diagnostics, "blocked" if blocked else "failed",
+                                    music_layout=music_layout, error=error)
             if not blocked:
                 report_job_failure(ui, cfg, failure, seen_errors)
 
@@ -2173,7 +2220,8 @@ def run_jobs_parallel(
                             for index, failure in enumerate(failures):
                                 if failure.job == job and failure.blocked:
                                     failures[index] = replace(failure, diagnostics=result.diagnostics)
-                                    write_diagnostic_report(cfg, job, result.diagnostics, "blocked")
+                                    write_diagnostic_report(cfg, job, result.diagnostics, "blocked",
+                                                            music_layout=result.music_layout)
                             continue
                         if not job.multikey:
                             _report_committed_job(ui, cfg, job, result.diagnostics, result.timings)

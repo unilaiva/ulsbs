@@ -25,6 +25,14 @@
 \ProvidesFile{ulsbs-verse.code.tex}[Stanza renderer]
 
 \makeatletter
+% Opt-in, scoped author diagnostics. Snapshot the setting at stanza entry.
+\ulsbs@newbool\ifulMusicLayoutDiagnostics\ulsbs@musicdiagnosticstrue\ulsbs@musicdiagnosticsfalse\ulMusicLayoutDiagnostics
+\def\ulsbs@verse@reportmusiclayout{0}
+% Read the compiler override once. Empty means the source scope decides.
+\edef\ulsbs@verse@reportoverride{\directlua{
+  local mode = os.getenv('ULSBS_INTERNAL_MUSIC_LAYOUT_DIAGNOSTICS')
+  if mode == '1' or mode == '0' then tex.sprint(mode) end
+}}
 \ExplSyntaxOn
 \bool_new:N \g__ulsbs_stanza_active_bool
 \bool_new:N \g__ulsbs_verse_seen_bool
@@ -37,6 +45,7 @@
 \dim_new:N \l__ulsbs_verse_indent_dim
 \skip_new:N \l__ulsbs_verse_line_skip
 \int_new:N \l__ulsbs_verse_line_penalty_int
+\int_new:N \g__ulsbs_verse_stanza_int
 \msg_new:nnn {ulsbs-verse}{state}{Invalid~stanza~lifecycle:~#1.}
 
 % #1 describes malformed stanza use; stop before unbalanced groups corrupt state.
@@ -49,6 +58,7 @@
   {\bool_gset_false:N \g__ulsbs_stanza_active_bool
    \bool_gset_false:N \g__ulsbs_verse_seen_bool
    \bool_gset_false:N \g__ulsbs_verse_glued_bool
+   \int_gzero:N \g__ulsbs_verse_stanza_int
    \setcounter{ulVerseNumber}{1}}
 
 % Guard both new stanza entry and song completion without changing open state.
@@ -131,6 +141,13 @@
         \bool_gset_false:N \g__ulsbs_verse_glued_bool
          \vskip\csname ulsbs@verse@minimumgap\endcsname sp\relax}
    \bool_gset_true:N \g__ulsbs_stanza_active_bool
+   % Count every stanza, including unnumbered ones and those outside report scope.
+   \int_gincr:N \g__ulsbs_verse_stanza_int
+   \ifx\ulsbs@verse@reportoverride\@empty
+     \cs_set:Npx \ulsbs@verse@reportmusiclayout {\ifulMusicLayoutDiagnostics 1\else 0\fi}
+   \else
+     \cs_set_eq:NN \ulsbs@verse@reportmusiclayout \ulsbs@verse@reportoverride
+   \fi
     \bool_gset_true:N \g__ulsbs_verse_first_line_bool
      \global\ulsbs@rep@level=0\relax
    \ulVerseMark\nobreak
@@ -189,8 +206,13 @@
      \UseHook{ulsbs/stanza/finish}
       \mode_if_horizontal:T {\__ulsbs_verse_line:\unpenalty}
       \group_end:
-      \vbox_set_end:
-     \directlua{ulsbs_music.finish_verse(\number\l__ulsbs_verse_box)}
+       \vbox_set_end:
+      \directlua{ulsbs_music.finish_verse(\number\l__ulsbs_verse_box)}
+      \ifnum\ulsbs@verse@reportmusiclayout=1\relax
+        \directlua{ulsbs_music.report_verse_layout(\number\l__ulsbs_verse_box,
+          \int_use:N \g__ulsbs_song_serial_int, "\luaescapestring{\l__ulsbs_song_id_tl}",
+          \int_use:N \g__ulsbs_verse_stanza_int)}
+      \fi
      \dim_set:Nn \l_tmpa_dim {\box_dp:N \l__ulsbs_verse_box}
     \hbox_set:Nn \l__ulsbs_verse_metrics_box {{\ulLyricFontStyle p}}
     \vbox_unpack_drop:N \l__ulsbs_verse_box

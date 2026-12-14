@@ -127,7 +127,8 @@
   \__ulsbs_pdf_key_parse:NTF \ulSongKey
     {\__ulsbs_pdf_key_cache:}
     {\tl_if_empty:NF \l__ulsbs_pdf_key_tl
-      {\PackageWarning{ulsbs}{Song~\tl_to_str:V\ulSongTitle :~unsupported~key=\tl_to_str:V\ulSongKey;
+      {\ulsbs@warningcontext{ulsbs}
+       \PackageWarning{ulsbs}{Song~\tl_to_str:V\ulSongTitle :~unsupported~key=\tl_to_str:V\ulSongKey;
         ~using~current~sharp/flat~preference~for~transposition}}}
  }
 
@@ -305,7 +306,8 @@
   % Preserve the complete tail, rather than injecting boxes into that stream.
   \tl_set_eq:NN \l__ulsbs_pdf_output_tl \l__ulsbs_pdf_original_tl
   \tl_clear:N \l__ulsbs_pdf_chunk_tl
-  \PackageWarning{ulsbs}{Song~\ulsbs@pdfsongid :~unsupported~chord~command/group~
+   \ulsbs@warningcontext{ulsbs}
+   \PackageWarning{ulsbs}{Song~\ulsbs@pdfsongid :~unsupported~chord~command/group~
     \tl_to_str:n {#1};~interactive~transposition~is~not~applied~to~this~chord~text}
  }
 

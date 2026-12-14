@@ -30,6 +30,19 @@
 
 \ProvidesFile{ulsbs-init.code.tex}[Public initialization]
 
+% Emit context immediately before a known ULSBS warning, only for the compiler.
+% Use stdout directly to avoid TeX's log line wrapping of long paths and IDs.
+\newcommand*\ulsbs@warningcontext[1]{\directlua{
+  if os.getenv('ULSBS_INTERNAL_WARNING_CONTEXT') == '1' then
+    local escape = dofile(kpse.find_file('ulsbs-json-escape.lua', 'tex'))
+    local id = "\luaescapestring{\ulSongId}"
+    if not id:match('^[a-z0-9-]+$') then id = '' end
+    local file = status.filename or ''
+    io.stdout:write('\string\nULSBS-warning-context: {"package":"#1","song_id":"' .. escape(id)
+      .. '","file":"' .. escape(file) .. '","line":' .. tex.inputlineno .. '}\string\n')
+  end
+}}
+
 % === Boolean controls ===
 
 % Keep predicates as real conditionals, including in TeX's skipped branches.

@@ -134,6 +134,7 @@ class Config:
     # Miscellaneous
     verbose: bool = False
     max_log_lines: int = 20
+    music_layout_diagnostics: bool | None = None  # Unset leaves the choice to the TeX source.
 
     # Runtime-only section
     runtime: Runtime | None = None
@@ -504,6 +505,7 @@ _FILE_BOOLEAN_KEYS = {
     "multikey_require_song_ids",
     "multikey_lilypond_scores",
     "verbose",
+    "music_layout_diagnostics",
 }
 _COMMON_DEPLOY_KEYS = (
     "common_deploy_icons",
@@ -684,6 +686,7 @@ CLI_SWITCHES = {
     "no_multikey": ("multikey_books", False),
 }
 CLI_VALUE_OPTIONS = ("container_engine", "max_parallel", "max_log_lines", "variants", "deploy_dir")
+CLI_BOOLEAN_OPTIONS = ("synctex", "music_layout_diagnostics")  # Each has both positive and negative flags.
 
 
 def parse_env_layer(env: Mapping[str, str]) -> dict[str, Any]:
@@ -707,7 +710,7 @@ def parse_cli_layer(args_ns: Any | None) -> dict[str, Any]:
     """Translate parsed CLI choices to overrides, preserving unspecified settings."""
     values = {key: value for dest, (key, value) in CLI_SWITCHES.items()
               if getattr(args_ns, dest, False)}
-    for key in (*CLI_VALUE_OPTIONS, "synctex"):
+    for key in (*CLI_VALUE_OPTIONS, *CLI_BOOLEAN_OPTIONS):
         if (value := getattr(args_ns, key, None)) is not None:
             values[key] = value
     if not values.get("container_engine"):

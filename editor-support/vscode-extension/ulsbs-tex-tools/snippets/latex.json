@@ -102,6 +102,12 @@
     "description": "Opt out of lane-aware annotation spacing, which is on by default."
   },
 
+  "Music layout diagnostics (ULSBS)": {
+    "prefix": "ulMusicLayoutDiagnostics",
+    "body": "\\ulMusicLayoutDiagnostics{${1|true,false|}}",
+    "description": "Explain annotation lifts and extra lyric spacing. Set before a stanza or in the preamble."
+  },
+
   "Scaled lyric space (ULSBS)": {
     "prefix": "ulSpace",
     "body": "\\ulSpace[${1:1.5}]$0",

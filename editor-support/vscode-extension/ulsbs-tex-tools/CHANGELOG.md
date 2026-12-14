@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- Add completion and a snippet for `\ulMelodyAccidentalFit`.
+- Add completions and snippets for `\ulMelodyAccidentalFit` and
+  `\ulMusicLayoutDiagnostics`.
 - Suggest only current verse openers. Existing `\beginverse+` forms still
   receive normal editing support, but `+` no longer changes spacing.
 - Reject paths in the New Songbook command so it creates files only directly

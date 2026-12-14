@@ -32,6 +32,8 @@
 # --quick builds only the default variant's ordinary PDF, skips extras/deploy,
 #   and keeps temporary files.
 # --synctex and --no-synctex override the synctex setting; use only one.
+# --music-layout-diagnostics and --no-music-layout-diagnostics override the
+#   music-layout-diagnostics setting; use only one.
 # --no-printouts, --no-coverimage, --no-json, --no-midi, and --no-audio omit outputs.
 # --variants all or --variants default,lyric selects declared variants.
 # --no-multikey omits multikey editions.
@@ -57,6 +59,7 @@
 
 # Book selection
 # ==============
+
 # List main documents, not individual song include files. Paths are relative to
 # this config file. Globs such as "my-books/*_A5.tex" are also accepted.
 # Main documents must be inside the project, or symlinked into it.
@@ -69,9 +72,15 @@ songbooks = [
 
 # Execution
 # =========
+
 sequential = false           # true runs one compilation job at a time
 clean-temp = true            # remove each job's temp after success; retain failed, blocked and interrupted jobs
-# keep-temp = true          # alternative to clean-temp = false if no clean-temp is inherited or set
+# keep-temp = true           # alternative to clean-temp = false if no clean-temp is inherited or set
+
+# Omit to honor \ulMusicLayoutDiagnostics in source (off unless enabled there).
+# true reports annotation lifts and increased lyric spacing; false suppresses even source opt-ins.
+# Diagnostics JSON is retained independently of keep-temp and the json export option.
+# music-layout-diagnostics = true
 
 # Special actions: normally leave these false.
 shell = false                # open a compiler-container shell instead of compiling
@@ -80,6 +89,7 @@ pull = false                 # git pull --rebase, then update submodules before 
 
 # Deployment
 # ==========
+
 # Deployment copies outputs and configured extra files to a local directory;
 # it does not upload them to a website. Set false to keep only result/ outputs.
 deploy = true
@@ -107,12 +117,14 @@ deploy-common = false        # deploy only the common-deploy-* files below
 
 # Book variants and extra outputs
 # ===============================
+#
 # Each main document declares variants={default,...} in its class options.
 # Lyrics-only and instrument variants are peers derived from the same source.
 # Each variant has an ordinary edition; eligible variants can also have a
 # multikey edition (see below). Omitted availability means default only.
 # Tools and suitable source content must also be available;
 # see README.md for requirements and output locations.
+
 create-printouts = true      # A5-on-A4 home-printing PDFs for _A5 main documents
 # Beside ordinary PDFs in result/ (including --quick), not printouts or multikey.
 # Not deployed. When disabled, rebuilding a PDF removes its stale sidecar.
@@ -124,8 +136,10 @@ variants = "all"             # all declared variants; or e.g. ["default", "lyric
 
 # MIDI and audio
 # ==============
+#
 # These require LilyPond music that generates MIDI. Lyrics/chords alone do not
 # generate accompaniment. Audio export also needs the audio tools in README.md.
+
 midifiles = true             # publish MIDI files
 audiofiles = true            # encode and publish MP3 audio
 fast-audio-encode = false    # true uses a faster limiter instead of loudness normalization
@@ -144,6 +158,7 @@ audiofiles-allow-for-optional-variants = false
 
 # Multikey editions
 # =================
+
 # Add reader-selectable keys to default and instrument variants. Lyrics-only
 # variants currently have no multikey edition. Each multikey edition has a JSON
 # index and layered page-range PDFs in result/multikey/ and deploy/multikey/,
@@ -195,6 +210,7 @@ multikey-require-song-ids = false
 
 # Cover images
 # ============
+
 cover-image-height = 1024    # extracted PNG height in pixels
 
 # Optional modified-cover-png rules create widened or square cover images.
@@ -222,11 +238,13 @@ cover-image-height = 1024    # extracted PNG height in pixels
 
 # Extra deployment files
 # ======================
+#
 # These lists are used only for deployment on the host. Paths may be absolute
 # or relative to this config, including files outside the project. Globs support
 # * and ? (and ** for recursive matching); duplicate paths are removed.
 # Listed files must exist on the host, and patterns must match actual files.
 # Leave unused lists empty. Container-side compilation does not require them.
+
 common-deploy-icons = [
   # "assets/icons/*.png",
 ]
@@ -249,6 +267,7 @@ common-deploy-other = [
 
 # Diagnostics
 # ===========
+
 max-log-lines = 20           # error-log lines shown in terminal output; clamped to 0..1000
 
 
@@ -292,6 +311,7 @@ json = false
 midifiles = false
 audiofiles = false
 clean-temp = false
+# music-layout-diagnostics = true  # inspect spacing decisions without editing source
 
 # Optionally restrict development builds to one book. This REPLACES the entire
 # inherited songbooks list rather than adding to it.
@@ -302,6 +322,7 @@ clean-temp = false
 [profiles.prod]
 deploy = true
 create-printouts = true
+# music-layout-diagnostics = false  # suppress even source opt-ins for publication
 variants = ["default", "charango", "bassclef"]
 merge-keys = ["common-deploy-icons", "common-deploy-metadata"]
 

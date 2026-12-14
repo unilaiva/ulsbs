@@ -133,6 +133,27 @@ class MultikeyConfigTests(unittest.TestCase):
         args = build_arg_parser(UI(use_colors=False)).parse_args(["--keep-temp"])
         self.assertFalse(self.build(text, args_ns=args).clean_temp)
 
+    def test_music_layout_diagnostics_keeps_source_default_and_resolves_profile_overrides(self) -> None:
+        parser = build_arg_parser(UI(use_colors=False))
+        self.assertIsNone(self.build("", args_ns=parser.parse_args([])).music_layout_diagnostics)
+        text = ('music-layout-diagnostics = false\n'
+                '[profiles.dev]\nmusic-layout-diagnostics = true\n'
+                '[profiles.prod]\ninherit-from = "dev"\nmusic-layout-diagnostics = false\n')
+        self.assertIs(self.build(text).music_layout_diagnostics, False)
+        self.assertIs(self.build(text, "dev", parser.parse_args(["--quick"])).music_layout_diagnostics, True)
+        self.assertIs(self.build(text, "prod").music_layout_diagnostics, False)
+        for profile, flag, expected in (
+            ("dev", "--no-music-layout-diagnostics", False), ("prod", "--music-layout-diagnostics", True),
+        ):
+            with self.subTest(profile=profile, flag=flag):
+                cfg = self.build(text, profile, parser.parse_args([flag]))
+                self.assertIs(cfg.music_layout_diagnostics, expected)
+                self.assertEqual(cfg.setting_sources["music_layout_diagnostics"], ("CLI",))
+        with self.assertRaisesRegex(ValueError, "music-layout-diagnostics must be a boolean"):
+            self.build('[profiles.dev]\nmusic-layout-diagnostics = "true"\n')
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            parser.parse_args(["--music-layout-diagnostics", "--no-music-layout-diagnostics"])
+
     def test_profile_controls_and_environment_cli_precedence(self) -> None:
         for setting, message in (
             ('inherit-from = false', "inherit-from must be a string"),

@@ -21,7 +21,7 @@ from uuid import uuid4
 import ulsbs.resultlist as resultlist
 
 from .build_plan import book_selections, deployment_warnings, print_build_plan, run_doctor
-from .config import CLI_SWITCHES, CLI_VALUE_OPTIONS, build_config, Config
+from .config import CLI_BOOLEAN_OPTIONS, CLI_SWITCHES, CLI_VALUE_OPTIONS, build_config, Config
 from .constants import CONFIG_FILENAME, RESULTLIST_BASENAME
 from .deploy import deploy_results
 from .container import run_self_in_container
@@ -74,6 +74,11 @@ def build_arg_parser(ui: UI) -> argparse.ArgumentParser:
                       help="Enable SyncTeX sidecars for ordinary PDFs (enabled unless disabled in config)")
     sync.add_argument("--no-synctex", dest="synctex", action="store_false", default=argparse.SUPPRESS,
                       help="Disable SyncTeX sidecars for ordinary PDFs")
+    layout = p.add_mutually_exclusive_group()
+    layout.add_argument("--music-layout-diagnostics", action="store_true", default=argparse.SUPPRESS,
+                        help="Explain annotation lifts and lyric spacing, overriding source and profile settings")
+    layout.add_argument("--no-music-layout-diagnostics", dest="music_layout_diagnostics", action="store_false",
+                        default=argparse.SUPPRESS, help="Suppress music layout reports despite source or profile settings")
     p.add_argument("-v", "--verbose", action="store_true", help="Verbose output")
     p.add_argument("--plain-output", action="store_true",
                    help="Disable colors and the status spinner")
@@ -163,6 +168,8 @@ def print_plan_summary(
     ui.plain(f"  - Parallel compilation: {_yn(cfg.max_parallel > 1)}" + ui.colorize(f" ({cfg.max_parallel} workers)" if cfg.max_parallel > 1 else "", ui.C_BLUE))
     ui.plain(f"  - Using system's /tmp for temp: {_yn(cfg.use_system_tmp)}")
     ui.plain(f"  - Clean up temp as jobs finish successfully: {_yn(cfg.clean_temp)}")
+    if cfg.music_layout_diagnostics is not None:
+        ui.plain(f"  - Override source music layout diagnostics: {_yn(cfg.music_layout_diagnostics)}")
     variants = cfg.variants if isinstance(cfg.variants, str) else ", ".join(cfg.variants)
     ui.plain(f"  - Variants: {ui.colorize(variants, ui.C_LBLUE)}")
     ui.plain(f"  - Create printouts: {_yn(cfg.create_printouts)}")
@@ -248,8 +255,9 @@ class Invocation:
             if (value := getattr(opts, name, None)) is not None:
                 # The equals form also handles empty values and values beginning with '-'.
                 args.append(f"--{name.replace('_', '-')}={value}")
-        if hasattr(opts, "synctex"):
-            args.append("--synctex" if opts.synctex else "--no-synctex")
+        for name in CLI_BOOLEAN_OPTIONS:
+            if (value := getattr(opts, name, None)) is not None:
+                args.append(("--" if value else "--no-") + name.replace("_", "-"))
         if documents:
             args.extend(["--", *(str(doc.relative_to(self.project.project_root)) for doc in documents)])
         return args

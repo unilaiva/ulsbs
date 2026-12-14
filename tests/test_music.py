@@ -3,13 +3,16 @@
 
 """Token transposition and independently composed music ink."""
 
+import json
 import os
 from pathlib import Path
 import re
 import unittest
+from unittest.mock import patch
 
 import test_song_lifecycle as helpers
 from test_tex_integration import ROOT, compile_fixture
+from ulsbs.diagnostics import JobDiagnostics, MusicLayoutRecord, ToolLog, parse_tool_warnings
 
 
 ADAPTER = r"""
@@ -1383,6 +1386,203 @@ SECOND
                 self.assertNotIn("Missing character:", output)
         if len(results) == 2:
             self.assertEqual(*results)
+
+    def test_opt_in_music_layout_report_locates_ink_lift_without_changing_output(self):
+        # A tall rule gives the note a real overlapping lyric extent independent
+        # of font metrics. The forced wrap puts it on physical line 2 of stanza 2.
+        body = r"""
+\begin{ulSongs}{}
+\beginsong{Clearance probe}[id={clearance-probe},key={C}]
+\beginverse*Earlier unnumbered stanza.\endverse
+{ENABLE
+\beginverse
+Plain first line.\hfil\break \[<C>]{\rule{10pt}{24pt}Tall lyric.}
+\[<C>]Normal \hspace{35pt}\rule{10pt}{24pt} distant tall lyric.
+\notesoff\[<C>]{\rule{10pt}{24pt}Hidden note.}
+\endverse}
+\beginverse*\[<C>]{\rule{10pt}{24pt}Back outside the group.}\endverse
+\endsong
+\beginsong{No ID}[key={C}]
+ENABLE
+\beginverse*\[C]{\rule{10pt}{24pt}Tall lyric.}\endverse
+\endsong
+\end{ulSongs}
+"""
+        preamble = r"""
+\ulSongColumns{1}\ulSongPosition{0}
+\renewcommand\ulChordLineBaselineSkip{8pt}
+\renewcommand\ulChordLineLineskipLimit{1pt}
+\renewcommand\ulChordLineLineskip{2pt}
+"""
+        marker = "Info: ULSBS music layout:"
+        expected = [(1, "clearance-probe", 2, 2, "a melody note"), (2, "", 1, 1, "a chord")]
+        reports = []
+        for multikey in (False, True):
+            reference = None
+            for enabled in (False, True):
+                with self.subTest(multikey=multikey, enabled=enabled):
+                    setting = r"\ulMusicLayoutDiagnostics{true}" if enabled else ""
+                    source = (rf"\def\ulPdfTranspositionLayers{{{str(multikey).lower()}}}"
+                              + helpers.document(body.replace("ENABLE", setting), preamble))
+                    # Mirror the compiler's sidecar handoff in ordinary mode.
+                    # MULTIKEY resolves layer references on its second pass;
+                    # use that branch to exercise direct LuaLaTeX without a sidecar.
+                    with patch.dict(os.environ, {"ULSBS_MUSIC_LAYOUT_FILE": "layout.jsonl"} if not multikey else {}):
+                        stdout = self.compile_source(source, label=f"layout-{multikey}-{enabled}",
+                                                     passes=2 if multikey else 1)
+                    log_path = self.book / "book.log"
+                    log = log_path.read_text(encoding="utf-8")
+                    layout_path = self.book / "layout.jsonl"
+                    self.assertEqual(layout_path.exists(), enabled and not multikey)
+                    self.assertNotIn(marker, stdout)
+                    warnings = parse_tool_warnings(log, "TeX")
+                    output = (self.pdf_text(), warnings)
+                    if not enabled:
+                        self.assertNotIn(marker, log)
+                        reference = output
+                        continue
+                    self.assertEqual(output, reference)
+                    records = re.findall(
+                        rf'{re.escape(marker)} song (\d+)(?: \(id "([^"]+)"\))?, stanza (\d+), line (\d+)\s+'
+                        r'Lifted by (\d+\.\d+)pt for (.*?) near x=(-?\d+\.\d+)pt\.\s+'
+                        r'Nominal gap (-?\d+\.\d+)pt; threshold (\d+\.\d+)pt; fallback gap (\d+\.\d+)pt', log)
+                    self.assertEqual(log.count(marker), len(expected))
+                    self.assertEqual([(int(song), id_, int(stanza), int(line), kind)
+                                      for song, id_, stanza, line, _, kind, *_ in records], expected)
+                    for _, _, _, _, lift, _, x, clearance, limit, gap in records:
+                        self.assertGreater(float(x), 0)
+                        self.assertLess(float(clearance), 0)
+                        self.assertEqual((float(limit), float(gap)), (1, 2))
+                        self.assertAlmostEqual(float(lift), float(gap) - float(clearance), delta=0.00003)
+                    if not multikey:
+                        diagnostics = JobDiagnostics()
+                        diagnostics.track(ToolLog(log_path, "TeX", "typeset", "lualatex", self.book, layout_path))
+                        diagnostics.collect_logs()
+                        melody, chord = (item for item in diagnostics.music_layout
+                                         if isinstance(item, MusicLayoutRecord))
+                        self.assertEqual((melody.song_number, melody.song_id, melody.stanza, melody.line,
+                                          melody.annotation), (1, "clearance-probe", 2, 2, "melody_note"))
+                        self.assertEqual((chord.song_number, chord.song_id, chord.stanza, chord.line,
+                                          chord.annotation), (2, None, 1, 1, "chord"))
+                        for item, (_, _, _, _, lift, _, x, clearance, limit, gap) in zip((melody, chord), records):
+                            self.assertEqual((item.lift_pt, item.nominal_gap_pt, item.threshold_pt,
+                                              item.fallback_gap_pt), tuple(map(float, (lift, clearance, limit, gap))))
+                            self.assertAlmostEqual(item.overlap_x_pt, float(x), delta=0.00501)
+                    reports.append(records)
+        if len(reports) == 2:
+            self.assertEqual(*reports)
+
+    def test_opt_in_interline_spacing_reports_winning_natural_leading(self):
+        # Force exact line dimensions independent of font metrics. With the
+        # nominal 20pt baseline, 4pt depth and 18pt height leave -2pt of glue.
+        preamble = r"""
+\pdfvariable suppressoptionalinfo 512\relax
+\ulSongColumns{1}\ulSongPosition{0}
+\ulShowTranslation{true}
+\renewcommand\ulEveryVerse{\baselineskip=20pt plus 6pt minus 1pt\relax}
+\renewcommand\ulTranslationFont{\baselineskip=20pt plus 6pt minus 1pt\relax
+  \lineskiplimit=1pt\lineskip=7pt plus 2pt\relax}
+\newcommand\DeepLyric{\rule[-4pt]{5pt}{6pt}Deep lyric.}
+\newcommand\TallLyric{\rule{5pt}{18pt}Tall lyric.}
+"""
+        body = r"""
+ENABLE
+\begin{ulSongs}{}
+\beginsong{Clearance policies}[id={clearance-policies}]
+\ulVerseMinimumGap{3pt}\ulVerseBaselineToTopGap{0pt}
+\beginverse*\DeepLyric\hfil\break \TallLyric\endverse
+{\ulVerseBaselineToTopGap{12pt}
+\beginverse*
+\DeepLyric
+\TallLyric
+\endverse}
+\beginverse*
+Plain first line.
+Plain second line.
+\endverse
+\beginverse*
+\DeepLyric
+\hbox to 0pt{\vrule width 0pt height 0pt depth 4pt\hss}
+\TallLyric\ \DeepLyric
+\TallLyric
+\endverse
+\endsong
+\beginsong{Font leading}
+\ulVerseBaselineToTopGap{50pt}
+{\ulVerseMinimumGap{3pt}
+\begin{translation}
+\DeepLyric
+\TallLyric
+\end{translation}
+}
+{\ulVerseMinimumGap{9pt}
+\begin{translation}
+\DeepLyric
+\TallLyric
+\end{translation}
+}
+\endsong\end{ulSongs}
+"""
+        marker = "Info: ULSBS interline spacing:"
+        expected = [
+            (1, "clearance-policies", 1, 1, 2, 25, "minimum_ink_gap", "minimum ink gap"),
+            (1, "clearance-policies", 2, 1, 2, 30, "baseline_to_top", "baseline-to-top gap"),
+            (1, "clearance-policies", 4, 2, 3, 25, "minimum_ink_gap", "minimum ink gap"),
+            (2, None, 1, 1, 2, 29, "font_lineskip", "font lineskip"),
+            (2, None, 2, 1, 2, 31, "minimum_ink_gap", "minimum ink gap"),
+        ]
+        for enabled in (False, True):
+            setting = r"\ulMusicLayoutDiagnostics{true}" if enabled else ""
+            with patch.dict(os.environ, {"ULSBS_INTERNAL_MUSIC_LAYOUT_DIAGNOSTICS": "",
+                                        "ULSBS_MUSIC_LAYOUT_FILE": "layout.jsonl"}):
+                stdout = self.compile_source(helpers.document(body.replace("ENABLE", setting), preamble),
+                                             label=f"interline-{enabled}")
+            self.assertNotIn(marker, stdout)
+            log = (self.book / "book.log").read_text(encoding="utf-8")
+            pdf = (self.book / "book.pdf").read_bytes()
+            layout = self.book / "layout.jsonl"
+            if not enabled:
+                self.assertNotIn(marker, log)
+                self.assertFalse(layout.exists())
+                reference_pdf = pdf
+                continue
+            self.assertTrue(pdf == reference_pdf, "opt-in spacing diagnostics changed the PDF")
+            records = [json.loads(row) for row in layout.read_text(encoding="utf-8").splitlines()]
+            self.assertEqual(log.count(marker), len(expected))
+            self.assertEqual(len(records), len(expected))
+            for record, (song, song_id, stanza, previous, line, chosen, reason, label) in zip(records, expected):
+                self.assertEqual(record, dict(kind="interline_spacing", song_number=song, song_id=song_id,
+                                              stanza=stanza, previous_line=previous, line=line,
+                                              nominal_baseline_pt=20, chosen_baseline_pt=chosen,
+                                              previous_depth_pt=4, next_height_pt=18, reason=reason))
+                id_label = f' (id "{song_id}")' if song_id else ""
+                self.assertIn(f"{marker} song {song}{id_label}, stanza {stanza}, lines {previous} to {line}\n"
+                              f"  Baseline distance {chosen:.5f}pt (nominal 20.00000pt): {label}.\n"
+                              "  Previous depth 4.00000pt; next height 18.00000pt.", log)
+
+    def test_compiler_music_layout_override_takes_precedence_over_scoped_source(self):
+        # Both stanzas cause the same lift; only the second is enabled in source.
+        source = helpers.document(r"""
+\begin{ulSongs}{}\beginsong{Override probe}[key={C}]
+{\ulMusicLayoutDiagnostics{false}
+\beginverse*\[C]{\rule{10pt}{24pt}Tall lyric.}\endverse}
+{\ulMusicLayoutDiagnostics{true}
+\beginverse*\[C]{\rule{10pt}{24pt}Tall lyric.}\endverse}
+\endsong\end{ulSongs}
+""", r"\renewcommand\ulChordLineBaselineSkip{8pt}")
+        for mode, expected in (("", [2]), ("1", [1, 2]), ("0", [])):
+            with self.subTest(mode=mode):
+                with patch.dict(os.environ, {"ULSBS_INTERNAL_MUSIC_LAYOUT_DIAGNOSTICS": mode,
+                                            "ULSBS_MUSIC_LAYOUT_FILE": "layout.jsonl"}):
+                    self.compile_source(source, label=f"override-{mode or 'source'}")
+                log = self.book / "book.log"
+                diagnostics = JobDiagnostics()
+                diagnostics.track(ToolLog(log, "TeX", "typeset", "lualatex", self.book, self.book / "layout.jsonl"))
+                diagnostics.collect_logs()
+                self.assertEqual([item.stanza for item in diagnostics.music_layout
+                                  if isinstance(item, MusicLayoutRecord)],
+                                 expected)
+                self.assertEqual(log.read_text(encoding="utf-8").count("Info: ULSBS music layout:"), len(expected))
 
     def test_configured_ink_gap_and_unterminated_scalar_baseline(self):
         preamble = r"""

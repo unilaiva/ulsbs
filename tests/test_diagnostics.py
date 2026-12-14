@@ -75,6 +75,23 @@ warning: another issue
         self.assertTrue(all(item.log_path == log for item in results))
         self.assertTrue(results[1].message.endswith("with an indented detail"))
 
+    def test_explicit_song_context_groups_only_the_matching_warning(self):
+        marker = ('ULSBS-warning-context: '
+                  '{{"package":"ulsbs","song_id":"{}","file":"song with spaces.tex","line":8}}\n')
+        warning = "Package ulsbs Warning: Unsupported on input line 8.\n"
+        advisory = "Underfull \\hbox (badness 10000) in paragraph at lines 4--5\n"
+        text = ((marker.format("one") + "\n" + warning) * 2
+                + marker.format("two") + warning
+                + marker.format("not-this-one") + advisory + warning)
+        items = parse_tool_warnings(text, "TeX", cwd=Path("build"))
+        self.assertEqual([(item.song_id, item.file, item.line, item.occurrences) for item in items], [
+            ("one", Path("build/song with spaces.tex"), 8, 2),
+            ("two", Path("build/song with spaces.tex"), 8, 1),
+            (None, None, 4, 1), (None, None, 8, 1),
+        ])
+        self.assertTrue(all(item.message == warning.strip() for item in (items[0], items[1], items[3])))
+        self.assertNotIn("ULSBS-warning-context", strip_tex_warnings(text))
+
     def test_engine_pdf_and_font_warning_headers(self):
         text = """pdfTeX warning (font expansion): auto expansion is only possible with scalable fonts.
 

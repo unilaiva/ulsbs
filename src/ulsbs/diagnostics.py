@@ -1,10 +1,12 @@
 # SPDX-FileCopyrightText: 2016-2026 Lari Natri <lari.natri@iki.fi>
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Compiler diagnostic records, tool-log parsing, and worker warning attribution."""
+"""Compiler diagnostic records, tool output collection, and worker warning attribution."""
 
 from __future__ import annotations
 
+import json
+import math
 import re
 import sys
 import warnings
@@ -14,6 +16,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable, Iterable, Literal
 
+from .synctex import map_diagnostic_sources
 from .util import read_text
 
 
@@ -33,6 +36,86 @@ class Diagnostic:
     file: Path | None = None
     line: int | None = None
     column: int | None = None
+    song_id: str | None = None
+    source_file: Path | None = None
+    source_line: int | None = None
+
+
+@dataclass(frozen=True)
+class MusicLayoutRecord:
+    """One line's strongest annotation lift, independent of warnings and advisories."""
+
+    song_number: int
+    song_id: str | None
+    stanza: int
+    line: int
+    annotation: str
+    overlap_x_pt: float
+    lift_pt: float
+    nominal_gap_pt: float
+    threshold_pt: float
+    fallback_gap_pt: float
+
+
+@dataclass(frozen=True)
+class InterlineSpacingRecord:
+    """Natural spacing increase between two consecutive retained lyric lines."""
+
+    kind: Literal["interline_spacing"]
+    song_number: int
+    song_id: str | None
+    stanza: int
+    previous_line: int
+    line: int
+    nominal_baseline_pt: float
+    chosen_baseline_pt: float
+    previous_depth_pt: float
+    next_height_pt: float
+    reason: str
+
+
+LayoutRecord = MusicLayoutRecord | InterlineSpacingRecord
+
+
+def _read_music_layout(path: Path) -> tuple[LayoutRecord, ...]:
+    """Read complete records from this pass, even if unfinished after a TeX error."""
+    records = []
+    try:
+        with path.open(encoding="utf-8", errors="replace") as stream:
+            for line in stream:
+                try:
+                    payload = json.loads(line)
+                    if not isinstance(payload, dict):
+                        continue
+                    if payload.get("kind") == "interline_spacing":
+                        record = InterlineSpacingRecord(**payload)
+                        measures = (record.nominal_baseline_pt, record.chosen_baseline_pt,
+                                    record.previous_depth_pt, record.next_height_pt)
+                    else:
+                        record = MusicLayoutRecord(**payload)
+                        measures = (record.overlap_x_pt, record.lift_pt, record.nominal_gap_pt,
+                                    record.threshold_pt, record.fallback_gap_pt)
+                    if not all(type(value) is int and value > 0
+                               for value in (record.song_number, record.stanza, record.line)):
+                        continue
+                    if record.song_id is not None and not isinstance(record.song_id, str):
+                        continue
+                    if not all(type(value) in (int, float) and math.isfinite(value) for value in measures):
+                        continue
+                    if isinstance(record, InterlineSpacingRecord):
+                        if (type(record.previous_line) is not int or not 0 < record.previous_line == record.line - 1
+                                or record.chosen_baseline_pt <= record.nominal_baseline_pt
+                                or record.reason not in ("minimum_ink_gap", "baseline_to_top", "font_lineskip")):
+                            continue
+                    elif (record.lift_pt <= 0
+                          or record.annotation not in ("melody_note", "beat_mark", "chord", "annotation_ink")):
+                        continue
+                except (ValueError, TypeError, OverflowError, RecursionError):
+                    continue  # An optional diagnostic must not turn a partial write into a build failure.
+                records.append(record)
+    except OSError:
+        pass  # No file is expected when there are no opted-in lifts.
+    return tuple(records)
 
 
 def warning_count(records: Iterable[Diagnostic]) -> int:
@@ -60,6 +143,7 @@ class ToolLog:
     phase: str
     tool: str
     cwd: Path
+    music_layout_path: Path | None = None
 
     def collect(self) -> tuple[Diagnostic, ...]:
         """Parse this invocation, retaining the path even after retirement."""
@@ -78,6 +162,10 @@ class JobDiagnostics:
     records: list[Diagnostic] = field(default_factory=list)
     logs: dict[Path, ToolLog] = field(default_factory=dict, init=False)
     latest_tex: ToolLog | None = field(default=None, init=False)
+    music_layout: tuple[LayoutRecord, ...] = field(default=(), init=False)
+    # Compile directory, staged main input, original main input. No map is
+    # requested here: this is only enough to read one that SyncTeX requested.
+    tex_sources: tuple[Path, Path, Path] | None = None
 
     def track(self, log: ToolLog) -> None:
         """Keep one entry per path; only the latest typesetting pass is authoritative."""
@@ -92,7 +180,17 @@ class JobDiagnostics:
             self.records.extend(log.collect())
         self.logs.clear()
         if self.latest_tex is not None:
-            self.records.extend(self.latest_tex.collect())
+            records = self.latest_tex.collect()
+            if self.tex_sources is not None:
+                locations = map_diagnostic_sources(((item.file, item.line) for item in records), *self.tex_sources)
+            else:
+                locations = {}
+            for item in records:
+                if mapped := locations.get((item.file, item.line)):
+                    item = replace(item, source_file=mapped[0], source_line=mapped[1])
+                self.records.append(item)
+            path = self.latest_tex.music_layout_path
+            self.music_layout = _read_music_layout(path) if path is not None else ()
             self.latest_tex = None
 
 
@@ -157,6 +255,21 @@ _FONT_RECAP = re.compile(
 _LOCATED_WARNING = re.compile(r"^(?P<file>.+?):(?P<line>\d+)(?::(?P<column>\d+))?:\s*warning\s*:", re.I)
 _TEX_INPUT_LINE = re.compile(r"\bon input line (\d+)\.?$", re.I)
 _TEX_BOX_LINE = re.compile(r"\b(?:detected at line|in paragraph at lines?) (\d+)\b", re.I)
+_WARNING_CONTEXT = "ULSBS-warning-context: "
+
+
+def _warning_context(line: str) -> tuple[str, str | None, str | None, int | None] | None:
+    """Decode only explicit engine context, never infer it from surrounding TeX output."""
+    try:
+        data = json.loads(line[len(_WARNING_CONTEXT):])
+        package, song_id, file, number = (data[key] for key in ("package", "song_id", "file", "line"))
+    except (ValueError, KeyError, TypeError, RecursionError):
+        return None
+    if package not in ("ulsbs", "ulsbs-song", "ulsbs-selection") or not isinstance(song_id, str):
+        return None
+    if not isinstance(file, str) or type(number) is not int:
+        return None
+    return package, song_id or None, file or None, number if number > 0 else None
 
 
 def _located_tex_warning(line: str) -> bool:
@@ -205,6 +318,9 @@ def strip_tex_warnings(text: str) -> str:
     output, skipping, previous = [], False, ""
     for raw in text.splitlines(keepends=True):
         line = raw.strip()
+        if line.startswith(_WARNING_CONTEXT):
+            skipping, previous = False, ""
+            continue
         if _TEX_HEADER.match(line) or _located_tex_warning(line):
             skipping = True
         elif not (skipping and _continues(raw, previous, "TeX")):
@@ -243,37 +359,43 @@ def parse_tool_warnings(
         rf"(?:{prefix})\s+|[^\n]+:\d+(?::\d+)?:\s*)?warning\s*:",
         re.IGNORECASE,
     )
-    records: list[tuple[str, str]] = []
+    records = []
     parts: list[str] = []
+    pending = context = None
     previous = ""
     for raw in text.splitlines():
         line = raw.strip()
         header = generic_header.match(line) or (source == "TeX" and _TEX_HEADER.match(line))
         if header:
             if parts:
-                records.append((parts[0], " ".join(parts)))
+                records.append((parts[0], " ".join(parts), context))
             parts = [line]
-        elif parts and _continues(raw, previous, source):
+            context = pending if pending and line.startswith(f"Package {pending[0]} Warning:") else None
+        elif parts and not line.startswith(_WARNING_CONTEXT) and _continues(raw, previous, source):
             parts.append(_CONTINUATION.sub("", line))
         else:
             if parts:
-                records.append((parts[0], " ".join(parts)))
+                records.append((parts[0], " ".join(parts), context))
             parts = []
+        if source == "TeX" and line:
+            # TeX may insert blank lines before the warning. Anything else
+            # clears the marker so it cannot attach to a later diagnostic.
+            pending = _warning_context(line) if line.startswith(_WARNING_CONTEXT) else None
         previous = raw
     if parts:
-        records.append((parts[0], " ".join(parts)))
+        records.append((parts[0], " ".join(parts), context))
 
-    records = [(header, re.sub(r"\s+", " ", record).strip()) for header, record in records]
+    records = [(header, re.sub(r"\s+", " ", record).strip(), context) for header, record, context in records]
     specific_refs = any(
         re.search(r"\b(?:Reference|Citation|Hyper reference)\b.+\bundefined\b", record, re.I)
-        and not _REF_RECAP.search(record) for _, record in records
+        and not _REF_RECAP.search(record) for _, record, _ in records
     )
     specific_fonts = any(
         re.search(r"\bFont shape\b.+\bundefined\b", record, re.I)
-        and not _FONT_RECAP.search(record) for _, record in records
+        and not _FONT_RECAP.search(record) for _, record, _ in records
     )
-    grouped: dict[tuple[str, Path | None, int | None, int | None], Diagnostic] = {}
-    for header, record in records:
+    grouped: dict[tuple[str, Path | None, int | None, int | None, str | None], Diagnostic] = {}
+    for header, record, context in records:
         if source == "LilyPond":
             body = re.split(r"\bwarning\s*:\s*", record, maxsplit=1, flags=re.I)[-1]
             if body == "Unable to auto-detect default settings":
@@ -284,6 +406,7 @@ def parse_tool_warnings(
         ):
             continue
         file = line_no = column = None
+        song_id = context[1] if context else None
         if match := _LOCATED_WARNING.match(header):
             file = Path(match["file"])
             if cwd is not None:
@@ -296,14 +419,19 @@ def parse_tool_warnings(
         elif source == "TeX" and re.match(r"^(?:Underfull|Overfull) \\[hv]box\b", header, re.I):
             if match := _TEX_BOX_LINE.search(record):
                 line_no = int(match[1])
-        key = (record, file, line_no, column)
+        if file is None and context and context[2] and context[3] and line_no in (None, context[3]):
+            file = Path(context[2])
+            if cwd is not None:
+                file = cwd / file
+            line_no = context[3]
+        key = (record, file, line_no, column, song_id)
         if key in grouped:
             old = grouped[key]
             grouped[key] = replace(old, occurrences=old.occurrences + 1)
         else:
             severity = "advisory" if source == "TeX" and _UNDERFULL.match(record) else "warning"
             grouped[key] = Diagnostic(source, _category(record), record, log_path, severity=severity,
-                                      phase=phase, tool=tool, file=file, line=line_no, column=column)
+                                      phase=phase, tool=tool, file=file, line=line_no, column=column, song_id=song_id)
     return tuple(grouped.values())
 
 

@@ -598,7 +598,8 @@
    \int_compare:nNnTF {\ulsbs@rep@level}>{0}
     {\ulsbs@rep@endmarker\ulBoolSetFalse{g__ulsbs_repeat_cont_prop}{\the\ulsbs@rep@level}
       \global\advance\ulsbs@rep@level -1\relax}
-    {\PackageWarning{ulsbs}{Unmatched~\string\endrep:~ignored}}
+     {\bool_if:NT \g__ulsbs_song_active_bool {\ulsbs@warningcontext{ulsbs}}
+      \PackageWarning{ulsbs}{Unmatched~\string\endrep:~ignored}}
    \ignorespaces}
 
 % In verses, retain the lyric sign and let the geometry pass resolve rule reach

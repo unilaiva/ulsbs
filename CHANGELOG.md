@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Use `\ulMusicLayoutDiagnostics{true}` to explain annotation lifts and increased
+  spacing between lyric lines without changing layout.
+  Explanations appear in the TeX log and in the compiler's retained diagnostics JSON.
+  Force them on or off for a build with `--music-layout-diagnostics` or
+  `--no-music-layout-diagnostics`, or set `music-layout-diagnostics` in a TOML profile.
+- Retained compiler warnings identify the song where ULSBS knows it and report
+  original TeX file and line numbers when an existing SyncTeX map verifies them.
+  Unknown fields in warnings and advisories are omitted rather than written as `null`.
 - Preview selected editions, possible outputs, and tool requirements with
   `ulsbs-compile --plan` or `--plan-json`. Use `--doctor` to check the selected
   toolchain without starting a compile or launching a container.

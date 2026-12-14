@@ -27,6 +27,7 @@ import re
 import tempfile
 import zlib
 from bisect import bisect_right
+from collections.abc import Iterable
 from pathlib import Path
 
 MAP_NAME = ".ulsbs-synctex-sources.json"
@@ -86,7 +87,7 @@ def track_lilypond_sources(state, active, inputs, destination: Path) -> None:
 
 
 def _chunk_lines(chunks, pieces, plain, include) -> list[int]:
-    """Return one source line per emitted physical line, using chunk offsets."""
+    """Return signed source lines: negative values are approximate snippet anchors."""
     lines = [0]
     quality = -1
     source = None
@@ -124,7 +125,7 @@ def _chunk_lines(chunks, pieces, plain, include) -> list[int]:
             # a LilyPond replacement or whitespace from the preceding chunk.
             rank = (2 if exact and i not in inserted else 0) + bool(fragment.strip())
             if rank > quality:
-                lines[-1] = line
+                lines[-1] = line if rank >= 2 else -line
                 quality = rank
             if not last:
                 lines.append(0)
@@ -140,10 +141,8 @@ _INPUT = re.compile(rb"Input:([0-9]+):(.*)\n")
 _POSITION = re.compile(rb"[\[(vhxkg$r?]([0-9]+),(-?[0-9]+)(?=[:,])")
 
 
-def publish_sidecar(raw: Path, destination: Path, *, compile_dir: Path,
-                    staged_main: Path, original_main: Path, project_root: Path,
-                    host_root: Path) -> None:
-    """Write a SyncTeX v1 gzip sidecar, changing only inputs, lines and anchors."""
+def _read_source_map(compile_dir: Path, staged_main: Path, original_main: Path):
+    """Rebase preprocessor paths to the typesetting directory and remove the injected preamble."""
     map_file = compile_dir / "_lp-source" / MAP_NAME
     recorded = json.loads(map_file.read_text(encoding="utf-8"))
     if not recorded:
@@ -154,6 +153,8 @@ def publish_sidecar(raw: Path, destination: Path, *, compile_dir: Path,
     source = original_main.read_text(encoding="utf-8")
     staged_main = staged_main.resolve()
     for output, (input_path, lines) in recorded.items():
+        if (not isinstance(lines, list) or not all(type(line) is int for line in lines)):
+            raise ValueError("invalid source map line numbers")
         relative_output = Path(output).resolve().relative_to(lp_output)
         authored = Path(input_path)
         if authored == staged_main:
@@ -162,13 +163,61 @@ def publish_sidecar(raw: Path, destination: Path, *, compile_dir: Path,
                 raise ValueError("staged main file does not match its source")
             prefix = staged[:len(staged) - len(source)].count("\n")
             authored = original_main
-            lines = [max(0, line - prefix) for line in lines]
+            lines = [max(0, line - prefix) if line >= 0 else min(0, line + prefix) for line in lines]
         # Kpathsea can spell a path using the project temp symlink even when
         # the process's actual working directory is the target of that link.
         maps[compile_dir / relative_output] = (authored, lines)
         maps[real_compile_dir / relative_output] = (authored, lines)
     if not any(path == original_main for path, _ in maps.values()):
         raise ValueError("no mapping for the main source")
+    return maps
+
+
+def map_diagnostic_sources(
+    locations: Iterable[tuple[Path | None, int | None]], compile_dir: Path,
+    staged_main: Path, original_main: Path,
+) -> dict[tuple[Path, int], tuple[Path, int]]:
+    """Map known preprocessed TeX locations to verified, copied source lines only."""
+    located = {(path, line) for path, line in locations if path is not None and line is not None and line > 0}
+    if not located:
+        return {}
+    try:
+        maps = _read_source_map(compile_dir, staged_main, original_main)
+    except (OSError, ValueError, TypeError, AttributeError):
+        return {}  # Missing or unusable maps are not diagnostic failures.
+    sources: dict[Path, list[str]] = {}
+    result = {}
+
+    def lines(path):
+        if path not in sources:
+            try:
+                sources[path] = path.read_text(encoding="utf-8").split("\n")
+            except (OSError, UnicodeError):
+                sources[path] = []
+        return sources[path]
+
+    for path, number in located:
+        generated = Path(os.path.abspath(compile_dir / path))
+        if generated not in maps:
+            continue
+        authored, mapped = maps[generated]
+        if number > len(mapped) or (line := mapped[number - 1]) <= 0:
+            continue
+        # A generated line can mix multiple chunks. Do not equate the map's
+        # best-positioned fragment with a verified location for the whole line.
+        try:
+            if lines(generated)[number - 1] == lines(authored)[line - 1]:
+                result[path, number] = authored, line
+        except IndexError:
+            continue
+    return result
+
+
+def publish_sidecar(raw: Path, destination: Path, *, compile_dir: Path,
+                    staged_main: Path, original_main: Path, project_root: Path,
+                    host_root: Path) -> None:
+    """Write a SyncTeX v1 gzip sidecar, changing only inputs, lines and anchors."""
+    maps = _read_source_map(compile_dir, staged_main, original_main)
 
     temporary = None
     try:
@@ -234,7 +283,7 @@ def _rewrite(incoming, outgoing, maps, compile_dir, original_main, project_root,
             canonical, _, values = tags[match[1]]
             number = int(match[2])
             if values is not None and number > 0:
-                number = values[number - 1] if number <= len(values) else 0
+                number = abs(values[number - 1]) if number <= len(values) else 0
             line = line[:1] + canonical + b"," + str(number).encode("ascii") + line[match.end(2):]
         outgoing.write(line)
         previous += original_size

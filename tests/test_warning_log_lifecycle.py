@@ -19,7 +19,7 @@ from unittest.mock import Mock, patch
 from ulsbs import pipeline
 from ulsbs.config import Config
 from ulsbs.diagnostics import (
-    Diagnostic, JobDiagnostics, parse_tool_warnings, read_error_evidence, strip_tex_warnings, warning_count,
+    Diagnostic, JobDiagnostics, ToolLog, parse_tool_warnings, read_error_evidence, strip_tex_warnings, warning_count,
 )
 from ulsbs.jobs import Job, build_job_basename
 from ulsbs.lock import JobLock
@@ -254,10 +254,19 @@ class WarningLogLifecycleTests(unittest.TestCase):
         message = f"Synthetic {failure_stage} failure"
         previous = []
         commit_attempts = []
+        layout = {"song_number": 1, "song_id": None, "stanza": 1, "line": 1,
+                  "annotation": "beat_mark", "overlap_x_pt": 8, "lift_pt": 2,
+                  "nominal_gap_pt": 0, "threshold_pt": 1, "fallback_gap_pt": 2}
+        tex_log = companion_dir / "final.log"
+        tex_log.touch()
+        layout_path = companion_dir / "final.music-layout.jsonl"
+        layout_path.write_text(json.dumps(layout) + "\n", encoding="utf-8")
 
         def compile_book(ui, assets, cfg, job, staged, *, diagnostics):
             if job == self.job:
                 staged.extend(ordinary_records)
+            else:
+                diagnostics.track(ToolLog(tex_log, "TeX", "typeset", "lualatex", companion_dir, layout_path))
             return pipeline.CompilationResult(0, 9)
 
         def package(ui, cfg, job, basename, ordinary_job, step, inventory, staged, ordinary_json, *, emit):
@@ -325,6 +334,7 @@ class WarningLogLifecycleTests(unittest.TestCase):
                              / (build_job_basename(companion) + "_DIAGNOSTICS.json"))
         report_data = json.loads(diagnostic_report.read_text(encoding="utf-8"))
         self.assertEqual(report_data["status"], "failed")
+        self.assertEqual(report_data["music_layout"], [layout])
         self.assertEqual(outcome.total_warnings, 1)
         warning, = report_data["warnings"]
         self.assertEqual(warning["message"], "Packaging diagnostic")

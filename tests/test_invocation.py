@@ -100,6 +100,17 @@ class CompilerInvocationTests(unittest.TestCase):
                 self.assertEqual(cfg.songbooks, (self.worker / source,))
                 self.assertFalse(cfg.json)
 
+    def test_music_layout_diagnostics_preserves_profile_or_explicit_choice_in_container(self):
+        flags = ("--music-layout-diagnostics", "--no-music-layout-diagnostics")
+        for root in (self.host, self.worker):
+            (root / CONFIG_FILENAME).write_text("[profiles.dev]\nmusic-layout-diagnostics = true\n")
+        for options, expected in (([], True), ([flags[0]], True), ([flags[1]], False)):
+            with self.subTest(options=options):
+                host, worker, forwarded = self.round_trip(["--profile", "dev", *options, str(self.host)])
+                self.assertIs(host.music_layout_diagnostics, expected)
+                self.assertIs(worker.music_layout_diagnostics, expected)
+                self.assertEqual([arg for arg in forwarded if arg in flags], options)
+
     def test_delegation_pins_an_empty_selection(self):
         (self.host / CONFIG_FILENAME).touch()
         (self.worker / CONFIG_FILENAME).write_text('songbooks = ["irrelevant.tex"]\n')

@@ -370,18 +370,64 @@ class CompilerReportingTests(unittest.TestCase):
         expected = self.compile_dir / "04_lualatex-pass3.log"
 
         def failing_command(_args, **kwargs):
-            self.assertEqual(diagnostics.latest_tex, ToolLog(expected, "TeX", "typeset", "lualatex", self.compile_dir))
+            layout = expected.with_suffix(".music-layout.jsonl")
+            self.assertEqual(diagnostics.latest_tex,
+                             ToolLog(expected, "TeX", "typeset", "lualatex", self.compile_dir, layout))
+            self.assertEqual(kwargs["env"]["ULSBS_MUSIC_LAYOUT_FILE"], layout.name)
+            self.assertNotIn("ULSBS_INTERNAL_MUSIC_LAYOUT_DIAGNOSTICS", kwargs["env"])
             self.assertEqual(kwargs["stdout_path"], expected)
             expected.write_text("LaTeX Warning: Final failure warning.\n", encoding="utf-8")
             raise RuntimeError("synthetic subprocess failure")
 
         with self.capture(), patch.object(pipeline, "run_cmd", side_effect=failing_command):
             with self.assertRaises(pipeline.CompileError) as caught:
-                pipeline.step_lualatex_pass(self.ui, self.cfg, self.job, self.basename, {}, 4, 3, False,
-                                           diagnostics=diagnostics)
+                pipeline.step_lualatex_pass(self.ui, self.cfg, self.job, self.basename,
+                                           {"ULSBS_INTERNAL_MUSIC_LAYOUT_DIAGNOSTICS": "1"},
+                                           4, 3, False, diagnostics=diagnostics)
         self.assertEqual(caught.exception.log_path, expected)
         diagnostics.collect_logs()
         self.assertEqual(warning_count(diagnostics.records), 1)
+
+    def test_retains_only_final_full_pass_music_layout_and_keeps_counts_separate(self):
+        layout = {"song_number": 4, "song_id": "some-song", "stanza": 1, "line": 2,
+                  "annotation": "melody_note", "overlap_x_pt": 42.125, "lift_pt": 3.5,
+                  "nominal_gap_pt": -1.5, "threshold_pt": 1, "fallback_gap_pt": 2}
+        cfg = replace(self.cfg, clean_temp=True, max_parallel=1, music_layout_diagnostics=True,
+                      runtime=SimpleNamespace(**vars(self.cfg.runtime), unique_id="reporting-test"))
+        stale = self.compile_dir / "03_lualatex-pass3.music-layout.jsonl"
+        stale.write_text(json.dumps(dict(layout, song_id="stale")) + "\n", encoding="utf-8")
+        env = {"ULSBS_MUSIC_LAYOUT_FILE": "unrelated.jsonl", "ULSBS_INTERNAL_MUSIC_LAYOUT_DIAGNOSTICS": "0"}
+
+        def typeset(args, *, cwd, stdout_path, env, **_kwargs):
+            stdout_path.write_text("Underfull \\hbox (badness 10000) at line 9\n", encoding="utf-8")
+            self.assertEqual(env["ULSBS_INTERNAL_MUSIC_LAYOUT_DIAGNOSTICS"], "1")
+            if "-draftmode" in args:
+                self.assertNotIn("ULSBS_MUSIC_LAYOUT_FILE", env)
+                return
+            path = cwd / env["ULSBS_MUSIC_LAYOUT_FILE"]
+            self.assertEqual(path, stdout_path.with_suffix(".music-layout.jsonl"))
+            self.assertFalse(path.exists())
+            record = layout if path == stale else dict(layout, song_id="superseded")
+            path.write_text(json.dumps(record) + '\n{"song_number":', encoding="utf-8")
+
+        def compile_book(ui, _assets, cfg, job, _staged, *, diagnostics):
+            for step in (1, 2, 3):
+                pipeline.step_lualatex_pass(ui, cfg, job, self.basename, env, step, step,
+                                            draftmode=step == 1, diagnostics=diagnostics)
+            return pipeline.CompilationResult(0, 4)
+
+        with self.capture(), patch.object(pipeline, "_compile_one_job", side_effect=compile_book), \
+                patch.object(pipeline, "run_cmd", side_effect=typeset):
+            outcome = pipeline.run_jobs_parallel(self.ui, [self.job], object(), cfg, self.inventory)
+        self.assertEqual(outcome.failures, [])
+        self.assertEqual((outcome.total_warnings, outcome.total_advisories), (0, 1))
+        self.assertFalse(self.compile_dir.exists())
+        self.assertEqual(env, {"ULSBS_MUSIC_LAYOUT_FILE": "unrelated.jsonl",
+                               "ULSBS_INTERNAL_MUSIC_LAYOUT_DIAGNOSTICS": "0"})
+        report = self.report()
+        self.assertEqual(report["music_layout"], [layout])
+        self.assertEqual(report["warnings"], [])
+        self.assertEqual(len(report["advisories"]), 1)
 
     def test_success_wrapper_keeps_diagnostics_after_compile_directory_cleanup(self):
         latest = self.log("final.log", "LaTeX Font Warning: Font shape `example' undefined.\n" * 2
@@ -725,6 +771,7 @@ class CompilerReportingTests(unittest.TestCase):
                                phase="preprocess", tool="lilypond-book", file=source, line=4, column=2),
                     Diagnostic("LilyPond", "other", "External source", file=external),
                     Diagnostic("Compiler", "other", "No log available"),
+                    Diagnostic("TeX", "spacing", "Underfull box", severity="advisory", affected_count=0),
                 )
                 report = pipeline.write_diagnostic_report(cfg, job, diagnostics, "success")
                 self.assertEqual(report.name, f"{self.basename}_DIAGNOSTICS.json")
@@ -736,11 +783,14 @@ class CompilerReportingTests(unittest.TestCase):
                     "source": "LilyPond", "category": "other", "message": f"Warning involving {mapped_source}",
                     "log": str(self.root / "temp/book/default/final.log"), "file": str(mapped_source),
                     "phase": "preprocess", "tool": "lilypond-book", "line": 4, "column": 2,
-                    "occurrences": 1, "affected_count": None,
+                    "occurrences": 1,
                 })
                 self.assertEqual(second["file"], str(external))
-                for key in ("log", "file", "phase", "tool", "line", "column"):
-                    self.assertIsNone(unlocated[key])
+                self.assertEqual(unlocated, {"source": "Compiler", "category": "other",
+                                             "message": "No log available", "occurrences": 1})
+                self.assertEqual(data["advisories"], [{"source": "TeX", "category": "spacing",
+                                                      "message": "Underfull box", "occurrences": 1,
+                                                      "affected_count": 0}])
                 self.assertNotIn("/songbook-data/", json.dumps(data))
 
     def test_tex_file_line_location_is_visible_without_tail_and_retained_in_json(self):

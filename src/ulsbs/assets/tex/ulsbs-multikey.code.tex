@@ -117,7 +117,8 @@
         {\ifdefstring{\ulPdfTranspositionRequireSongIds}{true}
            {\PackageError{ulsbs}{Missing~or~invalid~song~id:~\tl_to_str:V\ulSongTitle}
              {Set~id=~to~a~nonempty~lowercase~letter/digit/dash~identifier.}}
-           {\PackageWarning{ulsbs}{Song~\tl_to_str:V\ulSongTitle :~missing~or~invalid~id;
+           {\ulsbs@warningcontext{ulsbs}
+            \PackageWarning{ulsbs}{Song~\tl_to_str:V\ulSongTitle :~missing~or~invalid~id;
              ~skipping~multikey~layers~and~controls~for~this~song}}}
     \fi
   }
