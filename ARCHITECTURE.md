@@ -980,11 +980,21 @@ nested or continuing segments, and zero disables it. `\prep` uses the highest
 occupied reference bottom with its authored fallback. Retained meter boxes are
 consumed once; geometry repair never re-renders their tokens.
 
-When a lyric paragraph wraps within a repeat, the paragraph callback copies its
-retained repeat prefix at the same horizontal position as a zero-width overlay on
-each wrapped line. The stanza pass attaches the `\endrep` marker to the last line
-before page/column splitting. Shipout coalesces the fragments per physical
-segment and adds continuation dashes only where an endpoint is missing.
+#### Repeat bars across layout phases
+
+Repeat IDs and endpoints describe source semantics; coordinates describe a
+physical segment of a shipped page. Keep those responsibilities separate. Here
+`sp` means TeX scaled points; attribute and box-register IDs are integers, not
+dimensions.
+
+| Bridge and call phase | Ownership, units and allowed mutation | What can follow |
+|---|---|---|
+| Repeat module load (`dofile`) | Lua allocates five attribute IDs for TeX and registers `ulsbs.repeatbars` once. There is no page list to inspect or change. | TeX tags newly built nodes with these IDs. |
+| Source paragraphs and `\endrep` | TeX assigns an occurrence ID at `\beginrep` and tags new rules with that ID, the start flag and the normal height in sp. `\endrep` closes the paragraph and transfers a new zero-size Lua whatsit to the current TeX list via `node.write`, carrying only the ID and end flag, not a physical position. | Prefixes can be copied after line breaking. The end marker stays in the stanza until it can be attached to a line. |
+| `ulsbs-measure-reach` after line breaking | Borrow the first line's prefix to measure x in sp. Change only the copy to clear the start flag and restore normal reach, then attach it to the later live line as a zero-width overlay. The same callback resolves retained original ink on the live lines; it does not rerun source or style hooks. | The stanza pass may adjust line geometry. |
+| `ulsbs_music.finish_verse` after boxing the stanza | Borrow the live TeX box by register ID. Move each end marker to the last physical lyric line so a split cannot strand it. Fit bars and interline glue in sp using captured policy (including the repeat gap on the rule); TeX keeps ownership of the list. Only original ink supplies spacing. | The song can be retained, copied for selection or fit probes, and split across columns or pages. |
+| `ulsbs_layout.combine_page` during fit lookahead | Read the live page contributions and completed song box. Glue amounts and bar height are in sp; glue orders and break penalties are separate. Pack copies into a TeX-owned scratch box. Only the copies can be altered or discarded by the dry split; the live lists are not changed and their deferred writes do not execute. | Real submission uses the actual song nodes once per output occurrence, independently of the probe. |
+| `ulsbs.repeatbars` at `pre_shipout_filter` | Borrow the actual page after physical splits. First measure nested lists read-only using final glue and page-relative coordinates in sp. Group rules by occurrence and rounded x. Associate an end with the latest preceding segment of that occurrence, then compute minimum-gap clipping from measured intervals and semantic order. Only the rewrite changes the page: it resizes or zeros tagged rules and inserts zero-size overlays for clipped strokes below the baseline or continuation dashes. | No further layout copies or splits: box dimensions, glue, lyrics and alternate-layer placement stay fixed. No node references survive the callback. |
 
 Inline `\lrep`/`\rrep` signs retain lyric dots and the authored rule width and
 depth. On all physical lyric lines, the rule uses the measure-bar target,

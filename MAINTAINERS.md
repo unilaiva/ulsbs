@@ -75,6 +75,12 @@ Before distributing an engine change:
   ink clearance, scoped scalar verse spacing and font-based translation/prose
   leading. Read current styling values from the runtime and presets; use explicit
   fixture policies rather than pinning evolving defaults.
+- For [repeat-bar ownership](ARCHITECTURE.md#repeat-bars-across-layout-phases), run
+  `test_repeat_diagnostics`, the affected layout/music tests, and
+  `l3build check repeat-bars`. Check that one end marker closes only the last
+  segment of a repeat spanning columns, that physical breaks have continuation
+  cues, and that dry splits leave live nodes and once-only hooks/writes alone.
+  Compare original spacing with and without alternate layers in a small book.
 - Check content, pagination/navigation and ID/occurrence semantics separately
   from pixels. Inspect remaining visual differences explicitly rather than
   assuming historical byte identity. Check all twelve layer names/defaults and

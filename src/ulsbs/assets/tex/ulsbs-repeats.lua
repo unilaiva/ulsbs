@@ -11,10 +11,10 @@
 -- State: private attributes, traversal helpers and the one-shot gap warning
 -- stay in this file's Lua chunk. Execution allocates attributes and globally
 -- publishes the same five TeX attribute macros, then registers the named
--- pre_shipout_filter callback once, in the original order, on file load.
--- TeX grouping/catcodes are not changed. Shipout reads current continuation
--- dimensions and snapshotted rule attributes; public policy overrides remain
--- with the TeX setters/dimensions, not these private helper implementations.
+-- pre_shipout_filter callback once, on file load. Attribute IDs and occurrence
+-- IDs are integer tags; height/gap attributes and continuation dimensions are
+-- scaled points. TeX owns these policies and can copy/split the tagged lists
+-- before shipout. Only the final page's repeat ink is rewritten here.
 
 --[[ Attributes survive boxing and page/column splitting. The primary
 attribute identifies a repeat occurrence; the others carry semantic
@@ -71,9 +71,9 @@ local function collect_rule(context, n, x, baseline, parent)
                normal_height = normal_height,
                x = x, gap = node.has_attribute(n, gap_attribute)
                  or tonumber(token.get_macro("ulsbs@repeat@minimumgap")) or 131072,
-               first_sequence = context.sequence,
-               repeat_id = repeat_id, last_sequence = context.sequence,
-              has_start = false, has_end = false }
+                first_sequence = context.sequence,
+                repeat_id = repeat_id, last_sequence = context.sequence,
+                has_start = false }
     context.groups[key] = group
   else
     if top < group.top then
@@ -164,34 +164,14 @@ walk_box = function(box, x, baseline, context)
   end
 end
 
---[[ Insert one zero-width overlay box immediately before the retained
-solid rule. Its copied rule inherits width, color state, direction, and
-other backend properties, while the wrapper shift positions the short dash
-at the requested vertical interval without affecting TeX layout. ]]
-local function add_dash(group, top, bottom)
-  local dash = node.copy(group.first)
-  dash.height = bottom - top
-  dash.depth = 0
-  local wrapper = node.new(hlist_id)
-  wrapper.width = 0
-  wrapper.height = 0
-  wrapper.depth = 0
-  wrapper.dir = group.first_parent.dir
-  wrapper.shift = bottom - group.baseline
-  wrapper.list = dash
-  group.first_parent.list = node.insert_before(
-    group.first_parent.list, group.first, wrapper)
-end
-
---[[ Associate each semantic end marker with the latest preceding physical
-segment of the same repeat on this shipped page. Earlier segments lack an
-end marker and are therefore known to continue on another column or page.
-Traversal order disambiguates multiple columns at the same repeat nesting
-level. ]]
-local function mark_ended_groups(context)
-  for _, marker in ipairs(context.end_markers) do
+-- Return end positions by segment, without modifying the measured groups.
+-- A zero-size marker has no useful x: use the latest preceding segment of
+-- its occurrence. Earlier segments on this page are outgoing continuations.
+local function segment_ends(groups, markers)
+  local ends = {}
+  for _, marker in ipairs(markers) do
     local candidate = nil
-    for _, group in pairs(context.groups) do
+    for _, group in pairs(groups) do
       if group.repeat_id == marker.repeat_id
          and group.last_sequence < marker.sequence
          and (not candidate
@@ -200,99 +180,102 @@ local function mark_ended_groups(context)
       end
     end
     if candidate then
-      candidate.has_end = true
-      candidate.end_sequence = marker.sequence
+      ends[candidate] = marker.sequence
     end
   end
+  return ends
 end
 
---[[ Only separate, completed occurrences at the same x can constrain one
-another. Semantic order, not extended ink tops, excludes nested/ongoing
-occurrences; split page/column segments never participate. ]]
-local gap_warning_emitted = false
-local function clip_minimum_gaps(context)
-  local ordered = {}
-  for _, group in pairs(context.groups) do
-    table.insert(ordered, group)
-  end
-  table.sort(ordered, function(a, b)
-    return a.first_sequence < b.first_sequence
-  end)
-  local previous_at_x = {}
-  for _, group in ipairs(ordered) do
-    local previous = previous_at_x[group.x]
-    if previous and previous.has_start and previous.has_end
-       and group.has_start and group.has_end
-       and not (previous.repeat_id == group.repeat_id)
-       and previous.end_sequence < group.first_sequence
-       and group.gap > 0 then
-      local original_top = group.top
-      group.top = math.min(group.bottom,
-        math.max(group.top, previous.bottom + group.gap))
-      group.gap_clipped = group.top > original_top
-      if group.top == group.bottom and not gap_warning_emitted then
-        texio.write_nl("term and log", "Package ulsbs Warning: Repeat minimum gap suppressed a bar with no positive stroke.")
-        gap_warning_emitted = true
-      end
+-- Given the preceding segment at this x, return the main rule's top (nil
+-- means zero the rule), an optional replacement overlay top, and whether to
+-- warn about an exhausted interval. All coordinates are page-relative sp.
+-- Semantic order excludes nested/ongoing occurrences even if ink overlaps.
+local function minimum_gap_ink(group, previous, ends)
+  if previous and previous.has_start and ends[previous]
+     and group.has_start and ends[group]
+     and previous.repeat_id ~= group.repeat_id
+     and ends[previous] < group.first_sequence and group.gap > 0 then
+    local top = math.min(group.bottom, math.max(group.top, previous.bottom + group.gap))
+    local exhausted = top == group.bottom
+    if top > group.top then
+      if exhausted then return nil, nil, true end
+      -- A clipped stroke wholly below the original baseline needs a shifted
+      -- overlay instead of a rule with negative height.
+      if top > group.baseline then return nil, top end
     end
-    previous_at_x[group.x] = group
+    return top, nil, exhausted
   end
+  return group.top
 end
 
---[[ Add two outward-facing dashes only at split boundaries. On an incoming
-segment, reset the solid rule to the normal first-line height and place the
-dashes above it. On an outgoing segment, preserve the normal bottom and
-place the dashes below it. Genuine repeat endpoints stay solid and receive
-no continuation marks. ]]
-local function add_continuation_dashes(group)
-  local dash = tex.dimen.ulRepeatBarContinuationDashLength
-  local gap = tex.dimen.ulRepeatBarContinuationDashGap
+-- Transfer a copy of the retained rule to a zero-size overlay in the shipped
+-- list. Its insertion point preserves the original color/direction context.
+local function insert_overlay(group, top, bottom)
+  local ink = node.copy(group.first)
+  ink.height = bottom - top
+  ink.depth = 0
+  local wrapper = node.new(hlist_id)
+  wrapper.width = 0
+  wrapper.height = 0
+  wrapper.depth = 0
+  wrapper.dir = group.first_parent.dir
+  wrapper.shift = bottom - group.baseline
+  wrapper.list = ink
+  group.first_parent.list = node.insert_before(
+    group.first_parent.list, group.first, wrapper)
+end
+
+-- Rewrite the shipped segment's ink only, without repacking. Place split
+-- cues outward from the normal reach; a genuine endpoint needs no cue.
+local function rewrite_segment(group, ended, top, overlay_top, dash, gap)
   if not group.has_start then
-    local normal_top = group.baseline - group.normal_height
-    group.top = normal_top
-    add_dash(group, normal_top - 2 * dash - 2 * gap,
-                    normal_top - dash - 2 * gap)
-    add_dash(group, normal_top - dash - gap, normal_top - gap)
+    top = group.baseline - group.normal_height
+    insert_overlay(group, top - 2 * dash - 2 * gap, top - dash - 2 * gap)
+    insert_overlay(group, top - dash - gap, top - gap)
   end
-  if not group.has_end then
-    local normal_bottom = group.bottom
-    add_dash(group, normal_bottom + gap,
-                    normal_bottom + dash + gap)
-    add_dash(group, normal_bottom + dash + 2 * gap,
-                    normal_bottom + 2 * dash + 2 * gap)
+  if not ended then
+    local bottom = group.bottom
+    insert_overlay(group, bottom + gap, bottom + dash + gap)
+    insert_overlay(group, bottom + dash + 2 * gap, bottom + 2 * dash + 2 * gap)
+  end
+  if overlay_top then insert_overlay(group, overlay_top, group.bottom) end
+  if top then
+    group.first.height = group.baseline - top
+    group.first.depth = group.bottom - group.baseline
+  end
+  for _, rule in ipairs(group.rules) do
+    if not top or rule ~= group.first then
+      rule.width, rule.height, rule.depth = 0, 0, 0
+    end
   end
 end
 
---[[ Shipout entry point: discover physical repeat segments, resolve their
-semantic endpoints, add continuation cues, then enlarge one fragment to
-cover the whole segment and zero all remaining fragments. LuaTeX omits
-zero-sized rules, leaving one solid PDF rectangle plus any break dashes. ]]
+local gap_warning_emitted = false
+-- LuaTeX lends the actual page after line, column and page splitting. Measure
+-- all segments first (sp, x from the left and y increasing down), then mutate
+-- only tagged rule ink and insert overlays into their original lists. Layout
+-- is final: no fit probes or splits follow, and no references survive shipout.
 local function coalesce_repeat_bars(head)
   local context = { groups = {}, end_markers = {}, sequence = 0 }
   walk_box(head, 0, head.height, context)
-  mark_ended_groups(context)
-  clip_minimum_gaps(context)
+  local ends = segment_ends(context.groups, context.end_markers)
+  local ordered = {}
   for _, group in pairs(context.groups) do
-    add_continuation_dashes(group)
-    if group.gap_clipped
-       and (group.top >= group.bottom or group.top > group.baseline) then
-      if group.top < group.bottom then
-        add_dash(group, group.top, group.bottom)
-      end
-      group.first.width = 0
-      group.first.height = 0
-      group.first.depth = 0
-    else
-      group.first.height = group.baseline - group.top
-      group.first.depth = group.bottom - group.baseline
+    ordered[#ordered + 1] = group
+  end
+  table.sort(ordered, function(a, b) return a.first_sequence < b.first_sequence end)
+
+  local dash = tex.dimen.ulRepeatBarContinuationDashLength
+  local gap = tex.dimen.ulRepeatBarContinuationDashGap
+  local previous_at_x = {}
+  for _, group in ipairs(ordered) do
+    local top, overlay_top, exhausted = minimum_gap_ink(group, previous_at_x[group.x], ends)
+    if exhausted and not gap_warning_emitted then
+      texio.write_nl("term and log", "Package ulsbs Warning: Repeat minimum gap suppressed a bar with no positive stroke.")
+      gap_warning_emitted = true
     end
-    for _, rule in ipairs(group.rules) do
-      if not (rule == group.first) then
-        rule.width = 0
-        rule.height = 0
-        rule.depth = 0
-      end
-    end
+    rewrite_segment(group, ends[group] ~= nil, top, overlay_top, dash, gap)
+    previous_at_x[group.x] = group
   end
   return true
 end

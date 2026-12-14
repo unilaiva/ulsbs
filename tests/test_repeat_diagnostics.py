@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Lari Natri <lari.natri@iki.fi>
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Wrapped repeat overlays preserve layout without spurious box diagnostics."""
+"""Check retained repeat geometry, shipout ink and once-only source effects."""
 
 import json
 import os
@@ -206,6 +206,8 @@ end
     def test_minimum_gap_clips_only_separate_completed_repeat_ink(self):
         # Capture the actual registered callback, then exercise real LuaTeX
         # nodes at exact coordinates without relying on font/layout rounding.
+        # Packed wrappers contribute 6pt of glue on each axis (nominally 1pt).
+        # In the split case the single end belongs only to the later segment.
         capture = r"""\directlua{
 local original = luatexbase.add_to_callback
 luatexbase.add_to_callback = function(name, fn, description, ...)
@@ -222,14 +224,38 @@ end
 local attr = tonumber(token.get_macro('ulsbs@rep@attribute'))
 local startattr = tonumber(token.get_macro('ulsbs@rep@startattribute'))
 local endattr = tonumber(token.get_macro('ulsbs@rep@endattribute'))
+local heightattr = tonumber(token.get_macro('ulsbs@rep@heightattribute'))
 local gapattr = tonumber(token.get_macro('ulsbs@rep@gapattribute'))
 local sp = 65536
+local function prepend(n, child)
+  n.next = child; child.prev = n
+  return n
+end
+local function stretched_glue()
+  local glue = node.new('glue')
+  glue.width = sp; glue.stretch = 5 * sp
+  return glue
+end
+local function at_position(box, spec)
+  if spec.packed then
+    local v = node.vpack(prepend(stretched_glue(), box), 6 * sp, 'exactly')
+    box = node.hpack(prepend(stretched_glue(), v), 6 * sp, 'exactly')
+    box.width = 0
+  elseif spec.x then
+    local kern = node.new('kern'); kern.kern = spec.x * sp
+    local wrapper = node.new('hlist'); wrapper.dir = 'TLT'
+    wrapper.list = prepend(kern, box)
+    box = wrapper
+  end
+  box.shift = spec.baseline * sp
+  return box
+end
 local function check(label, specs, expected)
   local page = node.new('hlist')
   page.dir = 'TLT'
   page.height = 0
   page.width = 100 * sp
-  local tail, rules, boxes = nil, {}, {}
+  local tail, rules, boxes, positions = nil, {}, {}, {}
   local function append(n)
     if tail then tail.next = n; n.prev = tail else page.list = n end
     tail = n
@@ -241,14 +267,16 @@ local function check(label, specs, expected)
     rule.depth = (s.bottom - s.baseline) * sp
     node.set_attribute(rule, attr, s.id or i)
     if not (s.start == false) then node.set_attribute(rule, startattr, 1) end
+    if s.normal then node.set_attribute(rule, heightattr, s.normal * sp) end
     if s.gap then node.set_attribute(rule, gapattr, s.gap * sp) end
     local box = node.new('hlist')
     box.dir = 'TLT'
     box.list = rule
     box.width = 0; box.height = 0; box.depth = 0
-    box.shift = s.baseline * sp
-    append(box)
-    rules[i] = rule; boxes[i] = box
+    local positioned = at_position(box, s)
+    append(positioned)
+    local dimensions = {positioned.width, positioned.height, positioned.depth, positioned.shift}
+    rules[i] = rule; boxes[i] = box; positions[i] = dimensions
     if not (s.finish == false) then
       local marker = node.new('whatsit', 'user_defined')
       marker.type = 100; marker.value = 0
@@ -265,28 +293,36 @@ local function check(label, specs, expected)
     end
   end
   assert(repeat_gap_callback(page))
+  local positioned = page.list
   for i, e in ipairs(expected) do
+    while positioned.id == node.id('whatsit') do positioned = positioned.next end
+    local d = positions[i]
+    assert(positioned.width == d[1] and positioned.height == d[2] and
+           positioned.depth == d[3] and positioned.shift == d[4], label .. ': packed layout changed')
+    positioned = positioned.next
     local rule, box = rules[i], boxes[i]
     assert(box.width == 0 and box.height == 0 and box.depth == 0,
            label .. ': layout changed')
     if e.zero then
       assert(rule.width == 0 and rule.height == 0 and rule.depth == 0, label)
-      if e.top then
-        local overlay = box.list
-        assert(overlay.id == node.id('hlist'), label .. ': missing overlay')
-        assert(overlay.width == 0 and overlay.height == 0 and overlay.depth == 0)
-        local dash = overlay.list
-        local bottom = specs[i].baseline * sp + overlay.shift
-        assert(bottom == e.bottom * sp and bottom - dash.height == e.top * sp,
-               label .. ': overlay interval')
-        assert(dash.height > 0 and dash.depth == 0)
-      end
     else
       assert(specs[i].baseline * sp - rule.height == e.top * sp,
              label .. ': incorrect top')
       assert(specs[i].baseline * sp + rule.depth == e.bottom * sp,
              label .. ': incorrect bottom')
     end
+    local overlay = box.list
+    for _, interval in ipairs(e.overlays or {}) do
+      assert(overlay.id == node.id('hlist'), label .. ': missing overlay')
+      assert(overlay.width == 0 and overlay.height == 0 and overlay.depth == 0)
+      local dash = overlay.list
+      local bottom = specs[i].baseline * sp + overlay.shift
+      assert(bottom == interval[2] * sp and bottom - dash.height == interval[1] * sp,
+             label .. ': overlay interval')
+      assert(dash.width == sp and dash.height > 0 and dash.depth == 0)
+      overlay = overlay.next
+    end
+    assert(overlay == rule and not rule.next, label .. ': unexpected overlay')
   end
   assert(page.width == 100 * sp and page.height == 0)
   node.flush_node(page)
@@ -302,32 +338,44 @@ check('custom', {first, {top=-100, bottom=30, baseline=25,gap=5}},
 check('already-clear', {first, {top=20, bottom=30, baseline=25}},
       {{top=0,bottom=12}, {top=20,bottom=30}})
 check('below-baseline', {first, {top=-100,bottom=20,baseline=13}},
-      {{top=0,bottom=12}, {zero=true,top=14,bottom=20}})
+       {{top=0,bottom=12}, {zero=true,overlays={{14,20}}}})
 check('exhausted', {first, {top=-100,bottom=13,baseline=13}},
       {{top=0,bottom=12}, {zero=true}})
 check('exhausted-again', {first, {top=-100,bottom=13,baseline=13}},
       {{top=0,bottom=12}, {zero=true}})
 check('outgoing', {{top=0,bottom=12,baseline=10,finish=false},
-                   {top=-100,bottom=30,baseline=25}},
-      {{top=0,bottom=12}, {top=-100,bottom=30}})
+                    {top=-100,bottom=30,baseline=25}},
+       {{top=0,bottom=12,overlays={{13,15},{16,18}}}, {top=-100,bottom=30}})
 check('incoming', {first, {top=10,bottom=30,baseline=25,start=false}},
-      {{top=0,bottom=12}, {top=10,bottom=30}})
+       {{top=0,bottom=12}, {top=10,bottom=30,overlays={{4,6},{7,9}}}})
 check('same-occurrence', {{top=0,bottom=12,baseline=10,id=1},
                          {top=5,bottom=30,baseline=25,id=1}},
       {{top=0,bottom=30}, {zero=true}})
 check('nested-ongoing', {{top=0,bottom=40,baseline=10,finish=false},
-                        {top=-100,bottom=30,baseline=25}},
-      {{top=0,bottom=40}, {top=-100,bottom=30}})
+                         {top=-100,bottom=30,baseline=25}},
+       {{top=0,bottom=40,overlays={{41,43},{44,46}}}, {top=-100,bottom=30}})
 check('nested-completed', {{top=0,bottom=40,baseline=10,finish=false},
-                          {top=-100,bottom=30,baseline=25,close=1}},
-      {{top=0,bottom=40}, {top=-100,bottom=30}})
+                           {top=-100,bottom=30,baseline=25,close=1}},
+       {{top=0,bottom=40}, {top=-100,bottom=30}})
+check('nested-expanded-glue', {{top=0,bottom=12,baseline=10,packed=true},
+                               {top=-100,bottom=30,baseline=25,x=6}},
+       {{top=0,bottom=12}, {top=14,bottom=30}})
+check('same-page-segments', {{top=0,bottom=12,baseline=10,id=1,finish=false},
+                            {top=8,bottom=30,baseline=25,id=1,start=false,finish=false},
+                            {top=-3,bottom=12,baseline=10,id=1,start=false,finish=false,normal=5,packed=true},
+                            {top=8,bottom=30,baseline=25,id=1,start=false,x=6}},
+       {{top=0,bottom=30,overlays={{31,33},{34,36}}}, {zero=true},
+        {top=5,bottom=30,overlays={{-1,1},{2,4}}}, {zero=true}})
 }
 Gap probe.
 """
         # This is a controlled fallback-policy probe, not a frozen assertion
         # about the author's current presentation defaults.
-        output = self.compile_source(capture + lifecycle.document(probe, r"\ulRepeatBarMinimumGap{2pt}"))
-        self.assertEqual(len(re.findall(r"REPEAT-GAP-PASS:", output)), 12)
+        output = self.compile_source(capture + lifecycle.document(
+            probe, r"\ulRepeatBarMinimumGap{2pt}"
+                   r"\ulRepeatBarContinuationDashLength=2pt\relax"
+                   r"\ulRepeatBarContinuationDashGap=1pt\relax"))
+        self.assertEqual(len(re.findall(r"REPEAT-GAP-PASS:", output)), 14)
         self.assertEqual(output.count("Repeat minimum gap suppressed a bar"), 1)
 
 
