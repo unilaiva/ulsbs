@@ -395,12 +395,15 @@ class MultikeyRangeTests(unittest.TestCase):
     def test_qpdf_policy_applies_to_tool_and_recorded_package_version(self):
         master, canonical, manifest = synthetic(self.root, 1)
         index = json.loads(package_ranges(master, canonical, manifest, self.root / "policy").read_text())
-        with patch("ulsbs.multikey_ranges.MULTIKEY_MIN_QPDF_VERSION", (99, 1, 0)):
-            with patch("ulsbs.multikey_ranges._run", return_value="qpdf version 99.0.0"), \
-                    self.assertRaisesRegex(ValueError, r"qpdf >= 99\.1\.0 required"):
-                qpdf_version()
-            with self.assertRaisesRegex(ValueError, "packaging"):
-                validate_index(index)
+        with patch("ulsbs.toolchain.MULTIKEY_MIN_QPDF_VERSION", (99, 1, 0)), \
+                patch("ulsbs.toolchain.subprocess.run") as run, \
+                self.assertRaisesRegex(ValueError, r"qpdf >= 99\.1\.0 required"):
+            run.return_value.returncode = 0
+            run.return_value.stdout = "qpdf version 99.0.0"
+            qpdf_version()
+        with patch("ulsbs.multikey_ranges.MULTIKEY_MIN_QPDF_VERSION", (99, 1, 0)), \
+                self.assertRaisesRegex(ValueError, "packaging"):
+            validate_index(index)
 
     def test_page_labels_are_preserved_when_number_tree_is_rebased(self):
         master, canonical, manifest = synthetic(self.root, 5)
@@ -452,7 +455,8 @@ class MultikeyRangeTests(unittest.TestCase):
         self.assertEqual(extraction[:7], ["qpdf", str(master.resolve()), "--deterministic-id",
                                          "--pages", ".", "1-1", "--"])
         self.assertTrue(any(call[1] == "--check" for call in calls))
-        with patch("ulsbs.multikey_ranges._run", return_value="qpdf version 12.1.0"):
+        with patch("ulsbs.toolchain.subprocess.run", return_value=subprocess.CompletedProcess(
+                ["qpdf", "--version"], 0, "qpdf version 12.1.0", "")):
             with self.assertRaisesRegex(ValueError, "12.2.0"):
                 package_ranges(master, canonical, manifest, self.root / "old")
         with patch("ulsbs.multikey_ranges.subprocess.run", return_value=subprocess.CompletedProcess(

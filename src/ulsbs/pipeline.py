@@ -18,7 +18,6 @@ This file is part of the 'ulsbs' package.
 from __future__ import annotations
 
 import concurrent.futures as cf
-import importlib.metadata
 import hashlib
 import json
 import os
@@ -256,37 +255,6 @@ def die_log(ui: UI, cfg: Config, job: Job, cwd: Path, message: str, log_path: Pa
     if ABORT_EVENT.is_set():
         raise KeyboardInterrupt()
     raise CompileError(message, log_path)
-
-
-def require_tools(*, multikey: bool = False) -> None:
-    """Fail early with installation guidance for missing build dependencies.
-
-    qpdf is optional for ordinary builds. When ``multikey`` is true, also check
-    its minimum version; semantic qualification still happens for every range.
-    """
-    for t in ("lualatex", "lilypond-book", "lilypond"):
-        if which(t) is None:
-            raise SystemExit(f"'{t}' binary not found in PATH")
-    try:
-        installed = importlib.metadata.version("pikepdf")
-    except importlib.metadata.PackageNotFoundError:
-        installed = "not installed"
-    major = re.match(r"\d+", installed)
-    if major is None or int(major[0]) < 10:
-        raise SystemExit(
-            f"Python dependency 'pikepdf>=10' is required for PDF font deduplication "
-            f"(found: {installed}). "
-            "Install it with pip install --upgrade 'pikepdf>=10' "
-            "(or apt install python3-pikepdf if version 10+ is available), "
-            "or rebuild the compiler container."
-        )
-    if multikey:
-        from .multikey_ranges import qpdf_version
-
-        try:
-            qpdf_version()
-        except (OSError, ValueError) as error:
-            raise SystemExit(f"qpdf is required for MULTIKEY range packaging: {error}") from error
 
 
 def build_include_paths(cfg: Config, job: Job) -> tuple[dict[str, str], list[str], list[Path]]:
@@ -1511,14 +1479,14 @@ def _logged_stage(ui, cfg, job, stage, /, *args, **kwargs):
 
 def _publish_ordinary_pdf(cfg, job, input_tex, produced_pdf, dst_pdf, *, emit):
     """Publish the sidecar before atomically replacing the viewer's PDF."""
-    sidecar = dst_pdf.with_suffix(".synctex.gz")
+    sidecar = dst_pdf.with_name(job.edition.ordinary.synctex.name)
     fd, temporary = tempfile.mkstemp(dir=dst_pdf.parent)
     os.close(fd)
     try:
         shutil.copy2(produced_pdf, temporary)
         sidecar.unlink(missing_ok=True)
         dst_pdf.with_suffix(".synctex").unlink(missing_ok=True)
-        if cfg.synctex:
+        if job.outputs(cfg.output_options).synctex is not None:
             try:
                 publish_sidecar(
                     produced_pdf.with_suffix(".synctex.gz"), sidecar,
@@ -1599,7 +1567,8 @@ def _compile_one_job(ui, assets, cfg, job, staged: list[JobRecord],
 
     processed_tex, _, step = _logged_stage(
         ui, cfg, job, step_lilypond_book, ui=ui, job=job, input_tex=input_tex, env=env,
-        lp_include_args=lp_include_args, step=1, synctex=cfg.synctex and not job.multikey,
+        lp_include_args=lp_include_args, step=1,
+        synctex=job.outputs(cfg.output_options).synctex is not None,
         diagnostics=diagnostics,
     )
     basename = processed_tex.stem

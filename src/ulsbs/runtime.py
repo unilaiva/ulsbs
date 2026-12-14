@@ -15,7 +15,7 @@ from .util import SystemInfo
 
 @dataclass(frozen=True)
 class Runtime:
-    """Execution identity and local resource observations (none for deploy-only)."""
+    """Execution identity and optional local resource observations."""
 
     project_paths: ProjectPaths
     in_container: bool

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Preview selected editions, possible outputs, and tool requirements with
+  `ulsbs-compile --plan` or `--plan-json`. Use `--doctor` to check the selected
+  toolchain without starting a compile or launching a container.
 - Hide beat marks by default in the `lyric` variant without hiding measure bars.
   Use `\ulShowBeats{true}` in the preamble to opt back in.
 - In VS Code, keep New Songbook creation inside the selected workspace folder

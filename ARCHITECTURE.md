@@ -109,6 +109,38 @@ file-level bind at the selected source's container path. The resolved temp bind
 is separate. See [build jobs and publication](#build-jobs-and-publication) for
 the locking, delegation and temp ownership contract.
 
+#### Read-only build inspection
+
+`--plan`, `--plan-json`, and `--doctor` share config and job-queue validation
+with the compiler. They exit before acquiring a lease or entering build
+orchestration. They do not sample worker resources or report a worker count;
+that count is chosen in the actual execution environment. A plan with `--pull`
+describes the current checkout, not the result of a future pull.
+
+`--plan-json` emits one object on stdout on success, with `schema_version: 1`.
+Project, config, result and deployment paths are absolute in the environment
+producing the report. `books[].source` is project-relative; `primary_output`,
+`output_paths` and the optional `range_path_prefix` on each job are relative to
+`result_dir`. `output_paths` lists planned ownership, including media directory
+roots and the multikey index rather than page ranges whose bounds are not yet
+known. `setting_sources` lists non-default contributors by normalized setting
+key. `tools.launcher` and `tools.compiler` are unprobed requirements, not results:
+`required` means checked upfront, `optional` means missing tools skip a product,
+and `conditional` means missing tools can fail a later, content-dependent stage.
+Consumers should tolerate additive fields and check `schema_version` before
+assuming an output shape. A usage, config, or planning error exits nonzero and
+does not emit a JSON plan.
+
+When adding an output, put static eligibility and paths in `Edition.outputs()`
+and include the destination in `EditionOutputs.reservations()`. This keeps
+collision checks and both plan formats in sync without teaching the CLI about
+each product. For an external dependency, update `compiler_tools()` in
+`toolchain.py` using the planned outputs rather than raw profile switches where
+possible. The same requirements feed the plan, doctor, and compiler's required
+tool gate. Keep probes lazy: constructing a requirement must never probe the
+machine. The doctor only probes compiler requirements when it is running in the
+selected compiler environment.
+
 ## Song Engine
 
 `ulsbs-songbook.cls` and `ulsbs.sty` are the public entries. Both reject engines

@@ -42,6 +42,7 @@ import pikepdf
 
 from .constants import MULTIKEY_INDEX_MAX_BYTES, MULTIKEY_MIN_QPDF_VERSION
 from .editions import OrdinaryPaths, RangeFamily
+from .toolchain import qpdf_version
 from .util import run_cmd
 
 # Stable layer identity, not a tunable policy: changes must be coordinated with
@@ -802,22 +803,6 @@ def _run(argv):
     result = subprocess.run(argv, check=False, capture_output=True, text=True)
     _require(result.returncode == 0, f"qpdf failed ({result.returncode}): {result.stderr.strip()}")
     return result.stdout
-
-
-def qpdf_version() -> str:
-    """Run qpdf from PATH and return its accepted major.minor.patch version.
-
-    This optional early preflight writes no files. ValueError reports command
-    failure, unrecognized output or a version below the shared toolchain policy;
-    launch failures such as a missing executable raise OSError. Passing the gate
-    does not replace per-output qpdf and structural checks during packaging.
-    """
-    version_text = _run(["qpdf", "--version"])
-    match = re.search(r"qpdf version (\d+)\.(\d+)\.(\d+)", version_text)
-    minimum = ".".join(map(str, MULTIKEY_MIN_QPDF_VERSION))
-    _require(match is not None and tuple(map(int, match.groups())) >= MULTIKEY_MIN_QPDF_VERSION,
-             f"qpdf >= {minimum} required")
-    return ".".join(match.groups())
 
 
 def package_ranges(master: Path, canonical: Path, manifest: dict, staging_dir: Path, *,

@@ -137,6 +137,8 @@ class Config:
 
     # Runtime-only section
     runtime: Runtime | None = None
+    setting_sources: Mapping[str, tuple[str, ...]] = field(default_factory=dict, kw_only=True,
+                                                          repr=False, compare=False)
 
     @cached_property
     def output_options(self) -> OutputOptions:
@@ -146,6 +148,7 @@ class Config:
             midi=self.midifiles, audio=self.audiofiles,
             optional_midi=self.midifiles_allow_for_optional_variants,
             optional_audio=self.audiofiles_allow_for_optional_variants,
+            synctex=self.synctex,
         )
 
     @property
@@ -794,7 +797,7 @@ def merge_config(
         file_values["modified_cover_png"] = _parse_modified_cover_png_rules(file_values["modified_cover_png"])
 
     values = vars(Config(config_dir=Path("."))).copy()
-    for key in ("profile", "config_path", "config_dir", "runtime"):
+    for key in ("profile", "config_path", "config_dir", "runtime", "setting_sources"):
         del values[key]
     values = {"sequential": False, **values, **file_values, **environment, **command_line}
     sources = (dict.fromkeys(values, ("default",)) | file_sources
@@ -851,9 +854,9 @@ def build_config(
     *, args_ns: Any | None, config_path: str | Path, profile: str = "default",
     env: Mapping[str, str] = os.environ, runtime_project_paths: ProjectPaths,
     runtime_in_container: bool, runtime_unique_id: str, ui: UI | None = None,
-    delegated_documents: tuple[Path, ...] | None = None,
+    delegated_documents: tuple[Path, ...] | None = None, inspect_only: bool = False,
 ) -> Config:
-    """Assemble a compiler config; probe resources only after resolving its inputs."""
+    """Assemble a compiler config; skip execution sizing for plan/doctor and deploy-only."""
     cfg_path = Path(config_path).resolve()
     flat, profiles = parse_toml_layer(cfg_path)
     merged = merge_config(flat, profiles, profile=profile, environment=parse_env_layer(env),
@@ -861,7 +864,7 @@ def build_config(
     cfg = resolve_config_paths(merged, config_path=cfg_path, profile=profile,
                                project_root=runtime_project_paths.project_root,
                                in_container=runtime_in_container, delegated_documents=delegated_documents)
-    info = None if cfg.deploy_only else system_info()
+    info = None if inspect_only or cfg.deploy_only else system_info()
     if info is not None:
         policy = derive_runtime_policy(
             info, sequential=merged.values["sequential"],
@@ -876,4 +879,5 @@ def build_config(
             for warning in policy.warnings:
                 ui.warning_line(warning)
 
-    return replace(cfg, runtime=Runtime(runtime_project_paths, runtime_in_container, runtime_unique_id, info))
+    return replace(cfg, runtime=Runtime(runtime_project_paths, runtime_in_container, runtime_unique_id, info),
+                   setting_sources=merged.sources)

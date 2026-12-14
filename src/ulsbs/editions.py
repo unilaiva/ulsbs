@@ -74,6 +74,11 @@ class OrdinaryPaths:
         return Path(self.stem + _PDF_SUFFIX)
 
     @property
+    def synctex(self) -> Path:
+        """Name the local source-navigation sidecar, which is not deployed."""
+        return self.pdf.with_suffix(".synctex.gz")
+
+    @property
     def metadata(self) -> Path:
         return Path(c.RESULT_JSON_SUBDIRNAME) / (self.stem + _JSON_SUFFIX)
 
@@ -103,6 +108,7 @@ class OutputOptions:
     audio: bool
     optional_midi: bool
     optional_audio: bool
+    synctex: bool = True
 
 
 @dataclass(frozen=True)
@@ -117,6 +123,7 @@ class EditionOutputs:
     modified_cover: Path | None = None
     midi: Path | None = None
     audio: Path | None = None
+    synctex: Path | None = None
 
     @property
     def primary(self) -> Path:
@@ -129,7 +136,7 @@ class EditionOutputs:
     def reservations(self) -> tuple[Path, ...]:
         """Reserve files and media directory roots; an index keys exactly one family."""
         return (self.primary, *self.printouts, *(path for path in (
-            self.metadata, self.cover, self.modified_cover, self.midi, self.audio,
+            self.metadata, self.cover, self.modified_cover, self.midi, self.audio, self.synctex,
         ) if path is not None))
 
 
@@ -175,6 +182,7 @@ class Edition:
         printouts = Path(c.RESULT_PRINTOUT_SUBDIRNAME)
         return EditionOutputs(
             pdf=self.ordinary.pdf,
+            synctex=self.ordinary.synctex if options.synctex else None,
             metadata=self.ordinary.metadata if options.metadata else None,
             printouts=(
                 printouts / f"printout-BOOKLET_{stem}-on-A4-doublesided-needs-cutting.pdf",

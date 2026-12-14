@@ -298,6 +298,36 @@ Run only one build or deployment at a time per project, including builds with
 `--no-deploy`. If another invocation is active, wait for it to finish and retry.
 You can still compile multiple books and variants in parallel in one invocation.
 
+### Preview a build or check its tools
+
+```sh
+./ulsbs/ulsbs-compile --plan --profile dev
+./ulsbs/ulsbs-compile --plan-json --variants default,lyric
+./ulsbs/ulsbs-compile --doctor --no-container --variants default
+```
+
+`--plan` resolves the same project, profile, and edition selection as a build.
+It shows unavailable variants, multikey eligibility, possible output paths, and
+the required, optional, and content-dependent tools. The plan reads configuration
+and main documents but does not check tools, set up directories, start a
+container, pull updates, clear caches, or deploy. It is not a prediction of which
+outputs a successful build will produce: for example, an audio directory still
+depends on the songs producing MIDI. `--plan-json` writes the same information as
+one [versioned JSON object](ARCHITECTURE.md#read-only-build-inspection) for scripts.
+It never uses terminal colors. The text plan and doctor follow the compiler's
+terminal color policy, including `--plain-output` and `NO_COLOR`.
+
+`--doctor` checks tools for the selected build without compiling. For a container
+build run from the host, it checks that the launcher executable is on `PATH`;
+it does not check daemon access, image readiness, or the tools inside the image.
+To check those compiler tools, open `--shell` explicitly, then run
+`python3 -m ulsbs --doctor` in that shell with the same profile and build selection.
+For `--no-container`, the doctor checks the host compiler tools directly. It exits
+nonzero if a required check fails; missing optional or content-dependent tools
+are reported but do not change the exit status. These checks cover executable
+discovery and the existing minimum-version gates, not TeX packages, fonts,
+soundfonts, or a full build.
+
 ### Main document filename conventions
 
 - `_NODEPLOY`: outputs from a main document containing this marker are never deployed.

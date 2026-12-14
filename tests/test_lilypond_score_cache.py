@@ -808,23 +808,28 @@ class ScoreCacheCliTests(unittest.TestCase):
         from ulsbs import cli
         from ulsbs.config import Config
         from ulsbs.deploy import DeploymentResult
+        from ulsbs.jobs import Job
         from ulsbs.pipeline import JobSuccess, ParallelRunResult
 
         ui = Mock()
+        ui.fmt_variant.side_effect = str
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         root = Path(temporary.name)
         project = SimpleNamespace(config_file=Path("ulsbs-config.toml"),
                                   project_root=root, temp_dir=root / "temp", result_dir=root / "result")
+        doc = root / "book.tex"
+        job = Job(doc, doc.stem, "default", project.temp_dir / "book" / "default")
         cfg = replace(Config(), use_container=delegate, clean_temp=False, deploy=False,
+                      songbooks=(doc,),
                       shell=special == "shell", deploy_last=special == "deploy-last",
                       deploy_common=special == "deploy-common",
                       runtime=SimpleNamespace(in_container=in_container, project_paths=project,
                                               unique_id="test"))
         events = []
-        outcome = ParallelRunResult(successes=[JobSuccess(Mock(), 0)], failures=[])
+        outcome = ParallelRunResult(successes=[JobSuccess(job, 0)], failures=[])
         mocks = dict(build_config=Mock(return_value=cfg), setup_temp_dir=Mock(),
-                     build_job_queue=Mock(return_value=[Mock()]), require_tools=Mock(),
+                      build_job_queue=Mock(return_value=[job]), require_tools=Mock(),
                       print_plan_summary=Mock(),
                      deploy_results=Mock(return_value=DeploymentResult()),
                       run_self_in_container=Mock(return_value=0),

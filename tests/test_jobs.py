@@ -15,7 +15,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from ulsbs import cli, pipeline
+from ulsbs import cli, pipeline, toolchain
 from ulsbs.config import Config
 from ulsbs.constants import MULTIKEY_FNAMEPART, RESULT_TYPE_MULTIKEY_PDF
 from ulsbs.diagnostics import JobDiagnostics
@@ -199,7 +199,7 @@ class MultikeyJobTests(unittest.TestCase):
         jobs = {(job.variant, job.multikey): job for job in build_job_queue(cfg)}
         ordinary = jobs["charango", False].planned_outputs
         self.assertEqual({path.as_posix() for path in ordinary.reservations()}, {
-            "book_CHARANGO_A5.pdf", "json/book_CHARANGO_A5.json",
+            "book_CHARANGO_A5.pdf", "book_CHARANGO_A5.synctex.gz", "json/book_CHARANGO_A5.json",
             "printouts/printout-BOOKLET_book_CHARANGO_A5-on-A4-doublesided-needs-cutting.pdf",
             "printouts/printout-EASY_book_CHARANGO_A5-on-A4-sidebyside-simple.pdf",
             "images/book_CHARANGO_A5.png", "images/book_CHARANGO_A5_MODIFIED.png",
@@ -212,7 +212,8 @@ class MultikeyJobTests(unittest.TestCase):
         self.assertEqual(companion.reservations(), (Path("multikey/book_CHARANGO_A5_MULTIKEY_RANGES.json"),))
         self.assertEqual(companion.family.range_name(1, 50), "book_CHARANGO_A5_MULTIKEY_RANGE_1-50.pdf")
         self.assertNotEqual(companion.family.range_name(1, 50), default.family.range_name(1, 50))
-        off = replace(cfg, create_printouts=False, json=False, coverimage=False, midifiles=False, audiofiles=False)
+        off = replace(cfg, create_printouts=False, json=False, coverimage=False, midifiles=False,
+                      audiofiles=False, synctex=False)
         off_jobs = {(job.variant, job.multikey): job for job in build_job_queue(off)}
         self.assertEqual(off_jobs["charango", False].planned_outputs.reservations(), (Path("book_CHARANGO_A5.pdf"),))
         self.assertEqual(off_jobs["charango", True].planned_outputs, companion)
@@ -335,9 +336,9 @@ class JobToolPreflightTests(unittest.TestCase):
         for in_container in (False, True):
             with self.subTest(in_container=in_container), patch.dict(os.environ, {
                 "ULSBS_INTERNAL_RUNNING_IN_CONTAINER": "true" if in_container else "",
-            }), patch.object(pipeline, "which", return_value="/bin/tool"), patch.object(
-                pipeline.importlib.metadata, "version", return_value="10.0.0",
-            ), patch("ulsbs.multikey_ranges.qpdf_version", side_effect=FileNotFoundError("qpdf")) as version, \
+            }), patch.object(toolchain, "which", return_value="/bin/tool"), patch.object(
+                toolchain.importlib.metadata, "version", return_value="10.0.0",
+            ), patch.object(toolchain, "qpdf_version", side_effect=FileNotFoundError("qpdf")) as version, \
                     patch.object(cli, "run_jobs_parallel", side_effect=finish) as run:
                 flags = () if in_container else ("--no-container",)
                 with self.assertRaisesRegex(SystemExit, "qpdf is required for MULTIKEY range packaging"):

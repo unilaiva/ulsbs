@@ -15,7 +15,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from ulsbs import pipeline
+from ulsbs import pipeline, toolchain
 from ulsbs.config import Config
 from ulsbs.jobs import Job, build_job_basename
 from ulsbs.lock import JobLock
@@ -168,10 +168,10 @@ class PipelinePdfFontsTests(unittest.TestCase):
     def test_require_tools_checks_pikepdf_without_external_optimizer(self) -> None:
         for installed in ("10.0.0", "10.3.0", "11.0.0"):
             with self.subTest(installed=installed), \
-                    patch.object(pipeline, "which", return_value="/bin/tool") as which, \
-                    patch.object(pipeline.importlib.metadata, "version",
-                                 return_value=installed) as version:
-                pipeline.require_tools()
+                    patch.object(toolchain, "which", return_value="/bin/tool") as which, \
+                    patch.object(toolchain.importlib.metadata, "version",
+                                  return_value=installed) as version:
+                toolchain.require_tools(toolchain.compiler_tools(self.cfg, [self.job]))
                 self.assertEqual([call.args[0] for call in which.call_args_list],
                                  ["lualatex", "lilypond-book", "lilypond"])
                 version.assert_called_once_with("pikepdf")
@@ -179,10 +179,10 @@ class PipelinePdfFontsTests(unittest.TestCase):
     def test_require_tools_names_the_missing_executable(self) -> None:
         for missing in ("lualatex", "lilypond-book", "lilypond"):
             with self.subTest(missing=missing), patch.object(
-                pipeline, "which", side_effect=lambda tool: None if tool == missing else "/bin/tool",
-            ), patch.object(pipeline.importlib.metadata, "version") as version:
+                toolchain, "which", side_effect=lambda tool: None if tool == missing else "/bin/tool",
+            ), patch.object(toolchain.importlib.metadata, "version") as version:
                 with self.assertRaisesRegex(SystemExit, f"'{missing}' binary not found in PATH"):
-                    pipeline.require_tools()
+                    toolchain.require_tools(toolchain.compiler_tools(self.cfg, [self.job]))
                 version.assert_not_called()
 
     def test_standard_pipeline_has_no_external_index_stage_and_gates_publication(self) -> None:
@@ -238,13 +238,13 @@ class PipelinePdfFontsTests(unittest.TestCase):
 
     def test_require_tools_rejects_missing_or_unsupported_pikepdf(self) -> None:
         for installed in (None, "8.15.1", "9.11.0"):
-            missing = pipeline.importlib.metadata.PackageNotFoundError("pikepdf")
+            missing = toolchain.importlib.metadata.PackageNotFoundError("pikepdf")
             with self.subTest(installed=installed), \
-                    patch.object(pipeline, "which", return_value="/bin/tool"), \
-                    patch.object(pipeline.importlib.metadata, "version", return_value=installed,
+                    patch.object(toolchain, "which", return_value="/bin/tool"), \
+                    patch.object(toolchain.importlib.metadata, "version", return_value=installed,
                                  side_effect=missing if installed is None else None):
                 with self.assertRaises(SystemExit) as caught:
-                    pipeline.require_tools()
+                    toolchain.require_tools(toolchain.compiler_tools(self.cfg, [self.job]))
                 message = str(caught.exception)
                 for text in ("pikepdf>=10", installed or "not installed", "python3-pikepdf",
                              "rebuild the compiler container"):
@@ -252,16 +252,17 @@ class PipelinePdfFontsTests(unittest.TestCase):
 
     def test_multikey_preflights_qpdf_without_requiring_it_for_ordinary_jobs(self) -> None:
         """Missing extraction tooling fails early only when range output is requested."""
-        with patch.object(pipeline, "which", return_value="/bin/tool"), \
-                patch.object(pipeline.importlib.metadata, "version", return_value="10.3.0"), \
-                patch("ulsbs.multikey_ranges.qpdf_version", return_value="12.2.0") as version:
-            pipeline.require_tools()
+        with patch.object(toolchain, "which", return_value="/bin/tool"), \
+                patch.object(toolchain.importlib.metadata, "version", return_value="10.3.0"), \
+                patch.object(toolchain, "qpdf_version", return_value="12.2.0") as version:
+            toolchain.require_tools(toolchain.compiler_tools(self.cfg, [self.job]))
             version.assert_not_called()
-            pipeline.require_tools(multikey=True)
+            tools = toolchain.compiler_tools(self.cfg, [replace(self.job, multikey=True)])
+            toolchain.require_tools(tools)
             version.assert_called_once()
             version.side_effect = FileNotFoundError("qpdf missing")
             with self.assertRaisesRegex(SystemExit, "qpdf is required for MULTIKEY"):
-                pipeline.require_tools(multikey=True)
+                toolchain.require_tools(tools)
 
     def test_help_does_not_import_optimizer_or_pikepdf(self) -> None:
         code = """

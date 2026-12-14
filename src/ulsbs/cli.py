@@ -20,6 +20,7 @@ from uuid import uuid4
 
 import ulsbs.resultlist as resultlist
 
+from .build_plan import book_selections, deployment_warnings, print_build_plan, run_doctor
 from .config import CLI_SWITCHES, CLI_VALUE_OPTIONS, build_config, Config
 from .constants import CONFIG_FILENAME, RESULTLIST_BASENAME
 from .deploy import deploy_results
@@ -29,10 +30,11 @@ from .jobs import Job, build_job_queue
 from .lock import ProjectLockError, project_run_lock
 from .oom import OOMBaseline, report_oom
 from .paths import ProjectPaths
-from .pipeline import require_tools, run_jobs_parallel
+from .pipeline import run_jobs_parallel
 from .tempdir import setup_temp_dir
 from .ui import UI
 from .timing import Timings, collect, measure, format_minutes
+from .toolchain import compiler_tools, require_tools
 from .util import ensure_dir, run_cmd, which, create_unique_id
 
 class ArgFormatter(argparse.ArgumentDefaultsHelpFormatter, argparse.RawDescriptionHelpFormatter):
@@ -116,6 +118,13 @@ def build_arg_parser(ui: UI) -> argparse.ArgumentParser:
     pmodes.add_argument("--shell", action="store_true", help="Only open an interactive shell in the container; perform no other actions")
     pmodes.add_argument("--deploy-last", action="store_true", help="Only deploy last compilation results; perform no other actions")
     pmodes.add_argument("--deploy-common", action="store_true", help="Only deploy common assets (icons, metadata); perform no other actions")
+    inspection = pmodes.add_mutually_exclusive_group()
+    inspection.add_argument("--plan", dest="inspection", action="store_const", const="text",
+                            help="Show the build plan without setting up a build or checking tools")
+    inspection.add_argument("--plan-json", dest="inspection", action="store_const", const="json",
+                            help="Write the read-only build plan as versioned JSON")
+    inspection.add_argument("--doctor", dest="inspection", action="store_const", const="doctor",
+                            help="Check tools for the selected build without starting a container or compiling")
 
     return p
 
@@ -182,11 +191,8 @@ def print_plan_summary(
 
 def print_variant_selections(ui: UI, cfg: Config, jobs: list[Job]) -> None:
     """Report each source intersection, including collection inputs with no jobs."""
-    for doc in cfg.songbooks:
-        selected = [job.variant for job in jobs if job.doc_tex_abs == doc and not job.multikey]
-        skipped = [] if cfg.variants == "all" else [
-            name for name in cfg.variants if name not in selected
-        ]
+    for doc, book_jobs, skipped in book_selections(cfg, jobs):
+        selected = [job.variant for job in book_jobs if not job.multikey]
         selected_text = ", ".join(ui.fmt_variant(name) for name in selected) or "<none>"
         skipped_text = ui.colorize(", ".join(skipped), ui.C_DGRAY) if skipped else ""
         ui.info_line(f"{ui.fmt_doc_label(doc.stem)} selected: {selected_text}"
@@ -277,6 +283,17 @@ def normalize_invocation(ns: argparse.Namespace, *, cwd: Path, delegated: bool) 
     return Invocation(project, argparse.Namespace(**(vars(ns) | {"files": documents})))
 
 
+def _plan_jobs(ui: UI, cfg: Config) -> list[Job] | None:
+    """Plan the exact queue for either compilation or inspection; report input errors once."""
+    try:
+        return build_job_queue(songbooks=cfg.songbooks, variants=cfg.variants,
+                               multikey_books=cfg.multikey_books, output_options=cfg.output_options,
+                               temp_dir=cfg.runtime.project_paths.temp_dir)
+    except (OSError, ValueError) as error:
+        ui.error_line(f"Compilation plan error: {error}")
+        return None
+
+
 def _run_cli(ui: UI, assets: EngineAssets, argv: List[str] | None) -> int:
     """Parse one invocation, configure it and enter project orchestration."""
     started = time.perf_counter()
@@ -305,6 +322,7 @@ def _run_cli(ui: UI, assets: EngineAssets, argv: List[str] | None) -> int:
             runtime_unique_id=unique_id,
             ui=ui,
             delegated_documents=invocation.delegated_documents,
+            inspect_only=ns.inspection is not None,
         )
     except Exception as e:
         ui.plain("")
@@ -315,6 +333,21 @@ def _run_cli(ui: UI, assets: EngineAssets, argv: List[str] | None) -> int:
         )
         ui.plain("")
         return 1
+
+    # Inspection is a separate exit, not a series of dry-run guards around
+    # mutations. New build actions below this boundary cannot run in these modes.
+    if ns.inspection is not None:
+        if cfg.shell or cfg.deploy_only:
+            ui.error_line("--plan, --plan-json and --doctor cannot be used with shell or deploy-only modes")
+            return 1
+        jobs = _plan_jobs(ui, cfg)
+        if jobs is None:
+            return 1
+        if ns.inspection == "doctor":
+            return run_doctor(ui, cfg, jobs)
+        print_build_plan(ui, cfg, jobs, as_json=ns.inspection == "json",
+                         clear_score_cache=ns.clear_score_cache)
+        return 0
 
     try:
         with ExitStack() as lease:
@@ -415,22 +448,11 @@ def _run_project(ui: UI, assets: EngineAssets, cfg: Config, invocation: Invocati
     # Validate the complete plan before temp cleanup, container startup or output
     # generation. Shell mode has no compilation plan to validate.
     if not cfg.shell:
-        try:
-            jobs = build_job_queue(songbooks=cfg.songbooks, variants=cfg.variants,
-                                   multikey_books=cfg.multikey_books, output_options=cfg.output_options,
-                                   temp_dir=proj.temp_dir)
-        except ValueError as ex:
-            ui.error_line(f"Compilation plan error: {ex}")
+        jobs = _plan_jobs(ui, cfg)
+        if jobs is None:
             return 1
-        if cfg.deploy and not cfg.runtime.in_container:
-            if (cfg.require_multikey_for_pdf_deploy and not cfg.multikey_books
-                    and any(job.supports_multikey for job in jobs)):
-                ui.warning_line("Multikey generation is disabled, but require-multikey-for-pdf-deploy "
-                                "is enabled. Eligible variants will not be deployed.")
-            if (cfg.require_json_for_pdf_deploy and not cfg.json
-                    and any(job.is_songbook for job in jobs)):
-                ui.warning_line("JSON export is disabled, but require-json-for-pdf-deploy is enabled. "
-                                "Songbook editions will not be deployed.")
+        for warning in deployment_warnings(cfg, jobs):
+            ui.warning_line(warning)
 
     if not pulling:
         acquire()
@@ -480,7 +502,7 @@ def _run_project(ui: UI, assets: EngineAssets, cfg: Config, invocation: Invocati
 
     # Probe the toolchain where jobs actually run. An enabled profile can still
     # produce an ordinary-only queue (e.g. a lyrics-only variant selection).
-    require_tools(multikey=any(job.multikey for job in jobs))
+    require_tools(compiler_tools(cfg, jobs))
 
     if invocation.options.clear_score_cache:
         # Run only in the actual compiler environment, after container delegation
