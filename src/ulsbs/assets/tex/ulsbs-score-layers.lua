@@ -16,6 +16,8 @@
 -- finish writes it but does not clear it or prevent subsequent requests.
 
 local M = {}
+local escape_json = dofile(assert(kpse.find_file("ulsbs-json-escape.lua", "tex"),
+  "Missing ulsbs-json-escape.lua; reinstall the ULSBS TeX assets"))
 local requests, seen = {}, {}
 local selection_requests, selection_seen = {}, {}
 local alternatives, alternative_attribute = {}, nil
@@ -69,12 +71,7 @@ end
 local function json_string(value)
   assert(type(value) == "string" and utf8.len(value),
     "ULSBS scores: expected a UTF-8 string")
-  -- Escape JSON delimiters and control bytes, preserving other UTF-8 bytes.
-  return '"' .. value:gsub('[%z\1-\31\\"]', function(char)
-    if char == '"' then return '\\"' end
-    if char == '\\' then return '\\\\' end
-    return string.format("\\u%04x", string.byte(char))
-  end) .. '"'
+  return '"' .. escape_json(value) .. '"'
 end
 
 -- Validate and encode a nonnegative integer within a key component's range.

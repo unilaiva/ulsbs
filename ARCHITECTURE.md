@@ -2469,6 +2469,14 @@ Each LuaLaTeX pass first removes any prior renderer artifact. Disabled capabilit
 writes a current-run `false`/`null` envelope; a missing or
 malformed artifact is an error, not evidence that the renderer is disabled.
 
+The final multikey writer and the schema-1 draft score request writer (including
+ordinary selections) resolve `ulsbs-json-escape.lua` through TeX asset lookup.
+They share only escaping of quotes, backslashes and ASCII control bytes. Each
+writer owns string validation, its envelope and its write lifecycle. Only the
+final multikey writer explicitly rejects surrogate code points and escapes
+U+FFFE and U+FFFF for XML compatibility. The [index snapshot](#index-lifecycle)
+does not use this helper: its records are byte-length-framed, not JSON.
+
 ### Range index protocol v1
 
 The entry point is UTF-8 JSON bounded to 4 MiB by

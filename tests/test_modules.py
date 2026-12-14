@@ -42,6 +42,7 @@ COMPANIONS = (
     "ulsbs-spacing.code.tex",
     "ulsbs-boolmap.code.tex",
     "ulsbs-chapter-marks.code.tex",
+    "ulsbs-json-escape.lua",
     "ulsbs-multikey.lua",
     "ulsbs-index.code.tex",
     "ulsbs-index-display.code.tex",

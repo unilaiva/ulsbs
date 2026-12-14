@@ -16,6 +16,8 @@
 -- physical-page sentinels, not while measuring boxes or serializing PDF forms.
 
 local M = {}
+local escape_json = dofile(assert(kpse.find_file("ulsbs-json-escape.lua", "tex"),
+  "Missing ulsbs-json-escape.lua; reinstall the ULSBS TeX assets"))
 local songs, by_id = {}, {}
 local finished = false
 local shipping_page
@@ -122,14 +124,8 @@ local function json_string(value)
       fail("manifest strings must not contain Unicode surrogates")
     end
   end
-  -- Escape JSON delimiters and control bytes without altering UTF-8 bytes.
-  local escaped = value:gsub('[%z\1-\31\\"]', function(char)
-    if char == '"' then return '\\"' end
-    if char == '\\' then return '\\\\' end
-    return string.format("\\u%04x", string.byte(char))
-  end)
   -- These two valid Unicode values are forbidden literally in XML 1.0.
-  escaped = escaped:gsub(utf8.char(0xfffe), "\\ufffe")
+  local escaped = escape_json(value):gsub(utf8.char(0xfffe), "\\ufffe")
     :gsub(utf8.char(0xffff), "\\uffff")
   return '"' .. escaped .. '"'
 end

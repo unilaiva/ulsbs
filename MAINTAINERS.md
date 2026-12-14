@@ -63,6 +63,10 @@ Before distributing an engine change:
   Use the [score-cache maintenance workflow](ARCHITECTURE.md#opt-in-score-layers)
   for asset review; do not normalize away tuning/clef differences or rewrite a
   trust manifest merely to accept an unexplained cache result.
+- For [Lua sidecar strings](ARCHITECTURE.md#external-multikey-manifest), run
+  `test_sidecar_encoding`, the draft score and final metadata/range integrations,
+  and the companion resource checks. Keep validation with each writer and
+  the framed title/author/tag index snapshot independent of the JSON helper.
 - For rendering changes, inspect representative affected books and variants,
   including long songs, selections, indices or multikey scores where relevant.
   Broaden coverage when the change warrants it, rather than requiring a complete
