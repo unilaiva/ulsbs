@@ -5,6 +5,7 @@ and compilation, start with the [README](README.md). For song syntax and book
 customization, use [Writing Songbooks](WRITING_SONGBOOKS.md).
 
 - [Developer Navigation](#developer-navigation)
+  - [Compiler configuration and invocation](#compiler-configuration-and-invocation)
 - [Song Engine](#song-engine)
   - [Module loading and assets](#module-loading-and-assets)
   - [Named variants](#named-variants)
@@ -21,6 +22,7 @@ customization, use [Writing Songbooks](WRITING_SONGBOOKS.md).
 - [Performance Optimizations](#performance-optimizations)
   - [Implemented: parallel engraving of alternative score keys](#implemented-parallel-engraving-of-alternative-score-keys)
   - [Not retained](#not-retained)
+  - [Compiler memory](#compiler-memory)
 - [Multikey Books](#multikey-books)
   - [Build jobs and publication](#build-jobs-and-publication)
   - [PDF passes and resources](#pdf-passes-and-resources)
@@ -33,6 +35,7 @@ customization, use [Writing Songbooks](WRITING_SONGBOOKS.md).
   - [Key spelling](#key-spelling)
   - [Viewer compatibility](#viewer-compatibility)
   - [Validation and performance](#validation-and-performance)
+- [Book Metadata Source Reading](#book-metadata-source-reading)
 - [Song-ID Editing](#song-id-editing)
 - [Syntax Migration](#syntax-migration)
   - [V1 melody syntax](#v1-melody-syntax)
@@ -2331,10 +2334,22 @@ replacement and is omitted from deployment inventories. A new ordinary PDF
 published without SyncTeX invalidates any previous sidecar of the same name.
 `tests/test_synctex.py` checks the sidecar format and both directions against a
 real multi-file book with LilyPond preprocessing.
+
+#### Stanza syntax in editors
+
+VS Code's song tokenizer recognizes the current `\beginverse` forms and the
+legacy `+` modifier for parsing, structural diagnostics, and verse-scoped
+decorations. Its folding and indentation rules also recognize both. The
+TextMate injection matches chord annotations, not stanza openers. Completions
+insert only current forms: TeX still consumes `+`, but it has no spacing effect.
+The shared [stanza opener fixture](editor-support/stanza-openers.json) checks
+recognition and recommendations separately without generating editor assets.
+
 The experimental TeXstudio resources in `editor-support/texstudio/` are a
 curated authoring subset, not a second language definition. Run
 `python3 editor-support/texstudio/check_cwl.py` from the engine checkout to
-check the option tables against the TeX registrations.
+check the option tables against the TeX registrations and the stanza openers
+against the curated CWL entries in the fixture, not the VS Code recognition list.
 
 ### Layer protocol
 

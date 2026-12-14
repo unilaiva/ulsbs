@@ -169,6 +169,8 @@ Use ordinary `\beginverse` for basic lyrics and chords; the other forms are
 optional refinements. Visible chords and [melody hints](#melody-hints-and-beat-marks)
 determine their required line clearance automatically; no special verse form is
 needed for melody hints.
+Older sources may use `+` after `\beginverse` or `\beginverse*`. It is still
+accepted but no longer changes spacing; omit it in new verses.
 
 ### Chords
 

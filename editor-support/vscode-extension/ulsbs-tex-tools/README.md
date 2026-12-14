@@ -171,10 +171,12 @@ not get SyncTeX mappings. No separate SyncTeX utility or PDF viewer is required.
 
 ## Editing features
 
-The extension understands `\beginsong` / `\endsong`, all canonical
-`\beginverse` modifier combinations, repeat blocks, chord annotations, and
+The extension understands `\beginsong` / `\endsong`, `\beginverse` modifiers,
+repeat blocks, chord annotations, and
 environments such as `translation`, `explanation`, `passage`, `feeler`,
 `intersong`, `lilywrap`, and `lilypond`.
+Existing verses that use the legacy `+` modifier still get normal editing
+support. Verse completions omit `+` because it no longer affects spacing.
 Book assembly uses `\begin{ulSongs}{...}` / `\end{ulSongs}`; completions,
 structural diagnostics, folding and indentation recognize this current name.
 The outline also recognizes `\ulSongChapter` and `\ulSongSection`, including
@@ -192,6 +194,7 @@ Use Tab to move between a snippet's editable fields.
 
 | Prefix | Inserts |
 |---|---|
+| `\beginverse` | A verse block, with numbered, unnumbered (`*`), and optionally indented (`[n]`) suggestions inside a song |
 | `\[` | A chord annotation |
 | `melodychord` | A chord with a leading melody block |
 | `melodychordzero` | A zero-advance melody block and chord |

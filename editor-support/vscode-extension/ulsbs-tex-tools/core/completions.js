@@ -486,14 +486,15 @@ function registerCompletionProvider(vscode, context) {
               snippet: "beginsong{${1:title}}\n\t$0\n\\endsong",
               isAllowed: (ctx) => !ctx.inSong
             },
-            ...["", "*", "+", "*+"].flatMap((suffix) =>
-              [false, true].map((numbered) => {
-                const name = `beginverse${suffix}${numbered ? "[n]" : ""}`;
+            // The tokenizer also accepts legacy +, but it has no spacing effect.
+            ...["", "*"].flatMap((suffix) =>
+              [false, true].map((indented) => {
+                const name = `beginverse${suffix}${indented ? "[n]" : ""}`;
                 return {
                   name,
                   title: "Verse (ULSBS)",
-                  doc: `Insert a \`\\${name}\` ... \`\\endverse\` block (only inside a song). * suppresses numbering; [n] indents by n verse-indent widths. Clearance is automatic; + is accepted but has no spacing effect.`,
-                  snippet: `beginverse${suffix}${numbered ? "[${1:n}]" : ""}\n\t$0\n\\endverse`,
+                  doc: `Insert a \`\\${name}\` ... \`\\endverse\` block (only inside a song). * suppresses numbering; [n] indents by n verse-indent widths. Clearance is automatic.`,
+                  snippet: `beginverse${suffix}${indented ? "[${1:n}]" : ""}\n\t$0\n\\endverse`,
                   isAllowed: (ctx) => ctx.inSong && !ctx.inVerse
                 };
               })

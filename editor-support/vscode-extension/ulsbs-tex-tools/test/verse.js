@@ -9,6 +9,7 @@ const { analyzeText } = require("../core/parser");
 const { updateVerseState } = require("../core/regions");
 const { registerCompletionProvider } = require("../core/completions");
 const { registerSymbolProvider } = require("../core/symbols");
+const stanzaOpeners = require("../../../stanza-openers.json");
 
 const config = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "language-configuration.json"), "utf8"));
 const starts = [config.folding.markers.start, config.indentationRules.increaseIndentPattern,
@@ -59,9 +60,7 @@ function completions(text) {
   return provider.provideCompletionItems(document, new vscode.Position(line, lines[line].length)) || [];
 }
 
-const variants = ["", "[2]", "*", "*[2]", "+", "+[2]", "*+", "*+[2]"];
-for (const suffix of variants) {
-  const open = `\\beginverse${suffix}`;
+for (const open of [...stanzaOpeners.current, ...stanzaOpeners.compatibility]) {
   const tokens = tokenizeSongLine(open, 0);
   assert.deepEqual(tokens.map(({ type, text }) => ({ type, text })),
     [{ type: "beginverse", text: open }], open);
@@ -75,20 +74,27 @@ for (const suffix of variants) {
   assert.equal(verse.endLine, 4);
   assert.equal(verse.children[0].type, "rep");
 
-  assert.deepEqual(updateVerseState(false, open), { lineInVerse: true, nextInVerse: true });
-  assert.deepEqual(updateVerseState(true, "\\endverse"), { lineInVerse: true, nextInVerse: false });
+  // Chord, melody and measure decorations use this region state, not completion data.
+  const opened = updateVerseState(false, open);
+  assert.deepEqual(opened, { lineInVerse: true, nextInVerse: true }, open);
+  assert.equal(updateVerseState(opened.nextInVerse, "|\\[<C>Am]Words").lineInVerse, true, open);
+  assert.deepEqual(updateVerseState(opened.nextInVerse, "\\endverse"),
+    { lineInVerse: true, nextInVerse: false }, open);
   for (const expression of starts) assert.equal(new RegExp(expression).test(open), true, open);
   assert.ok(completions(`\\beginsong{Test}\n${open}\n\\en`).some((item) => item.label.label === "endverse"), open);
   assert.ok(!completions(`\\beginsong{Test}\n${open}\n\\endverse\n\\en`).some((item) => item.label.label === "endverse"), open);
+  assert.ok(analyzeText(`\\beginsong{Test}\n${open}\n\\endsong`).issues.some((issue) =>
+    issue.message.includes(`Unclosed ${open}`)), open);
 }
 
 const snippets = completions("\\beginsong{Test}\n\\beginver").filter((item) =>
   item.label.label.startsWith("beginverse"));
-assert.deepEqual(snippets.map((item) => item.label.label), [
-  "beginverse", "beginverse[n]", "beginverse*", "beginverse*[n]",
-  "beginverse+", "beginverse+[n]", "beginverse*+", "beginverse*+[n]"
-]);
-assert.ok(snippets.every((item) => item.insertText.value.endsWith("\\endverse")));
+assert.deepEqual(snippets.map((item) => [item.label.label, item.insertText.value]),
+  stanzaOpeners.current.map((open) => [
+    open.slice(1).replace("[2]", "[n]"),
+    `${open.slice(1).replace("[2]", "[${1:n}]")}\n\t$0\n\\endverse`
+  ]));
+assert.deepEqual(completions("\\beginver"), []);
 for (const expression of ends) assert.equal(new RegExp(expression).test("\\endverse"), true);
 assert.deepEqual(updateVerseState(true, "\\endverse \\beginverse*+[2]"),
   { lineInVerse: true, nextInVerse: true });
@@ -102,8 +108,10 @@ for (const invalid of ["\\beginverseword", "\\beginverse**", "\\beginverse+[", "
 assert.match(analyzeText("\\endverse").issues[0].message, /without matching \\beginverse/);
 assert.ok(analyzeText("\\beginsong{Test}\n\\beginverse*\n\\beginverse+\n\\endverse\n\\endverse\n\\endsong")
   .issues.some((issue) => issue.message.includes("Nested verse start")));
-assert.ok(analyzeText("\\beginsong{Test}\n\\beginverse*+[2]\n\\endsong")
-  .issues.some((issue) => issue.message.includes("Unclosed \\beginverse*+[2]")));
+
+for (const open of stanzaOpeners.compatibility) {
+  assert.ok(analyzeText(open).issues.some((issue) => issue.message === "\\beginverse outside a song"), open);
+}
 
 const template = fs.readFileSync(path.join(__dirname, "..", "assets", "songbook-template_A5.tex"), "utf8");
 assert.match(template, /\\ulToc\b/);
@@ -127,6 +135,10 @@ assert.ok(completions("\\begin{ulS").some((item) => item.label === "ulSongs"));
 assert.ok(completions("\\begin{ulSongs}{titleidx}\n\\end{ulS").some((item) => item.label === "ulSongs"));
 
 const staticSnippets = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "snippets", "latex.json"), "utf8"));
+for (const snippet of Object.values(staticSnippets)) {
+  // Check both the advertised prefix and the inserted source, including multi-line bodies.
+  assert.doesNotMatch([snippet.prefix, snippet.body].flat().join("\n"), /\bbeginverse\s*\*?\s*\+/);
+}
 const localFeatures = [
   "chords", "notes", "beats", "measures", "scores", "altchords", "translation",
   "explanation", "passage", "feeler", "key", "goodkeys", "musiccomments", "authors",

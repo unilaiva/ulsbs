@@ -3,6 +3,8 @@
 ## Unreleased
 
 - Add completion and a snippet for `\ulMelodyAccidentalFit`.
+- Suggest only current verse openers. Existing `\beginverse+` forms still
+  receive normal editing support, but `+` no longer changes spacing.
 - Reject paths in the New Songbook command so it creates files only directly
   in the selected workspace folder.
 - Apply case-sensitive, workspace-relative exclusion globs consistently to

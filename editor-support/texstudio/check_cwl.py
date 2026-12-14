@@ -1,5 +1,6 @@
-"""Check CWL option tables against their TeX sources (no TeXstudio required)."""
+"""Check CWL option tables against TeX and stanza entries against the editor fixture."""
 
+import json
 import re
 import sys
 from pathlib import Path
@@ -25,6 +26,18 @@ def check_keys(actual: set[str], expected: set[str], source: str, *, subset: boo
         raise SystemExit(f"{source}: extra={sorted(extra)}, missing={sorted(missing)}")
 
 
+def check_stanza_openers(cwl: Path) -> None:
+    """Check the curated CWL openers, not parity with the VS Code parser."""
+    fixture = cwl.parent.parent / "stanza-openers.json"
+    expected = json.loads(fixture.read_text(encoding="utf-8"))["texstudio"]
+    actual = {
+        row.split("#", 1)[0]
+        for row in cwl.read_text(encoding="utf-8").splitlines()
+        if re.match(r"^\\(?:beginverse(?![A-Za-z])|begin\{verse\*?\})", row)
+    }
+    check_keys(actual, set(expected), "TeXstudio stanza openers")
+
+
 def main() -> None:
     """Check generic tables, plus project shims if their directory is supplied."""
     cwl = Path(__file__).resolve().parent
@@ -43,6 +56,7 @@ def main() -> None:
     check_keys(key_table(cwl / "ulsbs.cwl", r"\audio"), audio_keys, "audio")
     base_keys = key_table(cwl / "ulsbs-songbook.cwl", r"\documentclass/ulsbs-songbook#c")
     check_keys(base_keys, class_keys, "ulsbs-songbook", subset=True)
+    check_stanza_openers(cwl / "ulsbs.cwl")
 
     if len(sys.argv) > 1:
         shims = Path(sys.argv[1])
@@ -51,7 +65,7 @@ def main() -> None:
             if "#include:ulsbs-songbook" not in file.read_text(encoding="utf-8").splitlines():
                 raise SystemExit(f"{file}: missing base CWL dependency")
             check_keys(key_table(file, rf"\documentclass/{name}#c"), class_keys, name, subset=True)
-    print("CWL key tables match the ULSBS sources.")
+    print("CWL key tables match the ULSBS sources; stanza openers match the curated subset.")
 
 
 if __name__ == "__main__":

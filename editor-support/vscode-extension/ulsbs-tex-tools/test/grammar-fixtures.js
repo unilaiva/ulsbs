@@ -4,6 +4,7 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
+const stanzaOpeners = require("../../../stanza-openers.json");
 
 const root = path.join(__dirname, "..");
 const grammar = JSON.parse(
@@ -28,4 +29,8 @@ for (const fixture of fixtures.invalid) {
 const annotations = "\\[<C>Am]Words \\[<!*>] more \\[G7]";
 assert.deepEqual([...annotations.matchAll(new RegExp(pattern.match, "g"))].map((match) => match[0]),
   ["\\[<C>Am]", "\\[<!*>]", "\\[G7]"]);
+// The injection highlights the annotation, not the stanza command (handled by LaTeX).
+for (const open of [...stanzaOpeners.current, ...stanzaOpeners.compatibility]) {
+  assert.equal(chordPattern.exec(`${open} |\\[<C>Am]Words`)?.[0], "\\[<C>Am]", open);
+}
 console.log("Chord grammar fixture tests passed.");

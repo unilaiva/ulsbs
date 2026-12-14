@@ -1,0 +1,21 @@
+{
+  "current": [
+    "\\beginverse",
+    "\\beginverse[2]",
+    "\\beginverse*",
+    "\\beginverse*[2]"
+  ],
+  "compatibility": [
+    "\\beginverse+",
+    "\\beginverse+[2]",
+    "\\beginverse*+",
+    "\\beginverse*+[2]"
+  ],
+  "texstudio": [
+    "\\beginverse",
+    "\\beginverse[indent factor]",
+    "\\beginverse*",
+    "\\beginverse*[indent factor]",
+    "\\begin{verse}[indent factor]"
+  ]
+}
