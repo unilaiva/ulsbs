@@ -34,7 +34,7 @@ const vscode = {
   Position: class { constructor(line, character) { Object.assign(this, { line, character }); } },
   Range: class { constructor(start, end) { Object.assign(this, { start, end }); } },
   CompletionItem: class { constructor(label) { this.label = label; } },
-  CompletionItemKind: { Snippet: 1, Keyword: 2 },
+  CompletionItemKind: { Snippet: 1, Keyword: 2, Value: 3 },
   SnippetString: class { constructor(value) { this.value = value; } },
   SymbolKind: { Module: 1, Namespace: 2, File: 3 },
   DocumentSymbol: class {
@@ -50,14 +50,14 @@ const vscode = {
 registerCompletionProvider(vscode, { subscriptions: [] });
 registerSymbolProvider(vscode, { subscriptions: [] });
 
-function completions(text) {
+function completions(text, character) {
   const lines = text.split("\n");
   const line = lines.length - 1;
   const document = {
     uri: { path: "/song.tex" },
     lineAt: (index) => ({ text: lines[index] })
   };
-  return provider.provideCompletionItems(document, new vscode.Position(line, lines[line].length)) || [];
+  return provider.provideCompletionItems(document, new vscode.Position(line, character ?? lines[line].length)) || [];
 }
 
 for (const open of [...stanzaOpeners.current, ...stanzaOpeners.compatibility]) {
@@ -95,6 +95,17 @@ assert.deepEqual(snippets.map((item) => [item.label.label, item.insertText.value
     `${open.slice(1).replace("[2]", "[${1:n}]")}\n\t$0\n\\endverse`
   ]));
 assert.deepEqual(completions("\\beginver"), []);
+
+const lilywrap = "\\begin{lilywrap}\n\\input{score}\n";
+const lilypond = "\\begin{lilypond}\n% \\end{lilypond}\n";
+const closingLily = "\\end{li";
+assert.deepEqual(completions(lilywrap + lilypond + "c d e f\n" + closingLily).map((item) => item.label), ["lilypond"]);
+assert.deepEqual(completions(lilywrap + lilypond + closingLily + " \\end{lilypond}", closingLily.length)
+  .map((item) => item.label), ["lilypond"], "Ignore text after the cursor");
+assert.deepEqual(completions(lilywrap + lilypond + "\\end{lilypond} " + closingLily)
+  .map((item) => item.label), ["lilywrap"], "Honor boundary commands before the cursor");
+assert.deepEqual(completions("plain lyrics\nWords \\[<C").map((item) => item.label), ["C", "C#"]);
+
 for (const expression of ends) assert.equal(new RegExp(expression).test("\\endverse"), true);
 assert.deepEqual(updateVerseState(true, "\\endverse \\beginverse*+[2]"),
   { lineInVerse: true, nextInVerse: true });

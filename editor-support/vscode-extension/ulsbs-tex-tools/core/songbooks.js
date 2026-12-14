@@ -132,7 +132,9 @@ async function readText(vscode, uri) {
 class SongbookService {
   constructor(vscode) {
     this.vscode = vscode;
-    this.cache = new Map();
+    /** @type {Map<string, Promise<SongbookIndex>>} */
+    this.indexes = new Map();
+    this.refreshing = Promise.resolve();
     this._disposables = [];
   }
 
@@ -144,12 +146,23 @@ class SongbookService {
   }
 
   /** Rebuild all workspace-folder indexes. */
-  async refresh() {
-    this.cache.clear();
-    const folders = getAllWorkspaceFolders(this.vscode);
-    for (const folder of folders) {
-      const index = await this.buildIndexForFolder(folder);
-      this.cache.set(uriKey(folder.uri), index);
+  refresh() {
+    // Replacing the map isolates unfinished scans from the new generation.
+    this.indexes = new Map();
+    this.refreshing = this.rebuildIndexes(this.indexes);
+    return this.refreshing;
+  }
+
+  /** @param {Map<string, Promise<SongbookIndex>>} indexes The generation being refreshed. */
+  async rebuildIndexes(indexes) {
+    try {
+      for (const folder of getAllWorkspaceFolders(this.vscode)) {
+        await this.getOrBuildIndex(folder, indexes);
+        if (indexes !== this.indexes) return this.refreshing;
+      }
+    } catch (error) {
+      if (indexes !== this.indexes) return this.refreshing;
+      throw error;
     }
   }
 
@@ -159,17 +172,36 @@ class SongbookService {
    * @returns {Promise<SongbookIndex|null>}
    */
   async getIndexForUri(uri) {
-    const folder = getWorkspaceFolderForUri(this.vscode, uri);
-    if (!folder) {
-      return null;
-    }
+    while (true) {
+      const folder = getWorkspaceFolderForUri(this.vscode, uri);
+      if (!folder) return null;
 
-    const key = uriKey(folder.uri);
-    if (!this.cache.has(key)) {
-      const index = await this.buildIndexForFolder(folder);
-      this.cache.set(key, index);
+      const indexes = this.indexes;
+      try {
+        const index = await this.getOrBuildIndex(folder, indexes);
+        if (indexes === this.indexes) return index;
+      } catch (error) {
+        if (indexes === this.indexes) throw error;
+      }
+      // Re-resolve the folder: it may have changed during the refresh.
     }
-    return this.cache.get(key);
+  }
+
+  /**
+   * Share pending and completed scans within the same refresh generation.
+   * @param {import('vscode').WorkspaceFolder} folder
+   * @param {Map<string, Promise<SongbookIndex>>} indexes
+   */
+  getOrBuildIndex(folder, indexes) {
+    const key = uriKey(folder.uri);
+    if (!indexes.has(key)) {
+      const index = this.buildIndexForFolder(folder).catch((error) => {
+        indexes.delete(key); // A later lookup can retry a failed scan.
+        throw error;
+      });
+      indexes.set(key, index);
+    }
+    return indexes.get(key);
   }
 
   async buildIndexForFolder(folder) {

@@ -71,6 +71,9 @@ function computeCompletionContext(document, position) {
       text = text.slice(0, position.character);
     }
 
+    // Only begin/end commands can change the document context tracked below.
+    if (!/\\(?:begin|end)/.test(text)) continue;
+
     const code = stripComment(text);
     if (/\\begin\{document\}/.test(code)) documentStarted = true;
     const tokens = tokenizeSongLine(code, line);

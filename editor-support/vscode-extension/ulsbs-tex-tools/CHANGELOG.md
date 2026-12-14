@@ -10,6 +10,9 @@
 - Apply case-sensitive, workspace-relative exclusion globs consistently to
   Songbooks discovery and editing features. Discovery-only exclusions still
   leave editing features enabled.
+- Speed up completions in long song files without changing suggestions.
+- Share Songbooks scans across concurrent lookups and prevent an older scan
+  from replacing refreshed songbook and profile data.
 
 ## v0.4.0 - 2026-11-26
 
