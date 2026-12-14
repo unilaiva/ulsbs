@@ -1880,7 +1880,7 @@ companions, not publication reservations or inventory artifacts.
 `multikey-books` defaults to `false` and follows normal profile inheritance.
 Profiles may override it in either direction, including root `false` to child
 `true`. `multikey-layer-ui` is `native` by default and also accepts `hidden`.
-`multikey-min-chordname-scale` defaults to the existing TeX floor, `0.85`, and
+`multikey-min-chordname-scale` defaults to the TeX floor of `1` and
 accepts finite numeric TOML values in `[0.5, 1]`, rejecting booleans and strings.
 It follows the same root/profile inheritance and is supplied before class loading
 as `\ulPdfTranspositionMinimumScale`. A value of `1` prevents chord-name scaling
@@ -2859,12 +2859,12 @@ dangling resource references.
 
 Only original notation determines box dimensions, advance, line breaks, and
 pagination. Alternative labels are drawn in the original box. Narrower or equal
-labels keep their scale; wider labels shrink proportionally, bounded by
-`\ulPdfTranspositionMinimumScale` (default `0.85`, valid range greater than zero
+labels keep their scale; wider labels can shrink proportionally, bounded by
+`\ulPdfTranspositionMinimumScale` (default `1`, valid range greater than zero
 and at most one for manual TeX; the compiler's `multikey-min-chordname-scale`
-option restricts this to `[0.5, 1]`). A floor of `1` leaves every alternative
-chord label at natural size. If that floor is insufficient, labels may overflow without
-reflow. Empty/zero-width originals must not cause division by zero. Melody
+option restricts this to `[0.5, 1]`). The default leaves every alternative chord
+label at natural size. If a label cannot shrink enough to fit, it may overflow
+without reflow. Empty/zero-width originals must not cause division by zero. Melody
 circles retain their geometry; the pitched glyph changes inside the circle.
 The setting does not affect key-badge typography or LilyPond's independent
 whole-score image fit floor.

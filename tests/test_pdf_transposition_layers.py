@@ -424,11 +424,8 @@ class PdfTranspositionLayerIntegrationTests(unittest.TestCase):
                     self.assertGreater(wider, 0, "Exercise proportional shrinking above the floor")
                 self.assertIn("ULSBS-GROUP-SIDEEFFECT:1", output)
 
-    def test_chord_minimum_one_disables_lyric_space_refitting(self) -> None:
-        output, _ = compile_fixture(
-            "pdf-transposition-lyric-space", passes=2,
-            preamble="\\def\\ulPdfTranspositionMinimumScale{1}\n",
-        )
+    def test_chord_names_stay_full_size_by_default(self) -> None:
+        output, _ = compile_fixture("pdf-transposition-lyric-space", passes=2)
         samples = re.findall(
             r"ULSBS-FIT:([a-z]+):(\d+):(\d+):(-?\d+):([\d.]+);",
             output.replace("\n", ""),
@@ -438,7 +435,11 @@ class PdfTranspositionLayerIntegrationTests(unittest.TestCase):
         self.assertTrue(all(float(scale) == 1 for _, _, _, _, scale in samples))
 
     def test_chords_use_spare_lyric_width_without_changing_layout(self) -> None:
-        output, enabled = compile_fixture("pdf-transposition-lyric-space", passes=3)
+        minimum = 0.85
+        output, enabled = compile_fixture(
+            "pdf-transposition-lyric-space", passes=3,
+            preamble=f"\\def\\ulPdfTranspositionMinimumScale{{{minimum}}}\n",
+        )
         disabled_output, disabled = compile_fixture(
             "pdf-transposition-lyric-space", passes=3,
             preamble="\\def\\ulPdfTranspositionLayers{false}\n",
@@ -473,7 +474,7 @@ class PdfTranspositionLayerIntegrationTests(unittest.TestCase):
 
         def assert_scales(values, full_size):
             for original, natural, _, scale in values:
-                expected = 1 if full_size else max(0.85, min(1, original / natural))
+                expected = 1 if full_size else max(minimum, min(1, original / natural))
                 self.assertAlmostEqual(scale, expected, delta=0.00002)
 
         assert_scales(cases["example"][:11], True)  # sing
@@ -490,15 +491,15 @@ class PdfTranspositionLayerIntegrationTests(unittest.TestCase):
         # Bare ^ replay is measured against each new lyric, not against the
         # original memorized syllable or another replay location's width.
         for original, natural, spare, scale in cases["repeat"][:11]:
-            expected = max(0.85, min(1, (original + max(0, spare)) / natural))
+            expected = max(minimum, min(1, (original + max(0, spare)) / natural))
             self.assertAlmostEqual(scale, expected, delta=0.00002)
         assert_scales(cases["repeat"][11:], True)
         # A deliberately narrow lyric box permits proportional shrinking above
         # the floor for wider alternatives, and full size for narrower ones.
         for original, natural, spare, scale in cases["partial"]:
-            expected = max(0.85, min(1, (original + spare) / natural))
+            expected = max(minimum, min(1, (original + spare) / natural))
             self.assertAlmostEqual(scale, expected, delta=0.00002)
-        self.assertTrue(any(0.85 < scale < 1 for _, _, _, scale in cases["partial"]))
+        self.assertTrue(any(minimum < scale < 1 for _, _, _, scale in cases["partial"]))
 
         structure = PdfStructure(enabled)
         for offset in range(1, 12):

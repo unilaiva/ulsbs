@@ -101,7 +101,7 @@ class Config:
     multikey_target_max_range_bytes: int = 33554432
     multikey_layer_ui: str = "native"
     multikey_require_song_ids: bool = False
-    multikey_min_chordname_scale: float = 0.85
+    multikey_min_chordname_scale: float = 1
     # Opt-in; used only when producing supported multikey PDFs.
     multikey_lilypond_scores: bool = False
 

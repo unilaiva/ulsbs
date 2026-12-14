@@ -1219,7 +1219,7 @@ example, choose either `paper={...}` or a predefinition of `\ulPaperSize`.
 | `\ulPdfTranspositionLayers` | `false`; load PDF-layer support |
 | `\ulPdfTranspositionLayerUi` | `native` or `hidden`; layer UI policy |
 | `\ulPdfTranspositionRequireSongIds` | `false`; require stable song IDs for multikey output |
-| `\ulPdfTranspositionMinimumScale` | `.85`; alternative chord-name shrinking floor; compiler accepts `.5` through `1` |
+| `\ulPdfTranspositionMinimumScale` | `1`; alternative chord names stay full size by default; set a lower floor to allow shrinking (compiler accepts `.5` through `1`) |
 | `\ulMultikeyLilypondScores` | `false`; enable prepared score alternatives |
 
 The compiler normally supplies the PDF-layer settings. Prefer its validated

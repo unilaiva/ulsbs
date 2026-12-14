@@ -187,9 +187,10 @@ multikey-target-max-range-bytes = 33554432 # 32 MiB per range (a target, not a h
 multikey-layer-ui = "native"
 
 # Minimum scale for alternative TeX chord names: a number from 0.5 to 1.
-# Use 1 to disable shrinking; long names may then overhang. This does not alter
-# original layout, melody hints, key badges, or full-score image fitting.
-multikey-min-chordname-scale = 0.85
+# The default of 1 disables shrinking, so long names may overhang. Set a lower
+# value to allow shrinking. This does not alter original layout, melody hints,
+# key badges, or full-score image fitting.
+multikey-min-chordname-scale = 1
 
 # Song IDs use lowercase letters, digits, and dashes. By default, a missing or
 # invalid ID skips that song's layers with a warning. Set true to fail instead

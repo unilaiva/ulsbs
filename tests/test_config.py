@@ -60,8 +60,8 @@ class MultikeyConfigTests(unittest.TestCase):
         self.assertFalse(Config().multikey_require_song_ids)
         self.assertFalse(cfg.multikey_lilypond_scores)
         self.assertFalse(Config().multikey_lilypond_scores)
-        self.assertEqual(cfg.multikey_min_chordname_scale, 0.85)
-        self.assertEqual(Config().multikey_min_chordname_scale, 0.85)
+        self.assertEqual(cfg.multikey_min_chordname_scale, 1)
+        self.assertEqual(Config().multikey_min_chordname_scale, 1)
 
     def test_bad_options_are_rejected_in_each_table_before_overrides(self) -> None:
         args = build_arg_parser(UI(use_colors=False)).parse_args(["--no-deploy", "--verbose"])
@@ -651,7 +651,7 @@ keep-temp = true
                                 f"\\newcommand{{\\ulPdfTranspositionLayers}}{{{value}}}\n"
                                 f"\\newcommand{{\\ulPdfTranspositionLayerUi}}{{{ui}}}\n"
                                 "\\newcommand{\\ulPdfTranspositionRequireSongIds}{false}\n"
-                                "\\newcommand{\\ulPdfTranspositionMinimumScale}{0.85}\n"
+                                "\\newcommand{\\ulPdfTranspositionMinimumScale}{1}\n"
                                 "\\newcommand{\\ulMultikeyLilypondScores}{false}\n"
                             )
                             if multikey:

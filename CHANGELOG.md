@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep MULTIKEY chord names at full size by default. To restore the previous
+  shrinking behavior, set `multikey-min-chordname-scale = 0.85`.
 - Use `\ulMusicLayoutDiagnostics{true}` to explain annotation lifts and increased
   spacing between lyric lines without changing layout.
   Explanations appear in the TeX log and in the compiler's retained diagnostics JSON.

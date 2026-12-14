@@ -143,8 +143,8 @@
 \providecommand{\ulPdfTranspositionLayers}{false}
 \providecommand{\ulPdfTranspositionLayerUi}{native}
 \providecommand{\ulPdfTranspositionRequireSongIds}{false}
-% Alternative chord-name shrinking floor; compiler option accepts [0.5, 1].
-\providecommand{\ulPdfTranspositionMinimumScale}{0.85}
+% Alternative chord-name shrinking floor; 1 disables shrinking by default.
+\providecommand{\ulPdfTranspositionMinimumScale}{1}
 \providecommand{\ulMultikeyLilypondScores}{false}
 \newif\ifulsbs@pdflayers
 \ifdefstring{\ulPdfTranspositionLayers}{true}{\ulsbs@pdflayerstrue}{%
