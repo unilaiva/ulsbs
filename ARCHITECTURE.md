@@ -1590,6 +1590,20 @@ captures original breaks on demand for multi-system scores, and binds accepted
 replacement graphics directly without layers or changes to the generated
 fragments. It clears selection requests and bindings before each build.
 
+`lilypond_scores.py` shares the draft envelope reader, ordered octave attempts,
+and a private typed result for each engraving chain. The result holds ordered
+attempts, the accepted stem or final fallback, exact boundaries, capture log,
+cache eligibility, and engraving/cache-hit counts. Only the owning child
+publishes a completed result. The two assemblers use it to write their own
+bindings and report records in request order and forward only accepted logs.
+Multikey resolves a snippet and occurrence against all eleven alternatives
+using boundaries from the initial engraving (`ULScoreVariant` bindings).
+Ordinary selection resolves raw graphics against the current systems inventory,
+validates one requested key, and captures breaks once on demand per multi-system
+snippet (`ULSelectionScore` bindings). An unsupported selection has one
+fallback outcome, not a set of layer offsets. Its late capture source includes
+the recorder in the same audited dependency check used for cache eligibility.
+
 Admission is bounded to active capacity, not an eagerly submitted whole-book
 backlog. Ready parent resumptions and packaging have FIFO priority, followed by
 FIFO children, then FIFO unstarted books. Each parent yields a finite child batch

@@ -18,7 +18,7 @@ import math
 import re
 import shlex
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from fractions import Fraction
 from functools import partial
@@ -48,6 +48,8 @@ _GRAPHIC = re.compile(r"\\includegraphics\{([^{}]+)\}")
 _WRAPPED = re.compile(r"\\ulScoreSystem\{[a-f0-9]+\}\{\d+\}\{([^{}]+)\}")
 _BAD_CONTENT = re.compile(r"No (?:open )?string for pitch|cannot find[^\n]*string|programming error|fatal error", re.I)
 _BOUNDARY_INCLUDE = '\n\\include "ulsbs-score-boundaries.ily"\n'
+_Boundaries = tuple[tuple[Fraction, Fraction, Fraction, Fraction], ...]
+_Dimensions = tuple[tuple[float, float], ...]
 
 
 @dataclass(frozen=True)
@@ -59,7 +61,7 @@ class Score:
     graphics: tuple[str, ...]
     tail_position: int | None
     unsupported: str | None
-    boundaries: tuple[tuple[Fraction, Fraction, Fraction, Fraction], ...] = ()
+    boundaries: _Boundaries = ()
     capture_boundaries: bool = False
 
 
@@ -181,7 +183,7 @@ def _named_score(text: str) -> bool:
         r'\\include\s+"ulsbs-internal-score-midi\.ly"\s*', text) is not None
 
 
-def _boundaries(path: Path) -> tuple[tuple[Fraction, Fraction, Fraction, Fraction], ...]:
+def _boundaries(path: Path) -> _Boundaries:
     """Read and validate contiguous main/grace-time system boundary pairs."""
     try:
         rows = tuple(sorted(tuple(Fraction(value) for value in line.split())
@@ -275,6 +277,85 @@ def _valid_key(key: object, *, mode: bool = False) -> bool:
             and (not mode or type(key.get("minor")) is int and key["minor"] in (0, 1)))
 
 
+def _read_requests(path: Path) -> list:
+    """Read the common draft envelope, leaving request validation to each mode."""
+    envelope = json.loads(read_text(path))
+    if (not isinstance(envelope, dict) or envelope.get("schema_version") != 1
+            or not isinstance(envelope.get("requests"), list)):
+        raise ValueError("unsupported request schema")
+    return envelope["requests"]
+
+
+def _write_bindings(path: Path, bindings: Iterable[tuple[str, str]]) -> None:
+    """Write the fitting policy and the supplied bindings in caller-owned order."""
+    write_text(path, _minimum_scale_tex() + "".join(
+        rf"\expandafter\def\csname {name}\endcsname{{{graphic}}}" + "\n" for name, graphic in bindings))
+
+
+@dataclass
+class _EngravingCounts:
+    """Count actual tool calls and validated cache hits within one chain."""
+
+    engravings: int = 0
+    cache_hits: int = 0
+
+
+@dataclass(frozen=True)
+class _EngravingAttempt:
+    """Record the signed interval, private tool log, and any rejection reason."""
+
+    interval: int
+    log: str
+    reason: str | None
+
+
+@dataclass(frozen=True)
+class _EngravingResult:
+    """One offset's outcome, or a fallback that never reached an engraving attempt."""
+
+    attempts: tuple[_EngravingAttempt, ...] = ()
+    graphic: str | None = None
+    fallback_reason: str | None = None
+    boundaries: _Boundaries = ()
+    capture_log: str | None = None
+    cache_eligible: bool | None = None  # None when preparation did not reach fingerprinting.
+    engravings: int = 0
+    cache_hits: int = 0
+
+    def boundary_rows(self) -> list[list[str]]:
+        """Encode exact rational boundaries for the private result sidecars."""
+        return [[str(value) for value in row] for row in self.boundaries]
+
+    def outcome(self, offset: int | None, target: object) -> dict:
+        """Project this result into the offset entry shared by both report formats."""
+        outcome = {"offset": offset, "target": target,
+                   "attempts": [{"interval": a.interval, "log": a.log, "reason": a.reason} for a in self.attempts],
+                   "status": "transposed" if self.graphic else "fallback", "reason": self.fallback_reason}
+        if self.graphic:
+            outcome["graphic"] = self.graphic
+        return outcome
+
+    def accepted_log(self, directory: Path) -> Path:
+        """Resolve the successful chain's final attempt log for build diagnostics."""
+        assert self.graphic
+        return (directory / self.attempts[-1].log).absolute()
+
+
+@dataclass
+class _EngravingChain:
+    """Validated transposition operands and a result slot written by one child."""
+
+    key: dict
+    target: dict
+    offset: int
+    result: _EngravingResult | None = None
+
+    def completed(self) -> _EngravingResult:
+        """Read a result only after the scheduler has drained the batch."""
+        assert self.result is not None
+        return self.result
+
+
 @dataclass(frozen=True)
 class ScoreBatch:
     """Independent quiet chains and their ordered assembly, which runs only after they drain."""
@@ -305,22 +386,32 @@ def generate_scores(ui, job, basename: str, scores: dict[str, Score],
     batch.assemble()
 
 
-def _engrave_chain(score, key, target, offset, dimensions, directory, env, include_args,
-                    fingerprint, result) -> None:
-    """Run sequential octave retries, mutating only this chain's private result."""
+def _engrave_chain(chain: _EngravingChain, score: Score, dimensions: _Dimensions,
+                   directory: Path, env: dict[str, str], include_args: list[str],
+                   fingerprint: str | None, *, capture_log: str | None = None) -> None:
+    """Try octave equivalents in order and publish the completed private result."""
+    offset = chain.offset
     signed = offset if offset <= 6 else offset - 12
     # Keep preferred choices first; the third, higher register covers instrument
     # pitch floors missed by both earlier choices.
     candidates = ((signed, signed - 12, signed + 12) if signed > 0
                   else (signed, signed + 12))
+    attempts = []
+    counts = _EngravingCounts()
+    graphic = failure = None
     for candidate in candidates:
         graphic, failure, log = _engrave(
-            score, key, target, candidate, offset, dimensions, directory, env, include_args,
-            fingerprint=fingerprint, statistics=result["statistics"],
+            score, chain.key, chain.target, candidate, offset, dimensions, directory, env, include_args,
+            fingerprint=fingerprint, statistics=counts,
         )
-        result["rendered"].append((candidate, graphic, failure, log))
+        attempts.append(_EngravingAttempt(candidate, log, failure))
         if graphic:
             break
+    chain.result = _EngravingResult(
+        attempts=tuple(attempts), graphic=graphic, fallback_reason=None if graphic else failure,
+        boundaries=score.boundaries, capture_log=capture_log, cache_eligible=fingerprint is not None,
+        engravings=counts.engravings, cache_hits=counts.cache_hits,
+    )
 
 
 def prepare_score_batch(ui, job, basename: str, scores: dict[str, Score],
@@ -340,11 +431,8 @@ def prepare_score_batch(ui, job, basename: str, scores: dict[str, Score],
     requests = []
     if request_file.is_file():
         try:
-            envelope = json.loads(read_text(request_file))
-            if envelope.get("schema_version") != 1 or not isinstance(envelope.get("requests"), list):
-                raise ValueError("unsupported request schema")
-            requests = envelope["requests"]
-        except (ValueError, TypeError, AttributeError) as error:
+            requests = _read_requests(request_file)
+        except (OSError, ValueError) as error:
             emit(_score_warning("Scores", "requests", f"Multikey LilyPond: invalid requests ({error}); using originals",
                                 log_path=result_file, file=request_file, error=error))
     elif scores:
@@ -377,7 +465,8 @@ def prepare_score_batch(ui, job, basename: str, scores: dict[str, Score],
     for request in requests:
         if not isinstance(request, dict):
             continue
-        score = scores.get(request.get("snippet_id"))
+        snippet_id = request.get("snippet_id")
+        score = scores.get(snippet_id) if isinstance(snippet_id, str) else None
         prefix = request.get("layer_prefix", "")
         if score is None or not isinstance(prefix, str) or not re.fullmatch(
                 r"ulsbs:transpose:v1:id:[a-z0-9-]+(?::o\d+)?", prefix):
@@ -390,34 +479,29 @@ def prepare_score_batch(ui, job, basename: str, scores: dict[str, Score],
         elif any(not _valid_key(target) or (target["pitch"] - key["pitch"]) % 12 != offset
                  for offset, target in enumerate(targets)):
             reason = "invalid target key metadata"
-        record = {"snippet_id": score.identity, "source": str(score.source.relative_to(directory)),
-                  "systems": list(score.graphics), "layer_prefix": prefix,
-                  "song_id": request.get("song_id"), "title": request.get("title"),
-                  "key": key, "cache_eligible": False,
-                  "boundaries": [[str(value) for value in row] for row in score.boundaries],
-                  "offsets": []}
         # A broken original is not a recoverable additional-variant failure.
         dimensions = tuple(_dimensions(directory / (graphic + ".pdf")) for graphic in score.graphics)
         signature = f'{key["letter"]}-{key["pitch"]}-{key["minor"]}' if _valid_key(key, mode=True) else "unknown"
-        prepared.append((request, score, prefix, key, targets, reason, record, signature))
+        request_chains = []
+        prepared.append((request, score, prefix, signature, reason, request_chains))
         if reason:
             continue
         if score.identity not in fingerprints:
             fingerprints[score.identity] = cache.source_fingerprint(
                 score.source, include_args, cwd=directory, env=env, toolchain=toolchain)
-        record["cache_eligible"] = fingerprints[score.identity] is not None
         for offset in range(1, 12):
             # Each candidate's signed interval determines its offset modulo 12.
             # This groups precisely the old rendered keys, including spelling,
             # and retains the first request's operands for repeated requests.
             chain_key = (score.identity, signature, targets[offset]["letter"], offset)
-            if chain_key not in chains:
-                result = {"rendered": [], "statistics": {"engravings": 0, "cache_hits": 0}}
-                chains[chain_key] = result
+            chain = chains.get(chain_key)
+            if chain is None:
+                chain = chains[chain_key] = _EngravingChain(key, targets[offset], offset)
                 tasks.append(partial(
-                    _engrave_chain, score, key, targets[offset], offset, dimensions,
-                    directory, env, include_args, fingerprints[score.identity], result,
+                    _engrave_chain, chain, score, dimensions,
+                    directory, env, include_args, fingerprints[score.identity],
                 ))
+            request_chains.append(chain)
 
     return ScoreBatch(tuple(tasks), partial(_assemble_scores, ui, job, basename, request_file, result_file,
                                             prepared, chains, started, verbose, emit=emit), result_file)
@@ -429,16 +513,26 @@ def _assemble_scores(ui, job, basename, request_file, result_file, prepared, cha
     dispatch, results, accepted_logs = [], [], []
     warnings = {}
     directory = job.compile_dir
-    statistics = {name: sum(result["statistics"][name] for result in chains.values())
-                  for name in ("engravings", "cache_hits")}
-    attempts = sum(len(result["rendered"]) for result in chains.values())
+    completed = [chain.completed() for chain in chains.values()]
+    engravings = sum(result.engravings for result in completed)
+    cache_hits = sum(result.cache_hits for result in completed)
+    attempts = sum(len(result.attempts) for result in completed)
     successes = fallbacks = 0
     for entry in prepared:
         if entry is None:
             emit(_score_warning("Scores", "requests", "Multikey LilyPond: unmatched score request; using original",
                                 log_path=result_file, file=request_file))
             continue
-        request, score, prefix, key, targets, reason, record, signature = entry
+        request, score, prefix, signature, reason, request_chains = entry
+        key, targets = request.get("key"), request.get("targets")
+        # All offsets for this score share its original geometry and fingerprint.
+        skipped = _EngravingResult(fallback_reason=reason, boundaries=score.boundaries)
+        metadata = request_chains[0].completed() if request_chains else skipped
+        record = {"snippet_id": score.identity, "source": str(score.source.relative_to(directory)),
+                  "systems": list(score.graphics), "layer_prefix": prefix,
+                  "song_id": request.get("song_id"), "title": request.get("title"),
+                  "key": key, "cache_eligible": bool(metadata.cache_eligible),
+                  "boundaries": metadata.boundary_rows(), "offsets": []}
         for offset in range(1, 12):
             target = targets[offset] if isinstance(targets, list) and len(targets) == 12 else None
             target_label = "unknown"
@@ -447,40 +541,34 @@ def _assemble_scores(ui, job, basename, request_file, result_file, prepared, cha
                     target_label = interval(target, target, 0)[0] + ("m" if _valid_key(key, mode=True) and key["minor"] else "")
                 except ValueError:
                     target_label = str(target)
-            outcome = {"offset": offset, "target": target, "attempts": [], "status": "fallback", "reason": reason}
-            if not reason:
-                chain_key = (score.identity, signature, targets[offset]["letter"], offset)
-                for candidate, graphic, failure, log in chains[chain_key]["rendered"]:
-                    outcome["attempts"].append({"interval": candidate, "log": log, "reason": failure})
-                    if graphic:
-                        outcome.update(status="transposed", reason=None, graphic=graphic)
-                        accepted_logs.append((directory / log).absolute())
-                        dispatch.append(
-                            rf"\expandafter\def\csname ULScoreVariant:{prefix}:{score.identity}:{signature}:t{offset:02d}"
-                            rf"\endcsname{{{graphic}}}"
-                        )
-                        successes += 1
-                        if verbose and len(outcome["attempts"]) > 1:
-                            ui.debug_line(
-                                f"{ui.fmt_doc(job)} Multikey LilyPond {prefix} score={score.identity} "
-                                f"t{offset:02d} target={target_label}: octave-equivalent interval {candidate} accepted"
-                            )
-                        break
-                    outcome["reason"] = failure
-                    if verbose:
-                        ui.debug_line(
-                            f"{ui.fmt_doc(job)} Multikey LilyPond {prefix} score={score.identity} "
-                            f"t{offset:02d} target={target_label} interval={candidate}: {failure}; log={log}"
-                        )
-            if outcome["status"] == "fallback":
+            result = request_chains[offset - 1].completed() if request_chains else skipped
+            if result.graphic:
+                accepted_logs.append(result.accepted_log(directory))
+                dispatch.append((f"ULScoreVariant:{prefix}:{score.identity}:{signature}:t{offset:02d}", result.graphic))
+                successes += 1
+            if verbose:
+                rejected = result.attempts[:-1] if result.graphic else result.attempts
+                for attempt in rejected:
+                    ui.debug_line(
+                        f"{ui.fmt_doc(job)} Multikey LilyPond {prefix} score={score.identity} "
+                        f"t{offset:02d} target={target_label} interval={attempt.interval}: "
+                        f"{attempt.reason}; log={attempt.log}"
+                    )
+                if result.graphic and rejected:
+                    ui.debug_line(
+                        f"{ui.fmt_doc(job)} Multikey LilyPond {prefix} score={score.identity} "
+                        f"t{offset:02d} target={target_label}: "
+                        f"octave-equivalent interval {result.attempts[-1].interval} accepted"
+                    )
+            if not result.graphic:
                 fallbacks += 1
-                warning = warnings.setdefault((prefix, outcome["reason"]), {
+                warning = warnings.setdefault((prefix, result.fallback_reason), {
                     "title": request.get("title"), "scores": {}, "offsets": {}, "alternatives": set(),
                 })
                 warning["scores"][score.identity] = score.source
                 warning["offsets"][(offset, target_label)] = None
                 warning["alternatives"].add((score.identity, signature, offset))
-            record["offsets"].append(outcome)
+            record["offsets"].append(result.outcome(offset, target))
         results.append(record)
     for (prefix, reason), warning in warnings.items():
         affected_count = len(warning["alternatives"])
@@ -496,17 +584,16 @@ def _assemble_scores(ui, job, basename, request_file, result_file, prepared, cha
             log_path=result_file, affected_count=affected_count,
             file=next(iter(sources)) if len(sources) == 1 else None,
         ))
-    write_text(directory / (basename + ".ulsbs-score-variants.tex"),
-               _minimum_scale_tex() + "".join(line + "\n" for line in dispatch))
+    _write_bindings(directory / (basename + ".ulsbs-score-variants.tex"), dispatch)
     write_text(result_file, json.dumps({
         "schema_version": 1, "scores": results, "attempts": attempts,
         "elapsed_seconds": round(time.perf_counter() - started, 3),
-        **statistics,
+        "engravings": engravings, "cache_hits": cache_hits,
         "successful_offsets": successes, "fallback_offsets": fallbacks,
     }, ensure_ascii=True, indent=2) + "\n")
     if verbose:
         ui.debug_line(f"{ui.fmt_doc(job)} Multikey LilyPond: {len(results)} scores, "
-                      f"{statistics['engravings']} engravings, {statistics['cache_hits']} cache hits, "
+                      f"{engravings} engravings, {cache_hits} cache hits, "
                       f"{successes} successful offsets, {fallbacks} fallbacks")
     return tuple(accepted_logs)
 
@@ -595,7 +682,9 @@ def _capture_selection_boundaries(score, stem, directory, env, include_args):
     return boundaries
 
 
-def _selection_chains(score, chains, directory, env, include_args, toolchain):
+def _selection_chains(score: Score, chains: tuple[_EngravingChain, ...], directory: Path,
+                      env: dict[str, str], include_args: list[str],
+                      toolchain: cache.ToolchainFingerprint | None) -> None:
     """Capture once per snippet, then run its independent target chains."""
     capture = len(score.graphics) > 1
     capture_log = None
@@ -616,14 +705,12 @@ def _selection_chains(score, chains, directory, env, include_args, toolchain):
         fingerprint = cache.source_fingerprint(
             fingerprint_source, include_args, cwd=directory, env=env, toolchain=toolchain)
     except (OSError, ValueError, pikepdf.PdfError) as error:
-        for _, _, _, result in chains.values():
-            result.update(reason=str(error), capture_log=capture_log)
+        result = _EngravingResult(fallback_reason=str(error), capture_log=capture_log)
+        for chain in chains:
+            chain.result = result
         return
-    for key, target, offset, result in chains.values():
-        result.update(capture_log=capture_log, cache_eligible=fingerprint is not None,
-                      boundaries=[[str(value) for value in row] for row in score.boundaries])
-        _engrave_chain(score, key, target, offset, dimensions, directory, env, include_args,
-                       fingerprint, result)
+    for chain in chains:
+        _engrave_chain(chain, score, dimensions, directory, env, include_args, fingerprint, capture_log=capture_log)
 
 
 def prepare_selection_score_batch(ui, job, basename, env, include_args, *,
@@ -634,11 +721,7 @@ def prepare_selection_score_batch(ui, job, basename, env, include_args, *,
     result_file = directory / (basename + ".ulsbs-selection-score-results.json")
     requests, groups, work = [], {}, {}
     try:
-        envelope = json.loads(read_text(request_file))
-        if (not isinstance(envelope, dict) or envelope.get("schema_version") != 1
-                or not isinstance(envelope.get("requests"), list)):
-            raise ValueError("unsupported request schema")
-        requests = envelope["requests"]
+        requests = _read_requests(request_file)
     except (OSError, ValueError) as error:
         emit(_score_warning("Scores", "requests", f"Selection LilyPond: invalid requests ({error}); using originals",
                             log_path=result_file, file=request_file, error=error))
@@ -695,14 +778,12 @@ def prepare_selection_score_batch(ui, job, basename, env, include_args, *,
                     # The target mode is validated above, but transposition uses only its tonic.
                     key = {name: record["key"][name] for name in ("letter", "pitch", "minor")}
                     tonic = {name: target[name] for name in ("letter", "pitch")}
-                    chains[signature] = (key, tonic, offset, {
-                        "rendered": [], "statistics": {"engravings": 0, "cache_hits": 0},
-                    })
-                chain = chains[signature][3]
+                    chains[signature] = _EngravingChain(key, tonic, offset)
+                chain = chains[signature]
         prepared.append((score, signature, record, offset, target, target_label, reason, chain))
 
     toolchain = cache.toolchain_fingerprint(env=env, cwd=directory) if work else None
-    tasks = tuple(partial(_selection_chains, score, chains, directory, env, include_args, toolchain)
+    tasks = tuple(partial(_selection_chains, score, tuple(chains.values()), directory, env, include_args, toolchain)
                   for score, chains in work.items())
     return ScoreBatch(tasks, partial(_assemble_selection_scores, directory, basename, request_file, result_file,
                                       prepared, emit=emit), result_file)
@@ -713,40 +794,35 @@ def _assemble_selection_scores(directory, basename, request_file, result_file, p
     """Write selection artifacts and return accepted logs in request order."""
     results, dispatch, accepted_logs = [], {}, []
     for score, signature, record, offset, target, target_label, reason, chain in prepared:
-        outcome = {"offset": offset, "target": target, "attempts": [], "status": "fallback", "reason": reason}
+        result = chain.completed() if chain is not None else _EngravingResult(fallback_reason=reason)
         if chain is not None:
-            record.update({name: chain[name] for name in ("capture_log", "cache_eligible", "boundaries")
-                           if name in chain})
-            outcome["reason"] = chain.get("reason")
-            for candidate, alternative, failure, log in chain["rendered"]:
-                outcome["attempts"].append({"interval": candidate, "log": log, "reason": failure})
-                outcome["reason"] = failure
-                if alternative:
-                    outcome.update(status="transposed", graphic=alternative)
-                    accepted_logs.append((directory / log).absolute())
-                    prefix = "-".join(map(str, signature))
-                    for graphic in record["systems"]:
-                        index = score.graphics.index(graphic) + 1
-                        dispatch[f"ULSelectionScore:{prefix}:{graphic}"] = f"{alternative}-{index}"
-        if outcome["status"] == "fallback":
+            record["capture_log"] = result.capture_log
+            if result.cache_eligible is not None:
+                record.update(cache_eligible=result.cache_eligible, boundaries=result.boundary_rows())
+        if result.graphic:
+            accepted_logs.append(result.accepted_log(directory))
+            prefix = "-".join(map(str, signature))
+            for graphic in record["systems"]:
+                index = score.graphics.index(graphic) + 1
+                dispatch[f"ULSelectionScore:{prefix}:{graphic}"] = f"{result.graphic}-{index}"
+        else:
             emit(_score_warning(
                 "Scores", "fallback", f"Selection LilyPond song={record['title'] or record['song_id']!r} "
-                f"target={target_label}: {outcome['reason']}; using original notation",
+                f"target={target_label}: {result.fallback_reason}; using original notation",
                 log_path=result_file, file=score.source if score is not None else request_file))
-        record["offsets"].append(outcome)
+        record["offsets"].append(result.outcome(offset, target))
         results.append(record)
 
-    write_text(directory / (basename + ".ulsbs-selection-score-variants.tex"), _minimum_scale_tex() + "".join(
-        rf"\expandafter\def\csname {name}\endcsname{{{graphic}}}" + "\n" for name, graphic in dispatch.items()))
+    _write_bindings(directory / (basename + ".ulsbs-selection-score-variants.tex"), dispatch.items())
     write_text(result_file, json.dumps({"schema_version": 1, "scores": results}, ensure_ascii=True, indent=2) + "\n")
     return tuple(accepted_logs)
 
 
 @measure("scores.candidate")
 def _engrave(score: Score, key: dict, target: dict, signed: int, offset: int,
-             original: tuple[tuple[float, float], ...], directory: Path, env: dict[str, str],
+             original: _Dimensions, directory: Path, env: dict[str, str],
              include_args: list[str], *, fingerprint: str | None = None,
-             statistics: dict | None = None) -> tuple[str | None, str | None, str]:
+             statistics: _EngravingCounts | None = None) -> tuple[str | None, str | None, str]:
     """Return a restored/engraved graphic stem, failure reason, and log path."""
     name = f"{score.identity}:{key}:{target}:{signed}"
     if score.capture_boundaries:
@@ -790,14 +866,14 @@ def _engrave(score: Score, key: dict, target: dict, signed: int, offset: int,
                 failure = "invalid cached score"
             if not failure:
                 if statistics is not None:
-                    statistics["cache_hits"] += 1
+                    statistics.cache_hits += 1
                 return stem.relative_to(directory).as_posix(), None, relative_log
         # Never accept leftover graphics after a failed retry or interrupted build.
         for stale in destination.glob(f"{stem.name}-*.pdf"):
             stale.unlink()
         stem.with_suffix(".ulsbs-boundaries").unlink(missing_ok=True)
         if statistics is not None:
-            statistics["engravings"] += 1
+            statistics.engravings += 1
         # Omitted-tab warnings are a validity check, including with exit zero.
         # Keep their language stable even on a localized host.
         result = _run_engraving(stem, directory, env, include_args)

@@ -92,6 +92,10 @@ Before distributing an engine change:
   mixed work and spare-capacity tails, quiet children, failure/interrupt boundaries
   and descendant-process cleanup. Compare genuine warm hits separately from warm
   builds that still engrave rejected retries, and inspect all twelve key outputs.
+  For changes to the shared engraving result, also build a disposable ordinary
+  rekeyed selection and a layered MULTIKEY edition. Check their distinct bindings
+  and capture stages, and compare reports and bindings after out-of-order child
+  completion. Unsupported ordinary selections stay single-target fallbacks.
 - For [build diagnostics](ARCHITECTURE.md#build-diagnostics), emit a record or
   register the tool invocation in its owning adapter; never recover the message
   from a formatted UI line. Scope library warning attribution to the worker and
