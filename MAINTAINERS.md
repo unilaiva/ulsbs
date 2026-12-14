@@ -22,6 +22,10 @@ Before distributing an engine change:
   draft/full/full LuaLaTeX. Validate fresh and
   retained builds, separate output directories and convergence after index edits.
   A corrupt/aborted snapshot must diagnose rather than silently reuse stale data.
+- For [annotation replay](ARCHITECTURE.md#annotation-scanner-contract), keep raw
+  memory and saved/current token merging in the chord scanner. Check bare and
+  embedded `^`, melody with no chord tail, and local visibility changes. Exercise
+  ordinary, original-layer and alternate-layer ink without repeating source effects.
 - For variant changes, verify omitted availability/default-only builds, declared
   subsets/all, default-first declaration ordering and quick-selector conflicts.
   Include a nested third-party custom class: presets must run after its complete

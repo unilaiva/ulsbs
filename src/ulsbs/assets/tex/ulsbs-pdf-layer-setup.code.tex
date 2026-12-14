@@ -271,7 +271,7 @@
     {\ulsbs@pdfchunkadd{{#1}}\ulsbs@pdfsplit}
  }
 
-% #1 = chord token: route to safe notation, shared payload or explicit fallback.
+% #1 = chord token: route to safe notation, shared content or explicit fallback.
 \cs_new_protected:Npn \ulsbs@pdfsplittoken #1
  {
   % Test the character, not its meaning: replay rebinds active ^.
@@ -279,23 +279,21 @@
   \str_if_eq:eeTF {\token_to_str:N #1}{\char_generate:nn {94}{12}}
    {\ulsbs@pdfsharedadd{#1}\ulsbs@pdfsplit}
    {
-    \token_if_eq_meaning:NNTF #1\ulsbs@melodyreplaypayload
-      {\ulsbs@pdfsplitpayload}
-      {\token_if_eq_meaning:NNTF #1\ac
-        {\ulsbs@pdfsplitac}
-        {\token_if_eq_meaning:NNTF #1\notrans
-          {\ulsbs@pdfsplitnotrans}
-          {\token_if_active:NTF #1
-            {\ulsbs@pdfchunkadd{#1}\ulsbs@pdfsplit}
-            {\token_if_cs:NTF #1
-            {\clist_if_in:nnTF
-              {\shrp,\flt,\symdim,\symhalfdim,\textdegree,
-               \textsuperscript,\textsubscript,\up,
-               \kern,\hspace,\hphantom,\phantom,\strut,\relax,
-               \ulsbs@smraiseopenparen,\ulsbs@smraisecloseparen}
-              {#1}{\ulsbs@pdfchunkadd{#1}\ulsbs@pdfsplit}
-              {\ulsbs@pdfunknown{#1}}}
-            {\ulsbs@pdfchunkadd{#1}\ulsbs@pdfsplit}}}}}
+     \token_if_eq_meaning:NNTF #1\ac
+       {\ulsbs@pdfsplitac}
+       {\token_if_eq_meaning:NNTF #1\notrans
+         {\ulsbs@pdfsplitnotrans}
+         {\token_if_active:NTF #1
+           {\ulsbs@pdfchunkadd{#1}\ulsbs@pdfsplit}
+           {\token_if_cs:NTF #1
+             {\clist_if_in:nnTF
+               {\shrp,\flt,\symdim,\symhalfdim,\textdegree,
+                \textsuperscript,\textsubscript,\up,
+                \kern,\hspace,\hphantom,\phantom,\strut,\relax,
+                \ulsbs@smraiseopenparen,\ulsbs@smraisecloseparen}
+               {#1}{\ulsbs@pdfchunkadd{#1}\ulsbs@pdfsplit}
+               {\ulsbs@pdfunknown{#1}}}
+             {\ulsbs@pdfchunkadd{#1}\ulsbs@pdfsplit}}}}
    }
  }
 
@@ -348,9 +346,6 @@
 
 % #1 = an ordinary token: pass it through the safe-token dispatcher.
 \def\ulsbs@pdfsplitstep#1{\ulsbs@pdfsplittoken{#1}}
-
-% #1/#2 = already captured melody payload arguments: preserve as shared content.
-\def\ulsbs@pdfsplitpayload#1#2{\ulsbs@pdfsharedadd{\ulsbs@melodyreplaypayload{#1}{#2}}\ulsbs@pdfsplit}
 
 % #1/#2 = alternate annotation arguments: share without extra parser executions.
 \def\ulsbs@pdfsplitac#1#2{\ulsbs@pdfsharedadd{\ac{#1}{#2}}\ulsbs@pdfsplit}

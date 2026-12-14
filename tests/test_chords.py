@@ -615,16 +615,22 @@ Alpha ^ Beta Gamma^{} Delta Epsilon^Zeta
         output = self.compile_checked(r"""
 \begin{ulSongs}{}\beginsong{Request replay}[id={request-replay},key={C}]
 \beginverse*\chordsoff\memorize
-\[C\Effect]HiddenSource \[G\Effect]HiddenTail
+\[C\SavedTail]HiddenSource \[G\SavedTail]HiddenTail
 \endverse
+\def\TailLabel{visible}
 \beginverse*\replay
-^RestoredSource ^RestoredTail
+^RestoredSource \[^<F#>\NewTail]RestoredTail
 \endverse
 \endsong\end{ulSongs}
-\typeout{VISIBLE-TAIL-EFFECTS=\the\Effects}
-""", r"\newcount\Effects\def\Effect{\global\advance\Effects1 }")
-        self.assertIn("VISIBLE-TAIL-EFFECTS=2", output)
+""", r"""
+\def\TailLabel{hidden}
+\def\SavedTail{\typeout{REPLAY-TAIL=saved-\TailLabel}}
+\def\NewTail{\typeout{REPLAY-TAIL=new-\TailLabel}}
+""")
+        self.assertEqual(re.findall(r"REPLAY-TAIL=([^\r\n]+)", output),
+                         ["saved-visible", "saved-visible", "new-visible"])
         self.assertIn("RestoredSource", self.pdf_text())
+        self.assertIn("RestoredTail", self.pdf_text())
 
     def test_melody_size_shares_circle_slots_without_measuring_visual_hooks(self):
         preamble = r"""

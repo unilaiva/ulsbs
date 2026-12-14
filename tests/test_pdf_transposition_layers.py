@@ -273,23 +273,34 @@ class PdfTranspositionLayerIntegrationTests(unittest.TestCase):
 
     def test_effective_source_transposition_notrans_replay_melody_and_inline_chords(self) -> None:
         self.assertEqual(words_and_geometry(self.semantic_pdf), words_and_geometry(self.semantic_disabled))
+        self.assertEqual(rendered_pages(self.semantic_pdf), rendered_pages(self.semantic_disabled))
         structure = PdfStructure(self.semantic_pdf)
         selected = structure.selected_pdf(self.semantic_pdf, {1: 2})
+        self.assertNotEqual(rendered_pages(selected), rendered_pages(self.semantic_pdf))
         original_words = Counter(word[1] for word in words_and_geometry(self.semantic_pdf))
         selected_words = Counter(word[1] for word in words_and_geometry(selected))
         # Source C under +2 is D; layer +2 must produce E, not D or F#.
-        # Primary C and secondary E hints and their replay follow the same rule.
-        self.assertEqual(original_words["D"], 4)  # source, inline, stored, replayed chords
-        self.assertEqual(original_words["d"], 3)  # lowercase font text for primary hints
-        self.assertEqual(original_words["f"], 3)  # secondary F# hints
-        self.assertEqual(selected_words["E"], 4)
-        self.assertEqual(selected_words["e"], 3)
-        self.assertEqual(selected_words["g"], 3)
+        # Primary C and secondary E survive the competing <G;A> block; they
+        # also supply the melody when the saved annotation was chord-only.
+        self.assertEqual(original_words["D"], 5)  # source, inline, stored, plain, added
+        self.assertEqual(original_words["Dm"], 1)  # saved C + current m suffix
+        self.assertEqual(original_words["d"], 4)  # lowercase font text for primary hints
+        self.assertEqual(original_words["f"], 4)  # secondary F# hints
+        self.assertEqual(selected_words["E"], 5)
+        self.assertEqual(selected_words["Em"], 1)
+        self.assertEqual(selected_words["e"], 4)
+        self.assertEqual(selected_words["g"], 4)
+        # A chordless block stores both active accidentals. F# / Bb become
+        # G# / C in the effective original and A# / D in the +2 alternative.
+        for words, pitches in ((original_words, ("g", "c")), (selected_words, ("a", "d"))):
+            for pitch in pitches:
+                self.assertEqual(words[pitch], 2, pitch)
         self.assertEqual(selected_words["G"], 1)  # standalone altchord
         self.assertEqual(selected_words["A"], 1)  # source-level notrans{G} still shifts interactively
         self.assertEqual(selected_words["C"], 1)  # standalone altchords remain unchanged
         self.assertEqual(selected_words["D"], 1)  # source transpose changed back to zero
-        for anchor in ("source", "suppressed", "inline", "melody", "stored", "replayed", "alternate", "changed"):
+        for anchor in ("source", "suppressed", "inline", "melody", "stored", "chordless",
+                       "plain", "merged", "replayed", "added", "alternate", "changed"):
             self.assertEqual(original_words[anchor], 1, anchor)
             self.assertEqual(selected_words[anchor], 1, anchor)
 

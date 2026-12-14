@@ -1,15 +1,15 @@
 % SPDX-FileCopyrightText: 2016-2026 Lari Natri <lari.natri@iki.fi>
 % SPDX-License-Identifier: GPL-3.0-or-later
 %
-% Melody-block parsing, scoped appearance, replay payloads and beat drawing.
+% Melody-block parsing, scoped appearance and beat drawing.
 % This file is part of the 'ulsbs' package.
 %
 % Load: ulsbs.sty, after media and before song metadata in the content phase.
 % Requires: typography/style, book policy, etoolbox, xparse, expl3 and TikZ.
-% Chord/music owners install note rendering and replay integration later.
-% State: owns melody policy flags, parser tokens/sequences, boxes, dimensions
-% and global replay payload state. Inherits @ as a letter with no enclosing
-% group; retains all expl3 spans and the grouped active-hat capture in place.
+% Chord memory owns replay of raw annotations; music passes their leading
+% melody blocks to this parser under the current visibility and style.
+% State: owns melody policy flags, parser tokens/sequences, boxes and dimensions.
+% Inherits @ as a letter with no enclosing group.
 % Allocations and initial assignments execute now; parsing, dimensions and beat
 % drawing execute at use time. Public providecommand appearance defaults may be
 % defined before loading or renewed afterward; use the scoped public setters
@@ -354,23 +354,6 @@
    }
  }
 \ExplSyntaxOff
-
-% --- Integration with chord memorization and replay ---
-%
-% A zero-output payload is stored in the chord register beside ordinary
-% chord tokens. On replay it recovers the raw melody block, which is parsed and
-% rendered again under the replay location's visibility, placement and style.
-\newif\ifulsbs@melodypayloadempty
-\newif\ifulsbs@melodyhadpayload
-\global\let\ulsbs@melodyreplayraw\@empty
-% #1 = raw block; #2 = 1 when this annotation has no chord remainder.
-\def\ulsbs@melodyreplaypayload#1#2{%
-  \global\ulsbs@melodyhadpayloadtrue
-  \global\def\ulsbs@melodyreplayraw{#1}%
-  \ifnum#2=1 \global\ulsbs@melodypayloademptytrue\else\global\ulsbs@melodypayloademptyfalse\fi%
-}
-
-\begingroup\catcode`\^=\active\global\let\ulsbs@melodyactivehat=^\endgroup
 
 % === Beat marks ===
 

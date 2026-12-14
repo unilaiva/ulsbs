@@ -139,7 +139,7 @@ author packages:
 | `ulsbs-song-helpers.code.tex` | Navigation/indentation, alternate-chord display helpers and lyric annotations |
 | `ulsbs-prose.code.tex` | Shared language sections, passages, translations, explanations and in-song prose blocks |
 | `ulsbs-media.code.tex` | Width-safe score graphics, whole-score display gate and image placement |
-| `ulsbs-melody.code.tex` | Melody syntax, lane/style policy, parser state, beat drawing and raw replay payloads |
+| `ulsbs-melody.code.tex` | Melody syntax, lane/style policy, parser state and beat drawing |
 | `ulsbs-song-metadata.code.tex` | Song IDs/anchors, physical-position records, prelude fields/measurements and audio metadata |
 | `ulsbs-notes.code.tex` | Attached text/music-note helpers and capo instructions |
 | `ulsbs-spacing.code.tex` | Shared validated bar/verse spacing setters and their font-resolved initial policy |
@@ -865,16 +865,19 @@ the pending meter even in a true-lyrics edition; later toggles update scoped ink
 state. Explicit `\par` has ordinary paragraph costs, distinct from the source
 newline handler and its penalty.
 
-Chord registers store raw annotations rather than rendered boxes. Each stanza
+The chord scanner owns replay: its registers store original annotation tokens,
+including any leading melody block, rather than rendered boxes. Each stanza
 starts on the default register: the first records, later stanzas replay, and the
 default resets per song. `\newchords` declares a named register;
 `\memorize[name]` clears and records it, `\replay[name]` selects and rewinds it,
 and bare `\replay` rewinds the current register. Replay interprets tokens using
 current transposition, note visibility and melody styles. Unknown registers and
-exhausted replay are errors. A leading `^` inside an annotation excludes it
+exhausted replay are errors. A bare active `^` in a stanza reads the next saved
+annotation. A leading `^` inside an annotation excludes it
 while recording; while replaying, it consumes the next saved annotation inside
-the same box without another lyric scan. Saved melody takes precedence over a
-new prefix; extra chord-tail tokens remain unexpanded until rendering.
+the same box without another lyric scan. The chord scanner keeps the saved melody
+block if present, otherwise the new one, then appends the saved and current chord
+tails in that order. Music receives the assembled annotation as unexpanded tokens.
 Hidden chord tails (including inline/standalone alternate chord payloads) never
 execute, even when pitches or beats remain visible. Stored raw annotations can
 therefore replay later under a different local request without losing synchronization.
@@ -2577,8 +2580,9 @@ the original-only print policy.
 ### Notation state and layout
 
 The renderer separates musical visual alternatives from shared semantic state.
-Chord memorization, replay, payload processing, and arbitrary source side effects
-must execute once, not once per offset. Replay follows the
+The chord scanner memorizes, consumes and merges raw annotations before music
+rendering; PDF alternatives do not read chord memory. Replay and arbitrary source
+side effects must execute once, not once per offset. Replay follows the
 [scanner contract](#annotation-scanner-contract), and visibility is evaluated at
 replay time.
 
