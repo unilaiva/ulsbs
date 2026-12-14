@@ -20,9 +20,8 @@ customization, use [Writing Songbooks](WRITING_SONGBOOKS.md).
 - [PDF Font Sharing](#pdf-font-sharing)
 - [Build Diagnostics](#build-diagnostics)
 - [Performance Optimizations](#performance-optimizations)
-  - [Implemented: parallel engraving of alternative score keys](#implemented-parallel-engraving-of-alternative-score-keys)
-  - [Not retained](#not-retained)
-  - [Compiler memory](#compiler-memory)
+  - [2026-11-17 performance pass](#2026-11-17-performance-pass)
+  - [2026-12-14 performance pass](#2026-12-14-performance-pass)
 - [Multikey Books](#multikey-books)
   - [Build jobs and publication](#build-jobs-and-publication)
   - [PDF passes and resources](#pdf-passes-and-resources)
@@ -1359,14 +1358,16 @@ warnings that must not trigger retries.
 
 ## Performance Optimizations
 
-On **2026-11-17**, a performance-optimization investigation assessed ten ideas for
-reducing compilation time without changing the resulting books or media. One was
-implemented; the other nine were not retained because their measured benefit was
-too small, their correctness checks failed, or the required complexity outweighed
-the likely saving. Compiler timing reports were added separately to support the
-investigation; those reports measure performance rather than improve it.
+### 2026-11-17 performance pass
 
-### Implemented: parallel engraving of alternative score keys
+This investigation assessed ten ideas for reducing compilation time without
+changing the resulting books or media. One was implemented; the other nine were
+not retained because their measured benefit was too small, their correctness
+checks failed, or the required complexity outweighed the likely saving. Compiler
+timing reports were added separately to support the investigation; those reports
+measure performance rather than improve it.
+
+#### Implemented: parallel engraving of alternative score keys
 
 MULTIKEY books need additional LilyPond scores for different transpositions.
 Previously, each book generated these alternatives sequentially, even when other
@@ -1387,7 +1388,7 @@ from eliminating engraving work. When all workers were already busy, or all
 requested alternatives were cache hits, measurements showed only small timing
 differences rather than a comparable speedup.
 
-### Not retained
+#### Not retained
 
 - **Skip repeated checks on cached alternative scores.** The checks cost less than
   a millisecond per hit. Removing them offered too little benefit to justify more
@@ -1430,7 +1431,7 @@ generic fixtures and small Unilaiva cases. They do not establish performance for
 every larger book or predict a speedup for the complete collection. None of the
 nine rejected shortcuts is active in the engine.
 
-### Compiler memory
+#### Compiler memory
 
 Automatic workers use the smallest of estimated available RAM, the configured
 container RAM cap (if applicable), and the hard RAM limit in the current Linux
@@ -1493,6 +1494,151 @@ container. Status 137 alone does not prove OOM, and a cgroup event does not
 identify a specific victim. When the evidence is unavailable the original
 failure remains; native builds can report an uncaught Python `MemoryError`
 but do not infer OOM from shared host counters or a killed tool alone.
+
+### 2026-12-14 performance pass
+
+This pass deferred four compiler and typesetting optimizations. Parallel
+alternative engraving, subprocess isolation for heavy PDF work, and early
+successful-temp cleanup were already in place. The measurements below describe
+the tested workloads, not expected savings on other builds. Revisit these ideas
+only when profiling a representative workload shows that the relevant cost has
+become material.
+
+#### Deferred: admit expensive stages using a shared memory budget
+
+A fixed worker slot counts a small cached score task the same as a large
+LuaLaTeX, font-deduplication, or range-packaging task. The [November memory
+measurements](#compiler-memory) showed processes exceeding the 1.2 GiB automatic
+per-worker estimate, and tmpfs can add pressure independently of process RSS.
+
+ULSBS `d9e27c5` ran in fresh Docker containers with 8 CPUs, 8 GiB of RAM, no swap,
+and deployment disabled. The small workload compiled the no-score
+`multikey-metadata.tex` fixture and its multikey companion. The mixed batch
+added the Maria Alice and Transparência books, selecting `default,lyric` and
+enabling multikey score engraving (eight jobs total). Each row is one successful
+run with no memory-limit events. Peaks were sampled about every 100 ms. The
+cache-adjusted peak subtracts inactive file cache from total cgroup usage but
+still includes tmpfs.
+
+| Workload | Temp | Workers | Wall time | Raw peak | Cache-adjusted peak | Peak tmpfs |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Small | Disk | 6 (auto) | 7.8 s | 762 MiB | 707 MiB | <1 MiB |
+| Small | Disk | 1 | 13.6 s | 452 MiB | 407 MiB | <1 MiB |
+| Small | tmpfs | 1 | 13.4 s | 453 MiB | 408 MiB | 2 MiB |
+| Mixed | Disk | 6 (auto) | 89.9 s | 2,242 MiB | 1,827 MiB | <1 MiB |
+| Mixed | tmpfs | 6 (auto) | 89.5 s | 2,236 MiB | 1,821 MiB | 76 MiB |
+| Mixed | Disk | 3 | 125.7 s | 1,851 MiB | 1,341 MiB | <1 MiB |
+
+**Decision:** Keep the [current scheduler](src/ulsbs/pipeline.py#L2089-L2117).
+The mixed batch's cache-adjusted peak coincided with six LuaLaTeX processes and
+about 1.74 GiB of anonymous memory, not with font deduplication or range
+packaging. A cap on those PDF stages would
+miss that peak. Limiting the disk-backed batch to three workers cut its
+cache-adjusted peak by 27% but took 40% longer; that measures the existing
+`--max-parallel` control, not a proposed stage cap. These runs did not rebuild
+`completa`. The historical full batch stayed below its limit, and a process
+budget alone would not have bounded its tmpfs usage. Revisit only if a large,
+disk-backed batch repeatedly approaches its memory limit and profiling attributes
+the pressure to overlapping expensive stages. Until then, use the [existing
+memory controls](README.md#troubleshooting); system temp remains opt-in via
+`ULSBS_USE_SYSTEM_TMP_FOR_TEMP=true`.
+
+#### Deferred: avoid full validation of discarded oversized ranges
+
+The packager extracts and qualifies each candidate before deciding whether it
+exceeds the byte target and must be split. The [November extraction experiment](#not-retained)
+found validation more expensive than extraction, so reducing repeated semantic
+validation looked more promising than adding extraction workers.
+
+All 33 retained Unilaiva indexes used the default 50-page cap and 32 MiB target.
+They held 120 ranges, none bisected by the byte target, including all three
+`completa` editions. The largest range was 27.0 MiB. A scratch prototype on
+`d9e27c5` with qpdf 12.4.3 kept extraction, startup-view cleanup, and
+`qpdf --check` before sizing, but ran full semantic validation only on ranges
+it would keep. For a synthetic 200-page layered book, packaging took about
+0.60 s either way at the default target. At 130 KiB, median packaging time fell
+from 2.42 s to 1.79 s (26%; three runs per version after warm-up). Semantic checks
+fell from 44 to 24 while all 44 qpdf checks still ran. Range and index SHA-256
+hashes and warnings matched at both targets and in a four-page startup-view
+fixture with oversized single pages.
+
+**Decision:** Keep the [current validation order](src/ulsbs/multikey_ranges.py#L889-L918).
+The prototype still rejected an injected qpdf check failure on a discarded candidate
+and a semantic mismatch on an oversized single page, cleaning up staged files in
+both cases. It did not report a syntactically valid metadata mismatch injected
+only into a discarded candidate, which currently fails the build. Revisit if a
+representative workload repeatedly bisects ranges at its actual byte target and
+profiling shows that validating discarded candidates materially slows packaging.
+
+#### Deferred: reduce repeated materialization of immutable engine assets
+
+Every edition copies the TeX, LilyPond, and image trees into its workdir. Where
+symlinks are unavailable, compatibility aliases may make more copies. Early
+cleanup limits retention, not peak copying across active editions.
+
+The staged tree at `d9e27c5` contained 91 files (1.25 MiB of file contents,
+1.45 MiB of allocated file blocks per job). The same mixed workload as the memory
+budget experiment succeeded in the compiler image with 8 CPUs, 8 GiB, no swap,
+six workers, and deployment disabled. One run per temp location:
+
+| Temp | Build wall time | `job.prepare` summed across 8 jobs | Slowest `job.prepare` | Peak cgroup shared memory |
+| --- | ---: | ---: | ---: | ---: |
+| Disk | 90.0 s | 243 ms | 42 ms | 0.22 MiB |
+| tmpfs | 89.4 s | 298 ms | 51 ms | 75.46 MiB |
+
+The preparation stages overlap, so the sum is not recoverable wall time. Both
+runs had at most six staged trees at the sampled times, corresponding to about
+8.7 MiB of asset file blocks before any sharing. In isolated staging trials,
+disk medians were 6 ms for fresh directories and 5 ms when reusing them.
+Simulating unavailable symlinks raised those medians to 14 ms and 16 ms and
+produced six asset copies per job (about 8.7 MiB of file blocks): the canonical
+tree, two compatibility copies, and copies of all three in the LilyPond launcher.
+That simulation stopped before running LilyPond.
+
+**Decision:** Keep the [job-private copies](src/ulsbs/pipeline.py#L449-L523).
+Linking to the checkout or installed asset directory would let later edits
+affect an edition after staging. A private run snapshot would avoid that, but
+sharing it safely would require isolating recipe, MIDI, and [boundary-capture
+writes](src/ulsbs/pipeline.py#L1591-L1598), as well as [generated overlays written
+through compatibility aliases](src/ulsbs/pipeline.py#L662-L670). Copy-on-write clones
+would preserve the paths and write isolation, but these measurements do not
+justify platform-specific code and fallbacks. Revisit if the asset tree grows or
+staging becomes a measured bottleneck on a real no-symlink or slow-filesystem
+workload.
+
+#### Deferred: change Lua shipout scans of retained nodes
+
+Score fitting traverses boxes at shipout, while repeat coalescing scans all
+groups for each end marker. Dense pages could make those walks expensive, but
+the [November retained-geometry experiment](#not-retained) found other walks
+cheap, and copied boxes complicate cache invalidation.
+
+On ULSBS `2cd4e77`, the Maria Alice default edition and its multikey companion
+were built with score engraving enabled in the compiler image (LuaHBTeX 1.22.0),
+with deployment disabled. Profiling covered the retained final multikey pass and
+an eight-page, two-column fixture with nested repeats. Timings are median CPU
+time per full LuaLaTeX pass over three runs; counts were taken on separate runs.
+Instrumentation ran only in scratch copies.
+
+| Workload | Pages | Repeat nodes visited | Repeat groups / end markers | Repeat walk | End matching | Score fitting | Full pass |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Maria Alice multikey | 15 | 115,134 | 15 / 15 | 36.67 ms | 0.025 ms | 11.93 ms | 5.84 s |
+| Dense nested repeats | 8 | 32,414 | 392 / 384 | 10.54 ms | 0.663 ms | Not active | 2.11 s |
+
+Score fitting visited 30,516 boxes and updated 66 matrices in Maria Alice. The
+dense fixture reached 49 physical groups and 48 end markers per page, for 18,816
+group/marker comparisons across the pass. On converged passes, the timed and
+counted PDFs were byte-identical to those from the unmodified Lua modules, and
+`qpdf --check` passed for both workloads.
+
+**Decision:** Keep the [repeat endpoint scan](src/ulsbs/assets/tex/ulsbs-repeats.lua#L167-L187)
+and the [score fitting traversal](src/ulsbs/assets/tex/ulsbs-score-layers.lua#L37-L66).
+Indexing by repeat ID would reduce comparisons, but even eliminating endpoint
+matching entirely would save less than 1 ms per measured pass. Both callbacks combined
+accounted for less than 1% of pass CPU time on each workload. That does not justify
+extra bookkeeping or the risk of changing how copied boxes, split repeat segments,
+or alternate score matrices are handled. Revisit only if profiling a larger or
+denser publishing workload shows a material cost, and keep the callbacks separate.
 
 ## Multikey Books
 
