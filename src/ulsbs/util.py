@@ -822,17 +822,3 @@ def run_cmd(
 def sh_quote(s: str) -> str:
     """POSIX-shell-quote a string so it can be safely embedded in a command line."""
     return shlex.quote(s)
-
-
-def atomic_create_text(path: Path, content: str) -> None:
-    """
-    Atomically create a new UTF-8 text file; fail if the path already exists.
-
-    Notes:
-      - Uses O_CREAT|O_EXCL to guarantee exclusive creation.
-      - File mode is 0644 (subject to umask).
-    """
-    ensure_dir(path.parent)
-    fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        f.write(content)

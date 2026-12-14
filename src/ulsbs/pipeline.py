@@ -677,38 +677,6 @@ def step_lilypond_book(
     return processed_in_jobroot, log_path, step + 1
 
 
-def step_lilypond_book_passthrough(
-    ui: UI,
-    job: Job,
-    input_tex: Path,
-    step: int,
-) -> tuple[Path, Path, int]:
-    """Alternative to run_lilypond_book() when no LP processing is run.
-
-    This is a preparation hook for future workflows where LilyPond is used as
-    a TeX package instead of via lilypond-book. It simply ensures that the
-    main document lives in the job's compile directory and writes a small
-    log file for traceability.
-    """
-    txt_doc = ui.fmt_doc(job)
-    cwd = job.compile_dir
-    log_path = cwd / f"{step:02d}_lilypond-passthrough.log"
-
-    # Ensure the main TeX file is in the compile directory; copy if needed.
-    if input_tex.parent != cwd:
-        target = cwd / input_tex.name
-        shutil.copy2(input_tex, target)
-    else:
-        target = input_tex
-
-    write_text(
-        log_path,
-        "lilypond-book passthrough mode: no lilypond-book processing was run.\n",
-    )
-    ui.noexec_line(f"{txt_doc} lilypond-book passthrough (no processing)")
-    return target, log_path, step + 1
-
-
 def step_lualatex_pass(
     ui: UI,
     cfg: Config,

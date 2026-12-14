@@ -154,20 +154,6 @@ class Config:
         return self.deploy_last or self.deploy_common
 
 
-# Global config retrieving
-# ========================
-
-_last_built_config: Config | None = None
-
-
-def get_config() -> Config | None:
-    """
-    Return the most recently built Config or None if build_config() has not
-    been yet called.
-    """
-    return _last_built_config
-
-
 # Utilities and merging
 # =====================
 
@@ -890,8 +876,4 @@ def build_config(
             for warning in policy.warnings:
                 ui.warning_line(warning)
 
-    cfg = replace(cfg, runtime=Runtime(runtime_project_paths, runtime_in_container, runtime_unique_id, info))
-    # Keep the existing getter at the composition boundary; no phase reads it.
-    global _last_built_config
-    _last_built_config = cfg
-    return cfg
+    return replace(cfg, runtime=Runtime(runtime_project_paths, runtime_in_container, runtime_unique_id, info))

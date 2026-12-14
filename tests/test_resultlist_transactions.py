@@ -80,6 +80,7 @@ class ResultlistTransactionTests(unittest.TestCase):
         staged = [Artifact(ArtifactKind.PDF, "partial.pdf")]
         published = self.run.abort(target)
         self.assertEqual(published.path, target / self.run.path.name)
+        self.assertCountEqual(resultlist.resultfiles_in_dir(target), [older.path, published.path])
         self.assertEqual(published.read().artifacts, (self.success,))
         self.assertNotIn(staged[0], published.read().records)
         self.assertTrue(published.read().records[-1].text.startswith("Compilation ABORTED at:"))
@@ -135,10 +136,12 @@ class ResultlistTransactionTests(unittest.TestCase):
 
         def partial_copy(source, staged):
             staged.write_bytes(b"incomplete inventory")
+            self.assertEqual(resultlist.resultfiles_in_dir(target), [older.path])
             raise OSError("short write")
 
         def interrupt_replace(source, dest):
             if dest == destination:
+                self.assertEqual(resultlist.resultfiles_in_dir(target), [older.path])
                 raise KeyboardInterrupt()
             return replace(source, dest)
 
@@ -151,7 +154,9 @@ class ResultlistTransactionTests(unittest.TestCase):
                     self.run.finalize(target, self.outcome)
                 self.assertEqual(list(target.iterdir()), [older.path])
                 self.assertEqual(older.path.read_bytes(), before)
-                self.assertEqual(self.run.read().artifacts, (self.success,))
+                scratch = self.run.read()
+                self.assertEqual(scratch.artifacts, (self.success,))
+                self.assertTrue(scratch.records[-1].text.startswith("Compilation ended at:"))
 
     def test_interrupted_retirement_leaves_new_complete_inventory_visible(self):
         self.run.commit_job([self.success])
@@ -164,6 +169,7 @@ class ResultlistTransactionTests(unittest.TestCase):
 
         def interrupt(path, *args, **kwargs):
             if path == older.path:
+                self.assertCountEqual(resultlist.resultfiles_in_dir(target), [older.path, latest.path])
                 snapshot = latest.read()
                 self.assertEqual(snapshot.artifacts, (self.success,))
                 self.assertTrue(snapshot.records[-1].text.startswith("Compilation ended at:"))
