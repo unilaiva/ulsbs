@@ -303,7 +303,7 @@ class SharedHeaderTests(unittest.TestCase):
 
 class VerseExtractionTests(unittest.TestCase):
     def test_canonical_beginverse_variants(self) -> None:
-        for modifiers in ("", "*", "+", "*+"):
+        for modifiers in ("", "*"):
             for option in ("", "[2]"):
                 with self.subTest(modifiers=modifiers, option=option):
                     source = f"\\beginverse{modifiers}{option}\nFirst line\\\\\nSecond line\n\\endverse"
@@ -313,12 +313,16 @@ class VerseExtractionTests(unittest.TestCase):
                     )
 
     def test_whitespace_between_modifiers_and_option(self) -> None:
-        source = "\\beginverse \n * \t + \n [2] \nWords\n\\endverse"
+        source = "\\beginverse \n * \t \n [2] \nWords\n\\endverse"
         self.assertEqual(_extract_lyrics_from_song_block(source), ([['Words']], 'words'))
+
+    def test_plus_is_lyric_content(self) -> None:
+        source = r"\beginverse*+Words\endverse"
+        self.assertEqual(_extract_lyrics_from_song_block(source), ([["+Words"]], "+words"))
 
     def test_only_endverse_closes_a_canonical_verse(self) -> None:
         source = (
-            "\\beginverse+[2]\nFirst\n\\end{verse}\n\\endverseextra\nSecond\n\\endverse\n"
+            "\\beginverse[2]\nFirst\n\\end{verse}\n\\endverseextra\nSecond\n\\endverse\n"
             "\\beginverse*\nThird\n\\endverse"
         )
         self.assertEqual(

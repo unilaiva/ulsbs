@@ -1457,15 +1457,11 @@ def _extract_lyrics_from_song_block(
             ):
                 start = i + len("\\beginverse")
 
-                # TeX's star/plus modifiers precede the optional indentation.
+                # The optional star precedes the optional indentation.
                 j = start
                 while j < n and raw_song[j].isspace():
                     j += 1
                 if j < n and raw_song[j] == "*":
-                    j += 1
-                    while j < n and raw_song[j].isspace():
-                        j += 1
-                if j < n and raw_song[j] == "+":
                     j += 1
                     while j < n and raw_song[j].isspace():
                         j += 1

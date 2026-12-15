@@ -46,7 +46,7 @@ class VerseTests(unittest.TestCase):
         self.assertEqual(len(matches), 1, (text, matches))
         return matches[0]
 
-    def test_prep_uses_actual_highest_reference_and_plus_has_no_spacing_effect(self):
+    def test_prep_uses_actual_highest_reference(self):
         preamble = r"""
 \ulSongColumns{1}\ulSongPosition{0}
 \ulRepeatBarBottomScale{0.1}
@@ -86,10 +86,9 @@ class VerseTests(unittest.TestCase):
 """
         body = [r"\begin{ulSongs}{}\beginsong{Actual prep level}[key={C}]"]
         for level, annotation in ((0, ""), (1, r"\[C]"), (2, r"\[<C>C]"), (3, r"\[<C;G>C]")):
-            for modifier in ("", "+"):
-                body.extend((rf"\directlua{{prep_level={level}}}", r"\beginverse*" + modifier,
-                             r"\meter{}{}\beginrep\prep{3}|" + annotation + "Anchor.",
-                             r"\endrep\endverse"))
+            body.extend((rf"\directlua{{prep_level={level}}}", r"\beginverse*",
+                         r"\meter{}{}\beginrep\prep{3}|" + annotation + "Anchor.",
+                         r"\endrep\endverse"))
         body.append(r"\endsong\end{ulSongs}")
         editions = []
         for layers in (False, True):
@@ -97,9 +96,7 @@ class VerseTests(unittest.TestCase):
                                          + document("\n".join(body), preamble),
                                          label=f"prep-policy-{layers}", passes=3)
             rows = re.findall(r"PREP-GEOMETRY:(\d+):(\d+)/(\d+)", output)
-            self.assertEqual(len(rows), 24)
-            for index in range(0, len(rows), 2):
-                self.assertEqual(rows[index], rows[index + 1], 'plus must not alter stanza geometry')
+            self.assertEqual(len(rows), 12)
             editions.append(rows)
         self.assertEqual(*editions)
 
@@ -851,7 +848,7 @@ Controlempty
         # baseline, not twice an unrelated pair's collision-adjusted spacing.
         self.assertAlmostEqual(gap - controlgap, baseline, delta=.03)
 
-    def test_modifiers_indentation_plus_spacing_and_restore(self):
+    def test_verse_indentation_scales_without_affecting_line_spacing(self):
         self.compile_source(document(r"""
 \begin{ulSongs}{}
 \beginsong{Modifiers}
@@ -859,9 +856,9 @@ Controlempty
 Plainfirst
 Plainsecond
 \endverse
-\beginverse*+[2]
-Plusfirst
-Plussecond
+\beginverse*[2]
+Doublefirst
+Doublesecond
 \endverse
 \beginverse*[1]
 Indentfirst
@@ -871,28 +868,27 @@ Indentsecond
 \end{ulSongs}
 """))
         plain = self.word("Plainfirst")
-        plus = self.word("Plusfirst")
+        double = self.word("Doublefirst")
         indent = self.word("Indentfirst")
-        self.assertAlmostEqual(plus["xMin"] - plain["xMin"],
+        self.assertAlmostEqual(double["xMin"] - plain["xMin"],
                                2 * (indent["xMin"] - plain["xMin"]), delta=.03)
-        self.assertAlmostEqual(plus["xMin"], self.word("Plussecond")["xMin"], delta=.03)
+        self.assertAlmostEqual(double["xMin"], self.word("Doublesecond")["xMin"], delta=.03)
         normalgap = self.word("Plainsecond")["yMin"] - plain["yMin"]
-        plusgap = self.word("Plussecond")["yMin"] - plus["yMin"]
+        doublegap = self.word("Doublesecond")["yMin"] - double["yMin"]
         restoredgap = self.word("Indentsecond")["yMin"] - indent["yMin"]
-        self.assertAlmostEqual(plusgap, normalgap, delta=.03)
+        self.assertAlmostEqual(doublegap, normalgap, delta=.03)
         self.assertAlmostEqual(normalgap, restoredgap, delta=.03)
 
     def test_modifier_scanner_preserves_whitespace_and_comments(self):
         self.compile_source(document(r"""
 \begin{ulSongs}{}
 \beginsong{Modifier whitespace}
-\beginverse * % comment between star and plus
-+
+\beginverse * % comment before the indentation factor
 [2]
 Acrossfirst
 Acrosssecond
 \endverse
-\beginverse*+[2]
+\beginverse*[2]
 Inlinefirst
 Inlinesecond
 \endverse
@@ -905,17 +901,25 @@ Inlinesecond
         inline = self.word("Inlinesecond")["yMin"] - self.word("Inlinefirst")["yMin"]
         self.assertAlmostEqual(across, inline, delta=.03)
 
+    def test_plus_is_ordinary_lyric_text(self):
+        self.compile_source(document(r"""
+\begin{ulSongs}{}\beginsong{Literal plus}
+\beginverse*+LiteralPlus\endverse
+\endsong\end{ulSongs}
+"""))
+        self.assertIn("+LiteralPlus", self.pdf_text())
+
     def test_pitch_request_restores_at_stanza_and_song_boundaries(self):
         output = self.compile_source(document(r"""
 \begin{ulSongs}{}\beginsong{Scoped pitches}[key={C}]
 {\notesoff
- \beginverse*+
+ \beginverse*
 Hiddenfirst
 Hiddensecond
 \endverse
  \ifulShowNotes\errmessage{Lost surrounding request}\fi}
 \ifulShowNotes\else\errmessage{Lost grouped restoration}\fi
-\beginverse*+\notesoff
+\beginverse*\notesoff
 \typeout{STANZA-NOTES:\ifulShowNotes on\else off\fi}
 Restoredfirst
 Restoredsecond
@@ -924,7 +928,7 @@ Restoredsecond
 \notesoff\endsong
 \ifulShowNotes\else\errmessage{Request escaped song}\fi
 \beginsong{Next song}
-\beginverse*+
+\beginverse*
 Nextfirst
 Nextsecond
 \endverse
@@ -979,7 +983,7 @@ Nextsecond
 \beginverse*
 Unnumbered
 \endverse
-\beginverse+[1]
+\beginverse[1]
 Lastnumbered
 \endverse
 \typeout{NEXT-NUMBER=\theulVerseNumber;EFFECTS=\the\ProbeEffects}
@@ -1097,7 +1101,7 @@ Restoredsecond
         self.assertAlmostEqual(self.word("Prosefirst")["yMin"], self.word("Prosesecond")["yMin"], delta=.03)
         self.assertLess(self.word("Restoredfirst")["yMin"], self.word("Restoredsecond")["yMin"])
 
-    def test_named_lyric_variant_plus_keeps_independent_line_metrics(self):
+    def test_named_lyric_variant_indentation_keeps_independent_line_metrics(self):
         source = document(r"""
 \begin{ulSongs}{}
 \beginsong{Lyric metrics}
@@ -1105,9 +1109,9 @@ Restoredsecond
 Lyricfirst
 Lyricsecond
 \endverse
-\beginverse*+
-Lyricplusfirst
-Lyricplussecond
+\beginverse*[2]
+Lyricindentfirst
+Lyricindentsecond
 \endverse
 \endsong
 \end{ulSongs}
@@ -1116,8 +1120,8 @@ Lyricplussecond
         output = self.compile_source("\\def\\ulBuildVariant{lyric}\n" + source)
         self.assertIn("TRUE-LYRIC", output)
         normal = self.word("Lyricsecond")["yMin"] - self.word("Lyricfirst")["yMin"]
-        plus = self.word("Lyricplussecond")["yMin"] - self.word("Lyricplusfirst")["yMin"]
-        self.assertAlmostEqual(normal, plus, delta=.03)
+        indented = self.word("Lyricindentsecond")["yMin"] - self.word("Lyricindentfirst")["yMin"]
+        self.assertAlmostEqual(normal, indented, delta=.03)
 
     def test_source_line_penalties_protect_wraps_and_brk_replaces_boundary(self):
         preamble = r"""
@@ -1146,7 +1150,7 @@ Lyricplussecond
         source = document(r"""
 \begin{ulSongs}{}
 \beginsong{Relative metrics}
-\beginverse*+[2]
+\beginverse*[2]
 Anchorfirst explicit\ space
 Secondline {grouped words} % retain a word space but suppress this newline
 joinedwords
@@ -1230,7 +1234,7 @@ Environment
             with self.subTest(label=label):
                 output = self.compile_source(document(
                     "\\begin{ulSongs}{}\\beginsong{Music}\n"
-                    "\\beginverse*\n\\[C]Memory\n\\endverse\n\\beginverse*+[1]\n"
+                    "\\beginverse*\n\\[C]Memory\n\\endverse\n\\beginverse*[1]\n"
                     + notation + "\n\\endverse\\endsong\\end{ulSongs}"),
                     label=label)
                 self.assertNotIn("Undefined control sequence", output)

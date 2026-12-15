@@ -9,7 +9,7 @@
 \begin{song}{title}#L2
 \begin{song}{title}[metadata%keyvals]#L2
 \end{song}
-# Curated authoring suggestions: legacy verse + is accepted by TeX but unnecessary.
+# Curated verse authoring suggestions.
 \beginverse
 \beginverse[indent factor]
 \beginverse*

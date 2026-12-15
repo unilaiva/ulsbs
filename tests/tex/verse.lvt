@@ -7,7 +7,7 @@
 \begin{document}
 \begin{ulSongs}{}
 \beginsong{Stanza state}
-\beginverse+[1]
+\beginverse[1]
 First physical line \Effect
 Second physical line.
 \endverse

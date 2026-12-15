@@ -6,6 +6,9 @@
   The ordinary PDF and MULTIKEY starting layer use the same target. This replaces
   `\ulSelectionSongKey`, which is no longer defined. Use
   [`ulsbs-migrate-syntax-v3`](README.md#ulsbs-migrate-syntax-v3) for existing books.
+- Remove the `+` modifier from verse openers. Melody hints already get automatic
+  spacing; run [`ulsbs-migrate-syntax-v3`](README.md#ulsbs-migrate-syntax-v3)
+  on existing song sources to remove the modifier without changing numbering or indentation.
 - Keep chords and melody hints in `\[...]` independent of surrounding lyric
   formatting, including `\emph` and `\echo`.
 - Support modal song keys and optional uncertainty markers such as `~Am`.

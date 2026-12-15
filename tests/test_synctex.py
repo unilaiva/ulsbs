@@ -142,7 +142,7 @@ MainDocumentAnchor\par
 """,
             "content/song.tex": r"""% !TeX root = ../book.tex
 \beginsong{First Song}[id={first},key={Cmaj \& G}]
-\beginverse+
+\beginverse
 |\[C]FirstLyricAnchor
 |\[<C D;E F>G7]MelodyLyricAnchor
 \endverse

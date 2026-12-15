@@ -2572,13 +2572,12 @@ real multi-file book with LilyPond preprocessing.
 
 #### Stanza syntax in editors
 
-VS Code's song tokenizer recognizes the current `\beginverse` forms and the
-legacy `+` modifier for parsing, structural diagnostics, and verse-scoped
-decorations. Its folding and indentation rules also recognize both. The
-TextMate injection matches chord annotations, not stanza openers. Completions
-insert only current forms: TeX still consumes `+`, but it has no spacing effect.
-The shared [stanza opener fixture](editor-support/stanza-openers.json) checks
-recognition and recommendations separately without generating editor assets.
+VS Code's song tokenizer recognizes the `\beginverse` forms for parsing,
+structural diagnostics, and verse-scoped decorations. Folding, indentation,
+and completions use the same forms. The TextMate injection matches chord
+annotations, not stanza openers. The shared
+[stanza opener fixture](editor-support/stanza-openers.json) checks editor
+behavior without generating editor assets.
 
 The experimental TeXstudio resources in `editor-support/texstudio/` are a
 curated authoring subset, not a second language definition. Run
@@ -3274,13 +3273,14 @@ destination. Tag and config path checks are not descriptor-anchored against
 concurrent ancestor replacement. All modes refuse symlink components and
 nonregular leaves; nonblocking opens and descriptor checks reject substituted FIFOs.
 
-### V3 selection keys
+### V3 selection keys and verse modifiers
 
 The [v3 migration tool](README.md#ulsbs-migrate-syntax-v3) replaces standalone
-key commands with inline entries while leaving v1 and v2 unchanged. It can
-merge a single literal ID list and adjacent standalone overrides in the same
-file. It does not interpret TeX execution or infer which lists in other files
-used to inherit a persistent override. Such cases require author review.
+key commands with inline entries and removes the obsolete `+` verse modifier
+from scanned TeX, leaving v1 and v2 unchanged. It can merge a single literal ID
+list and adjacent standalone overrides in the same file. It does not interpret
+TeX execution or infer which lists in other files used to inherit a persistent
+override. Such cases require author review.
 
 ## Testing
 

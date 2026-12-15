@@ -17,10 +17,10 @@
 \begin{ulSongs}{}
 \beginsong{Owned music}[key={D}]
 \transpose{2}\ChordProbe
-\beginverse*+
+\beginverse*
 \[<* C;E>C]{\ChordEffect Anchor} \[G]Tail.
 \endverse
-\beginverse*+
+\beginverse*
 ^{\ChordEffect ReplayAnchor} ^Tail.
 \endverse
 \endsong

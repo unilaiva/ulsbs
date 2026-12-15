@@ -67,7 +67,7 @@ const PATTERNS = [
     type: "endfeeler",
     regex: /\\end\{feeler\}/g
   },
-  { type: "beginverse", regex: /\\beginverse(?:\*\+|[+*])?(?:\[[^\]\r\n]*\])?(?![A-Za-z*+\[])/g },
+  { type: "beginverse", regex: /\\beginverse\*?(?:\[[^\]\r\n]*\])?(?![A-Za-z*+\[])/g },
   { type: "beginrep", regex: /\\beginrep\b/g },
   {
     type: "begintranslation",

@@ -8,8 +8,7 @@
 
 - Add completions and snippets for `\ulMelodyAccidentalFit` and
   `\ulMusicLayoutDiagnostics`.
-- Suggest only current verse openers. Existing `\beginverse+` forms still
-  receive normal editing support, but `+` no longer changes spacing.
+- Remove editing support for the obsolete `+` verse modifier, matching ULSBS.
 - Reject paths in the New Songbook command so it creates files only directly
   in the selected workspace folder.
 - Apply case-sensitive, workspace-relative exclusion globs consistently to

@@ -997,7 +997,7 @@ Sizing anchor.
 Plainfirst
 Plainsecond
 \endverse
-\beginverse*+
+\beginverse*
 \[<C*D @ \iftrue>]Hiddenfirst
 \[<_* @ \iftrue>]Hiddensecond
 \endverse
@@ -1024,7 +1024,7 @@ Plainsecond
 Plainfirst
 Plainsecond
 \endverse
-\beginverse*+
+\beginverse*
 {\chordsoff\beatsoff\[<C;E @ \iftrue>]Hiddenfirst}
 {\chordsoff\beatsoff\[<C;E @ \iftrue>]Hiddensecond}
 \endverse
@@ -1460,7 +1460,7 @@ Healer, a thousand kisses to you
             with self.subTest(offset=offset):
                 body = (r"\begin{ulSongs}{}\beginsong{Italic accidentals}[key={Am}]"
                         + f"\\transpose{{{offset}}}\n" + r"""
-\beginverse*+
+\beginverse*
 \[Am]Anchor \altchords{\id[1]{(Bm)}|G |F#m/C# |B&maj7}
 \[C]Tail \altchords{|Gmaj7 |F#m7 |B&7}
 \endverse

@@ -115,11 +115,9 @@
    \__ulsbs_verse_require_closed:
    \group_begin:\__ulsbs_verse_catcodes:\__ulsbs_verse_options:}
 
-% Keep consuming + in existing source, but automatic retained geometry now owns
-% clearance. The former explicit melody-spacing effect is intentionally disabled.
-\NewDocumentCommand \__ulsbs_verse_options: {s t+ O{0}}
+\NewDocumentCommand \__ulsbs_verse_options: {s O{0}}
   {\IfBooleanTF{#1}{\ulsbs@vnumberedfalse}{\ulsbs@vnumberedtrue}
-   \dim_set:Nn \l__ulsbs_verse_indent_dim {#3\ulVerseIndentWidth}
+   \dim_set:Nn \l__ulsbs_verse_indent_dim {#2\ulVerseIndentWidth}
    \__ulsbs_verse_start:}
 
 % Scalar policy supplies total nominal leading; retained ink may require more

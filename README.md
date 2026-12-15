@@ -881,16 +881,18 @@ could be part of a legitimate tag name.
 
 ### `ulsbs-migrate-syntax-v3`
 
-Move legacy selection keys into the song ID list. For example, replace
+Remove the obsolete `+` verse modifier (for example, `\beginverse*+[2]`
+becomes `\beginverse*[2]`) and move legacy selection keys into the song ID list.
+For example, replace
 `\ulIncludeOnlySongIds{morning-song,evening-song}` followed by
 `\ulSelectionSongKey{morning-song}{D}` with
 `\ulIncludeOnlySongIds{morning-song=D,evening-song}`. There is no runtime alias
 for the old command.
 
 ```sh
-./ulsbs/ulsbs-migrate-syntax-v3 --check my-selection_A5.tex include/
-./ulsbs/ulsbs-migrate-syntax-v3 --diff my-selection_A5.tex include/
-./ulsbs/ulsbs-migrate-syntax-v3 --write my-selection_A5.tex include/
+./ulsbs/ulsbs-migrate-syntax-v3 --check my-selection_A5.tex include/ content/
+./ulsbs/ulsbs-migrate-syntax-v3 --diff my-selection_A5.tex include/ content/
+./ulsbs/ulsbs-migrate-syntax-v3 --write my-selection_A5.tex include/ content/
 ```
 
 The tool converts a single literal ID list near the start of a file and adjacent

@@ -30,7 +30,7 @@ const annotations = "\\[<C>Am]Words \\[<!*>] more \\[G7]";
 assert.deepEqual([...annotations.matchAll(new RegExp(pattern.match, "g"))].map((match) => match[0]),
   ["\\[<C>Am]", "\\[<!*>]", "\\[G7]"]);
 // The injection highlights the annotation, not the stanza command (handled by LaTeX).
-for (const open of [...stanzaOpeners.current, ...stanzaOpeners.compatibility]) {
+for (const open of stanzaOpeners.current) {
   assert.equal(chordPattern.exec(`${open} |\\[<C>Am]Words`)?.[0], "\\[<C>Am]", open);
 }
 console.log("Chord grammar fixture tests passed.");

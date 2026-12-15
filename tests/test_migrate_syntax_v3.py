@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Selection key migration, source preservation, and CLI behavior."""
+"""Selection key and verse modifier migration, source preservation, and CLI behavior."""
 
 from __future__ import annotations
 
@@ -64,6 +64,47 @@ class MigrateSyntaxV3Tests(unittest.TestCase):
                   r"\ulSelectionSongKeyExtra{literal}\ulIncludeOnlySongIds{alpha=B&,alpha}")
         self.assert_conversion(source, source)
 
+    def test_removes_verse_modifier_without_changing_other_syntax(self) -> None:
+        for before, after in (
+            (r"\beginverse+", r"\beginverse"),
+            (r"\beginverse+[2]", r"\beginverse[2]"),
+            (r"\beginverse*+", r"\beginverse*"),
+            (r"\beginverse*+[2]\memorize", r"\beginverse*[2]\memorize"),
+            (r"\beginverse+Lyrics", r"\beginverse Lyrics"),
+            (r"\beginverse +Lyrics", r"\beginverse Lyrics"),
+            ("\\beginverse * % keep this\r\n +\r\n[2]", "\\beginverse * % keep this\r\n %\r\n[2]"),
+            (r"\beginverse++Lyrics", r"\beginverse\relax+Lyrics"),
+            (r"\beginverse+ *Lyrics", r"\beginverse\relax *Lyrics"),
+        ):
+            with self.subTest(before=before):
+                self.assert_conversion(before, after)
+
+    def test_leaves_non_modifier_pluses_untouched(self) -> None:
+        legacy = r"\beginverse*+[2]"
+        source = (f"% {legacy}\n\\verb|{legacy}|\n"
+                  f"\\begin{{lilypond}}\n{legacy}\n\\end{{lilypond}}\n"
+                  f"\\url{{https://example.test/{legacy}}}\n"
+                  r"\beginverseOther+ \beginverse[2]+ \beginverse\+ \beginverse*"
+                  "\n\n+Lyrics\n\\beginverse% comment\n\n+Also lyrics")
+        self.assert_conversion(source, source)
+
+    def test_combines_verse_and_selection_migrations_transactionally(self) -> None:
+        verse = r"\beginverse*+[2]\endverse"
+        self.assert_conversion(LIST + "\n" + OVERRIDE + "\n" + verse,
+                               "\\ulIncludeOnlySongIds{alpha=B&dor,beta,alpha=B&dor}\n"
+                               r"\beginverse*[2]\endverse")
+        source = OVERRIDE + "\n" + verse
+        result = migration.migrate_text(source)
+        self.assertFalse(result.safe)
+        self.assertEqual(result.text, source)
+
+    def test_scanner_error_does_not_allow_partial_verse_migration(self) -> None:
+        source = "\\beginverse+\n\\verb|unterminated\n\\beginverse*+[2]"
+        result = migration.migrate_text(source)
+        self.assertFalse(result.safe)
+        self.assertEqual(result.text, source)
+        self.assertIn("unterminated inline verbatim", result.diagnostics[0].message)
+
     def test_unsafe_inputs_require_actionable_review_without_edits(self) -> None:
         cases = (
             (OVERRIDE, "exactly one"),
@@ -102,7 +143,7 @@ class MigrateSyntaxV3Tests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             safe, unsafe, separate = (root / f"{name}.tex" for name in ("safe", "unsafe", "list"))
-            original = (LIST + "\r\n" + OVERRIDE + "\r\n").encode()
+            original = (LIST + "\r\n" + OVERRIDE + "\r\n\\beginverse+\r\n").encode()
             safe.write_bytes(original)
             safe.chmod(0o640)
             unsafe.write_bytes(("% separate file\r\n  " + OVERRIDE).encode())
@@ -121,7 +162,8 @@ class MigrateSyntaxV3Tests(unittest.TestCase):
                         self.assertEqual(diff.getvalue(), "")
                     if path in {unsafe, root}:
                         self.assertIn(f"{unsafe}:2:3:", errors.getvalue())
-            self.assertEqual(safe.read_bytes(), b"\\ulIncludeOnlySongIds{alpha=B&dor,beta,alpha=B&dor}\r\n")
+            self.assertEqual(safe.read_bytes(),
+                             b"\\ulIncludeOnlySongIds{alpha=B&dor,beta,alpha=B&dor}\r\n\\beginverse\r\n")
             self.assertEqual(stat.S_IMODE(safe.stat().st_mode), 0o640)
             self.assertEqual(unsafe.read_bytes(), ("% separate file\r\n  " + OVERRIDE).encode())
             self.assertEqual(separate.read_text(encoding="utf-8"), LIST)

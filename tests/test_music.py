@@ -153,7 +153,7 @@ Text.
 \begin{ulSongs}{}
 \beginsong{Melody}[key={D}]
 \transpose{2}
-\beginverse*+
+\beginverse*
 \[<* CDE; G_/@1em>Am]First \[<!* C; /@-1em>G]Second
 \ulMelodyPrimaryPosition{low}\ulMelodySecondaryPosition{below}
 \[<* FG; C/>F]Low \[<*>]Beat
@@ -601,33 +601,32 @@ Text.
 }
 """
         body = [r"\begin{ulSongs}{}\beginsong{Bar reach}[key={C}]"]
-        for label, controls, modifier, annotation in (
-            ("empty", "", "", ""),
-            ("chord", "", "", r"\[\ChordEffect]"),
-            ("chordnotesoff", r"\notesoff", "", r"\[\ChordEffect]"),
-            ("pitch", r"\chordsoff", "", r"\[<C;G@\OffsetEffect>\ChordEffect]"),
-            ("beat", r"\chordsoff\notesoff", "", r"\[<*>\ChordEffect]"),
-            ("hidden", r"\chordsoff\notesoff\beatsoff", "", r"\[<C@\OffsetEffect>\ChordEffect]"),
-            ("plus", "", "+", r"\[C]"),
-            ("spacing", r"\renewcommand{\ulChordLineParams}{\baselineskip=24pt}", "", r"\[C]"),
-            ("raw", "", "", r"{\nolyrics \[<C@4pt>]}"),
-            ("nested", "", "", r"\raisebox{3pt}{\hbox{|\[<C>]Nested |}}"),
-            ("meter", "", "", r"\[C]"),
-            ("unrelated", "", "", r"\rule{0pt}{40pt}"),
-            ("chordnote", "", "", r"\[<C>C]"),
-            ("chordtwonotes", "", "", r"\[<C;G>C]"),
-            ("notesofftwo", r"\notesoff", "", r"\[<C;G>C]"),
-            ("samerow", r"\ulMelodySecondaryPosition{same}", "", r"\[<C;G>C]"),
-            ("below", r"\ulMelodySecondaryPosition{below}", "", r"\[<C;G>C]"),
-            ("restsecondary", "", "", r"\[<C;_>C]"),
-            ("restprimary", "", "", r"\[<_;G>C]"),
-            ("adjacent", "", "", r"\[<!C;G>]\[C]"),
-            ("repeatonly", r"\measuresoff", "", r"\[<C>C]"),
-            ("continuing", r"\renewcommand{\ulRepeatBarContinuingOverlap}{60pt}", "", r"\[<C;G>C]"),
+        for label, controls, annotation in (
+            ("empty", "", ""),
+            ("chord", "", r"\[\ChordEffect]"),
+            ("chordnotesoff", r"\notesoff", r"\[\ChordEffect]"),
+            ("pitch", r"\chordsoff", r"\[<C;G@\OffsetEffect>\ChordEffect]"),
+            ("beat", r"\chordsoff\notesoff", r"\[<*>\ChordEffect]"),
+            ("hidden", r"\chordsoff\notesoff\beatsoff", r"\[<C@\OffsetEffect>\ChordEffect]"),
+            ("spacing", r"\renewcommand{\ulChordLineParams}{\baselineskip=24pt}", r"\[C]"),
+            ("raw", "", r"{\nolyrics \[<C@4pt>]}"),
+            ("nested", "", r"\raisebox{3pt}{\hbox{|\[<C>]Nested |}}"),
+            ("meter", "", r"\[C]"),
+            ("unrelated", "", r"\rule{0pt}{40pt}"),
+            ("chordnote", "", r"\[<C>C]"),
+            ("chordtwonotes", "", r"\[<C;G>C]"),
+            ("notesofftwo", r"\notesoff", r"\[<C;G>C]"),
+            ("samerow", r"\ulMelodySecondaryPosition{same}", r"\[<C;G>C]"),
+            ("below", r"\ulMelodySecondaryPosition{below}", r"\[<C;G>C]"),
+            ("restsecondary", "", r"\[<C;_>C]"),
+            ("restprimary", "", r"\[<_;G>C]"),
+            ("adjacent", "", r"\[<!C;G>]\[C]"),
+            ("repeatonly", r"\measuresoff", r"\[<C>C]"),
+            ("continuing", r"\renewcommand{\ulRepeatBarContinuingOverlap}{60pt}", r"\[<C;G>C]"),
         ):
             meter = r"\meter{\MeterEffect}{\MeterEffect}" if label == "meter" else r"\meter{}{}"
             body.extend((r"{\MeasureCase{" + label + "}" + controls,
-                         r"\beginverse*" + modifier,
+                         r"\beginverse*",
                          r"\beginrep" + ("\nPrelude." if label == "continuing" else ""),
                          meter + "|" + annotation + r"\LyricEffect |tail\hfil\break"
                          r"|Plain wrapped continuation |tail.",
@@ -648,8 +647,8 @@ Text.
             rows = dict((label + number, tuple(map(int, values)))
                         for label, number, *values in re.findall(
                             r"BAR-LINE:(\w+):(\d+):(\d+)/(\d+)/(\d+)/(\d+)", output))
-            self.assertEqual(len(rows), 43)
-            self.assertEqual(re.findall(r"BAR-EFFECTS:([\d/]+)", output), ["2/22/1/2"] * 3)
+            self.assertEqual(len(rows), 41)
+            self.assertEqual(re.findall(r"BAR-EFFECTS:([\d/]+)", output), ["2/21/1/2"] * 3)
             self.assertEqual(rows["chord1"], rows["chordnotesoff1"])
             self.assertEqual(rows["chord1"], rows["notesofftwo1"])
             self.assertEqual(rows["empty1"], rows["hidden1"])
@@ -657,7 +656,6 @@ Text.
             self.assertGreater(rows["pitch1"][0], rows["chord1"][0])
             self.assertLess(rows["beat1"][0], rows["chord1"][0])
             self.assertGreater(rows["spacing1"][0], rows["chord1"][0])
-            self.assertEqual(rows["plus2"], rows["chord2"])
             self.assertEqual(rows["chord2"], rows["empty2"])
             self.assertEqual(rows["unrelated1"][0], rows["empty1"][0])
             self.assertGreater(rows["raw1"][0], rows["empty1"][0])
@@ -1657,7 +1655,7 @@ Plain second line.
         self.compile_checked(r"""
 \begin{ulSongs}{}
 \beginsong{Cora\c{c}\~ao, luz e ora\c{c}\~ao}[key={D&},by={Jos\'e da Silva}]
-\beginverse+
+\beginverse
 \[<* C D;E F @ .3em>Am]MelodyAnchor \[<A _ C;E _ G>]rest slots.
 \[<!C>]ZeroAdvanceAnchor \[</>Am]unpitched \[<* @ 1em>]beat only.
 \[<C>]\[<D>]AdjacentMelodyAnchor
@@ -1684,11 +1682,11 @@ Plain second line.
         self.assertTrue(pdf.startswith(b"%PDF"))
         self.assertNotIn("Missing character:", output)
 
-    def test_plus_modifier_scopes_repeat_prefix_raise(self):
+    def test_repeat_prefix_raise_with_and_without_melody(self):
         self.compile_checked(r"""
 \begin{ulSongs}{}
 \beginsong{Raised repeat}
-\beginverse*+
+\beginverse*
 \beginrep\prep{4}
 \[<C>C]RaisedAnchor
 \endrep

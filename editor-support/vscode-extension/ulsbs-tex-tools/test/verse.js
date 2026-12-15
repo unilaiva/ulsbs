@@ -60,7 +60,7 @@ function completions(text, character) {
   return provider.provideCompletionItems(document, new vscode.Position(line, character ?? lines[line].length)) || [];
 }
 
-for (const open of [...stanzaOpeners.current, ...stanzaOpeners.compatibility]) {
+for (const open of stanzaOpeners.current) {
   const tokens = tokenizeSongLine(open, 0);
   assert.deepEqual(tokens.map(({ type, text }) => ({ type, text })),
     [{ type: "beginverse", text: open }], open);
@@ -85,6 +85,7 @@ for (const open of [...stanzaOpeners.current, ...stanzaOpeners.compatibility]) {
   assert.ok(!completions(`\\beginsong{Test}\n${open}\n\\endverse\n\\en`).some((item) => item.label.label === "endverse"), open);
   assert.ok(analyzeText(`\\beginsong{Test}\n${open}\n\\endsong`).issues.some((issue) =>
     issue.message.includes(`Unclosed ${open}`)), open);
+  assert.ok(analyzeText(open).issues.some((issue) => issue.message === "\\beginverse outside a song"), open);
 }
 
 const snippets = completions("\\beginsong{Test}\n\\beginver").filter((item) =>
@@ -124,22 +125,19 @@ for (const unrelated of ["% \\beginsong{Comment}[key={C", "\\audio[key={C", "\\b
 }
 
 for (const expression of ends) assert.equal(new RegExp(expression).test("\\endverse"), true);
-assert.deepEqual(updateVerseState(true, "\\endverse \\beginverse*+[2]"),
+assert.deepEqual(updateVerseState(true, "\\endverse \\beginverse*[2]"),
   { lineInVerse: true, nextInVerse: true });
-assert.deepEqual(updateVerseState(false, "\\beginverse+ \\endverse"),
+assert.deepEqual(updateVerseState(false, "\\beginverse \\endverse"),
   { lineInVerse: true, nextInVerse: false });
 
-for (const invalid of ["\\beginverseword", "\\beginverse**", "\\beginverse+[", "\\beginverse+*"]) {
+for (const invalid of ["\\beginverseword", "\\beginverse**", "\\beginverse+[", "\\beginverse+*",
+  "\\beginverse+", "\\beginverse+[2]", "\\beginverse*+", "\\beginverse*+[2]"]) {
   assert.equal(tokenizeSongLine(invalid, 0).length, 0, invalid);
   for (const expression of starts) assert.equal(new RegExp(expression).test(invalid), false, invalid);
 }
 assert.match(analyzeText("\\endverse").issues[0].message, /without matching \\beginverse/);
-assert.ok(analyzeText("\\beginsong{Test}\n\\beginverse*\n\\beginverse+\n\\endverse\n\\endverse\n\\endsong")
+assert.ok(analyzeText("\\beginsong{Test}\n\\beginverse*\n\\beginverse\n\\endverse\n\\endverse\n\\endsong")
   .issues.some((issue) => issue.message.includes("Nested verse start")));
-
-for (const open of stanzaOpeners.compatibility) {
-  assert.ok(analyzeText(open).issues.some((issue) => issue.message === "\\beginverse outside a song"), open);
-}
 
 const template = fs.readFileSync(path.join(__dirname, "..", "assets", "songbook-template_A5.tex"), "utf8");
 assert.match(template, /\\ulToc\b/);

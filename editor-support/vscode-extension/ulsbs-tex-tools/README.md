@@ -175,8 +175,6 @@ The extension understands `\beginsong` / `\endsong`, `\beginverse` modifiers,
 repeat blocks, chord annotations, and
 environments such as `translation`, `explanation`, `passage`, `feeler`,
 `intersong`, `lilywrap`, and `lilypond`.
-Existing verses that use the legacy `+` modifier still get normal editing
-support. Verse completions omit `+` because it no longer affects spacing.
 Book assembly uses `\begin{ulSongs}{...}` / `\end{ulSongs}`; completions,
 structural diagnostics, folding and indentation recognize this current name.
 The outline also recognizes `\ulSongChapter` and `\ulSongSection`, including

@@ -557,7 +557,6 @@ function registerCompletionProvider(vscode, context) {
               snippet: "beginsong{${1:title}}\n\t$0\n\\endsong",
               isAllowed: (ctx) => !ctx.inSong
             },
-            // The tokenizer also accepts legacy +, but it has no spacing effect.
             ...["", "*"].flatMap((suffix) =>
               [false, true].map((indented) => {
                 const name = `beginverse${suffix}${indented ? "[n]" : ""}`;

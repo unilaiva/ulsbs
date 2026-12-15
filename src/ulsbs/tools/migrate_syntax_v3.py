@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Move standalone selection keys into one adjacent literal ID list (syntax v3)."""
+"""Migrate standalone selection keys and remove obsolete verse modifiers (syntax v3)."""
 
 from __future__ import annotations
 
@@ -32,6 +32,10 @@ _OVERRIDE = re.compile(
 _LIST_NAMES = {_LIST, "ulIncludeOnlySongs"}
 _NAMED = re.compile("|".join(r"\s*".join(name) for name in sorted(_LIST_NAMES | {_OLD})))
 _END_CSNAME = re.compile(r"\s*\\endcsname(?![A-Za-z])")
+# A comment consumes its own line ending; a blank line ends option lookahead.
+_VERSE_GAP = r"[ \t]*(?:\r?\n[ \t]*)?(?:%[^\r\n]*\r?\n[ \t]*)*"
+_VERSE_PLUS = re.compile(r"\\beginverse" + _VERSE_GAP + r"(?P<star>\*" + _VERSE_GAP + r")?(?P<plus>\+)")
+_VERSE_NEXT = re.compile(_VERSE_GAP + r"([*+])")
 
 
 def _literal_reference(token: Token, visible: str) -> str | None:
@@ -97,9 +101,28 @@ def migrate_text(text: str, *, at_letter: bool = False) -> Result:
         reference = _literal_reference(token, visible)
         if reference == _OLD or (overrides and reference in _LIST_NAMES):
             review(token.start, f"named control-sequence reference to {reference}")
+        if token.name == "beginverse" and (match := _VERSE_PLUS.match(text, token.start)):
+            start, end = match.span("plus")
+            replacement = ""
+            # Keep literal lyric punctuation from becoming an option (or a new
+            # migration candidate), and don't join a control word to lyric text.
+            following = _VERSE_NEXT.match(text, end)
+            if following and (following[1] == "+" or not match["star"]):
+                replacement = r"\relax"
+            elif start == token.end and end < len(text) and (
+                text[end].isalpha() or text[end] in token.letters
+            ):
+                replacement = " "
+            elif (not text[text.rfind("\n", 0, start) + 1:start].strip(" \t")
+                  and re.match(r"[ \t]*(?:\r?\n|\Z)", text[end:])):
+                # Deleting a modifier on its own line must not introduce \par.
+                replacement = "%"
+            plan.edit(start, end, replacement, "beginverse+")
     for pos, reason in scan_issues:
         if overrides or _OLD in text[pos:]:
             review(pos, reason)
+        elif plan.converted["beginverse+"] or _VERSE_PLUS.search(text, pos):
+            plan.issue(pos, f"verse modifier migration requires manual review: {reason}")
     if not overrides or plan.diagnostics:
         return _apply_edit_plans(text, plan)
 
