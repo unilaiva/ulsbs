@@ -43,13 +43,18 @@ _KEY = re.compile(
 
 
 def parse_key_info(value: str | None, *, display: bool = False) -> KeyInfo | None:
-    """Describe a complete literal declaration or resolved label, or return None.
+    """Describe the pitch in a literal declaration or resolved label, or return None.
 
-    Accept Unicode accidentals only for compiler display labels. TeX spellings
-    accept the empty groups and whitespace ignored by the song key parser.
-    The approximation prefix changes only the label, not key identity.
+    Accept Unicode accidentals only for compiler display labels. Ignore the
+    uncertainty prefix and any whitespace-separated song key annotation.
     """
-    if value is None or (match := _KEY.fullmatch(re.sub(r"\s+|\{\}", "", value))) is None:
+    if not value:
+        return None
+    if not display:
+        # TeX consumes whitespace immediately after an accidental control word.
+        value = re.sub(r"(\\(?:shrp|flt))\s+", r"\1", value)
+    words = value.split(maxsplit=1)
+    if not words or (match := _KEY.fullmatch(words[0].replace("{}", ""))) is None:
         return None
     letter, accidental, suffix = match.groups()
     if not display and accidental in ("\u266d", "\u266f"):

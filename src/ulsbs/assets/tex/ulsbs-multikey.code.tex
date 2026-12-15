@@ -29,6 +29,7 @@
 \tl_new:N \l__ulsbs_multikey_original_tl
 \int_new:N \l__ulsbs_multikey_offset_int
 \box_new:N \l__ulsbs_multikey_badge_key_box
+\box_new:N \l__ulsbs_multikey_badge_note_box
 \box_new:N \l__ulsbs_multikey_badge_arrow_box
 \box_new:N \l__ulsbs_multikey_badge_box
 \dim_new:N \l__ulsbs_multikey_badge_key_width_dim
@@ -63,7 +64,8 @@
             \int_set:Nn \l__ulsbs_pitch_adjustment_int {#3}
             \int_set:Nn \l__ulsbs_pitch_uncertain_int {\int_max:nn {#4}{\l__ulsbs_pitch_uncertain_int}}
             \tl_set:Nx \ulSongKey {\__ulsbs_pitch_key_tex:nnn {\l__ulsbs_pitch_tonic_int}
-              {#2}{\l__ulsbs_pitch_uncertain_int}}
+               {#2}{\l__ulsbs_pitch_uncertain_int}
+               \tl_if_empty:NF \l__ulsbs_pdf_key_note_tl {~\exp_not:V \l__ulsbs_pdf_key_note_tl}}
             \__ulsbs_pdf_key_cache:
           }
       }
@@ -210,7 +212,10 @@
       {\def\ulsbs@preludekeycolor{ulChordColor}}
       {\def\ulsbs@preludekeycolor{ulTransposedKeyColor}}
     \hbox_set:Nn \l__ulsbs_multikey_badge_key_box
-      {\textbf{\color{\ulsbs@preludekeycolor}#1\ulsbs@vphantommaxtext}}
+      {\textbf{\color{\ulsbs@preludekeycolor}#1
+         \box_if_empty:NF \l__ulsbs_multikey_badge_note_box
+           {\box_use:N \l__ulsbs_multikey_badge_note_box}
+         \ulsbs@vphantommaxtext}}
     \hbox_set:Nn \l__ulsbs_multikey_badge_arrow_box
       {\int_if_zero:nF {\l__ulsbs_multikey_offset_int}
          {{\color{\ulsbs@preludekeycolor}\symudarrow}\space}}
@@ -244,6 +249,9 @@
     \bool_if:NTF \l__ulsbs_pdf_key_available_bool
       {\__ulsbs_multikey_target_key:N \l__ulsbs_multikey_original_tl}
       {\tl_set_eq:NN \l__ulsbs_multikey_original_tl \ulSongKey}
+    % Typeset the author's note once; copy it unchanged into each badge.
+    \tl_if_empty:NF \l__ulsbs_pdf_key_note_tl
+      {\hbox_set:Nn \l__ulsbs_multikey_badge_note_box {\bfseries\space\l__ulsbs_pdf_key_note_tl}}
     \ifulTitleBadgeOverlap\else
       \hbox_set:Nn \l_tmpa_box {\symudarrow\space}
       \dim_set:Nn \l__ulsbs_multikey_badge_arrow_width_dim {\box_wd:N \l_tmpa_box}
@@ -260,7 +268,8 @@
            \__ulsbs_multikey_target_key:N \l__ulsbs_multikey_text_tl
            \hbox_set:Nn \l_tmpa_box {\symudarrow\space\textbf{\l__ulsbs_multikey_text_tl}}
            \dim_set:Nn \l__ulsbs_multikey_badge_key_width_dim
-             {\dim_max:nn {\l__ulsbs_multikey_badge_key_width_dim}{\box_wd:N \l_tmpa_box}}}
+              {\dim_max:nn {\l__ulsbs_multikey_badge_key_width_dim}
+                {\box_wd:N \l_tmpa_box+\box_wd:N \l__ulsbs_multikey_badge_note_box}}}
          \int_zero:N \l__ulsbs_multikey_offset_int}
     \fi
     \ifulsbs@pdfsong

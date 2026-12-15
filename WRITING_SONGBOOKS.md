@@ -827,6 +827,12 @@ affect transposition. The older `key={\~Am}` spelling also works. ULSBS keeps
 your tonic spelling and suffix in the original key, including choices like
 `G&` instead of `F#` or `Aael` instead of `Am`.
 
+Add a space and a note after the key, as in `key={Em (2 oct)}`. ULSBS uses
+only `Em` for transposition and prints `(2 oct)` beside the key in both ordinary
+and MULTIKEY PDFs. The note stays the same when the key changes. If the key
+ends in an accidental command, add `{}` before the space (e.g.
+`key={E\flt{} (low)}`) so TeX doesn't consume the separator.
+
 The song's `key=` describes its already-effective printed key, **after** any
 user `\transpose` offset. Do not give the untransposed source key when the song
 is printed in another key. To print source C-major notation in F:

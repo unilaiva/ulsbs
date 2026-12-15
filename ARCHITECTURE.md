@@ -2664,7 +2664,9 @@ The following illustrates the envelope; position values depend on layout:
 `original_key` is the trimmed, detokenized `key=` value, or `null`. Use the twelve
 compiler-generated `key_labels` for human-facing labels: they normalize `#`/`&`
 to Unicode accidentals and use exactly the target-key spelling policy of the
-notation renderer. Labels are `null` when the key cannot be interpreted; use
+notation renderer. A whitespace-separated key annotation is retained in
+`original_key` and on PDF badges, but omitted from `key_labels` and the PSV
+effective-key record. Labels are `null` when the key cannot be interpreted; use
 "Original" and semitone-offset labels instead. Offsets are relative to each
 occurrence's effective original key, not a global key for that song ID.
 

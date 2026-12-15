@@ -59,6 +59,18 @@ class PitchMetadataTests(unittest.TestCase):
             self.assertIsNone(parse_key_info(label), label)
         self.assertEqual(parse_key_info("E\u266ddor", display=True), parse_key_info("E&dor"))
 
+    def test_display_notes_do_not_change_the_key(self) -> None:
+        for label, key in (
+            ("Em (2 oct)", "Em"), ("~Am\t(uncertain)", "Am"),
+            (r"D \& C", "D"), (r"E\flt{}dor \emph{range note}", "E&dor"),
+            (r"E\flt dor (range note)", "E&dor"), (r"E\flt{} (range note)", "E&"),
+            ("D dor", "D"),
+        ):
+            with self.subTest(label=label):
+                self.assertEqual(parse_key_info(label), parse_key_info(key))
+        self.assertIsNone(parse_key_info("Eminor (comment)"))
+        self.assertIsNone(parse_key_info(r"E\flt (no separator)"))
+
 
 class SongbookJsonTests(unittest.TestCase):
     def test_ordinary_json_explicitly_has_no_multikey_info(self) -> None:
@@ -74,7 +86,7 @@ class SongbookJsonTests(unittest.TestCase):
             main.write_text(
                 "\\beginsong{First}[id=repeat,key=~Am]\n"
                 "\\audio[key=B&m]{https://example.test/recording}\n\\endsong\n"
-                "\\beginsong{Second}[id=repeat,key=Ddor]\\endsong\n"
+                "\\beginsong{Second}[id=repeat,key={Ddor (2 oct)}]\\endsong\n"
                 "\\beginsong{Third}[id=other,key=Cion]\\endsong\n"
                 "\\beginsong{Invalid}[key=Bb]\\endsong\n"
                 "\\beginsong{Opaque}[key=\\text{Am}]\\endsong\n"
@@ -90,6 +102,7 @@ class SongbookJsonTests(unittest.TestCase):
                              ["minor", "dorian", "ionian"])
             self.assertTrue(all("key_info" not in song for song in declared[3:]))
             self.assertEqual(declared[0]["options"]["key"], "Am")
+            self.assertEqual(declared[1]["options"]["key"], "Ddor (2 oct)")
             self.assertEqual(declared[0]["audio_links"][0]["key"], "B\u266dm")
 
             psv.write_text("ID-NR-PAGE-Y|repeat-2|2|5|100\n# ID-KEY|repeat-2|D\u266fdor\n"

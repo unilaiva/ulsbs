@@ -86,6 +86,10 @@ class ModalPitchTests(unittest.TestCase):
         return words_and_geometry(PdfStructure(self.pdf).selected_pdf(
             self.pdf, dict.fromkeys(range(1, 6), offset)))
 
+    @staticmethod
+    def text(words):
+        return " ".join(normalize(word[1]) for word in words)
+
     def test_all_modal_tonics_and_chromatic_notes(self):
         actual = re.findall(r"^ULM:(\d+):(\d+):(\d+):([^\n]+)", self.log, re.M)
         self.assertEqual(len(actual), 84 * 12)
@@ -137,17 +141,35 @@ class ModalPitchTests(unittest.TestCase):
         self.assertEqual(minor["key_info"]["declared_mode"], "minor")
         self.assertEqual(aeolian["key_info"]["declared_mode"], "aeolian")
         self.assertEqual(minor["tonic_fifths_by_offset"], aeolian["tonic_fifths_by_offset"])
-        text = " ".join(normalize(word[1]) for word in self.selected(0))
+        text = self.text(self.selected(0))
         self.assertIn("~Am", text)
         self.assertIn("~Aael", text)
 
+    def test_key_notes_stay_visible_without_affecting_metadata(self):
+        dorian, _, _, minor, _ = self.songs
+        self.assertEqual(dorian["original_key"].strip(), r"Ddor \ULBadgeNote")
+        self.assertEqual(minor["original_key"], "~Am (2 oct)")
+        self.assertEqual(minor["key_labels"][:2], ["~Am", "~B♭m"])
+        self.assertNotIn("unsupported key=", self.log)
+        self.assertEqual(self.log.count("ULBADGE:note"), 1)
+        for offset, label, tentative in [(0, "Ddor", "~Am"), (1, "E ?b ?dor", "~B ?b ?m")]:
+            text = self.text(self.selected(offset))
+            self.assertRegex(text, rf"{label} range note")
+            self.assertRegex(text, rf"{tentative} \(2 oct\)")
+            self.assertEqual(text.count("range note"), 1)
+
     def test_default_and_override_without_layers(self):
         _, plain = compile_fixture("pdf-modal-keys", multikey=False)
-        self.assertEqual(notation_at(words_and_geometry(plain), "OrdinarySlash"), "Ebm/Gb")
+        words = words_and_geometry(plain)
+        self.assertEqual(notation_at(words, "OrdinarySlash"), "Ebm/Gb")
+        self.assertIn("Ddor range note", self.text(words))
+        self.assertIn("~Am (2 oct)", self.text(words))
         self.assertFalse(PdfStructure(plain).layers)
         select = r"\def\ULModalSelect{\ulIncludeOnlySongIds{fixture-1}\ulSelectionSongKey{fixture-1}{D\shrp{}dor}}"
         _, override = compile_fixture("pdf-modal-keys", multikey=False, preamble=select)
-        self.assertEqual(notation_at(words_and_geometry(override), "DorianSlash"), "D#m/F#")
+        words = words_and_geometry(override)
+        self.assertEqual(notation_at(words, "DorianSlash"), "D#m/F#")
+        self.assertRegex(self.text(words), r"D ?# ?dor range note")
         bad = select.replace(r"D\shrp{}dor", "Dmix")
         log, _ = compile_fixture("pdf-modal-keys", multikey=False, preamble=bad, expect_success=False)
         self.assertIn("cannot change the song's mode", " ".join(log.split()))

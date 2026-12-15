@@ -1,11 +1,12 @@
 \documentclass[paper={a5paper},maintitle={Modal Key Spelling}]{ulsbs-songbook}
 \providecommand\ULModalPitchMatrix{}
 \providecommand\ULModalSelect{}
+\newcommand\ULBadgeNote{\typeout{ULBADGE:note}\emph{range note}}
 \begin{document}
 \ULModalPitchMatrix
 \ULModalSelect
 \begin{ulSongs}{}
-\beginsong{Dorian}[id={fixture-1},key={Ddor}]
+\beginsong{Dorian}[id={fixture-1},key={Ddor \ULBadgeNote}]
 \beginverse
   \[<D E F G A B C;D E F G A B C>]DorianHints
   \[Dm/F]DorianSlash
@@ -25,7 +26,7 @@
   \[<B#>]ExactHint
 \endverse
 \endsong
-\beginsong{Tentative Minor}[id={fixture-4},key={~Am}]
+\beginsong{Tentative Minor}[id={fixture-4},key={~Am (2 oct)}]
 \beginverse
   \[<F F# G G# A& A B& C# D#>]MinorHints
   \[G#/A&]MinorSlash

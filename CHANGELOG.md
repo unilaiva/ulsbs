@@ -5,6 +5,7 @@
 - Keep chords and melody hints in `\[...]` independent of surrounding lyric
   formatting, including `\emph` and `\echo`.
 - Support modal song keys and optional uncertainty markers such as `~Am`.
+  Whitespace after the key starts a PDF badge annotation, as in `Em (2 oct)`.
   Ordinary transposition, selection overrides, and MULTIKEY editions preserve
   spelled intervals and authored key designations. Generated score alternatives
   respell double accidentals at the same pitch without changing authored scores.

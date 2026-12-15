@@ -57,6 +57,8 @@
 \tl_new:N \l__ulsbs_pdf_output_tl
 \tl_new:N \l__ulsbs_pdf_original_tl
 \tl_new:N \g__ulsbs_pdf_transpose_key_tl
+\tl_new:N \l__ulsbs_pdf_key_name_tl
+\tl_new:N \l__ulsbs_pdf_key_note_tl
 \prop_new:N \g__ulsbs_pdf_occurrences_prop
 \prop_new:N \g__ulsbs_pdf_allocated_layers_prop
 \prop_new:N \g__ulsbs_pdf_layer_prefixes_prop
@@ -74,12 +76,25 @@
 \cs_new_protected:Npn \__ulsbs_pdf_key_cache:
   {\tl_gset:Nx \g__ulsbs_pdf_transpose_key_tl {\__ulsbs_pitch_tuple:}}
 
+% Split at the first top-level space before detokenizing the key. The leading
+% sentinel keeps a braced first word braced; the final space covers bare keys.
+\cs_new_protected:Npn \__ulsbs_pdf_key_split:n #1
+  {\__ulsbs_pdf_key_split:w \scan_stop: #1~\q_stop}
+\cs_new_protected:Npn \__ulsbs_pdf_key_split:w #1~#2\q_stop
+  {\tl_set:Nx \l__ulsbs_pdf_key_name_tl {\tl_tail:n {#1}}
+   \tl_set:Nn \l__ulsbs_pdf_key_note_tl {#2}
+   \tl_trim_spaces:N \l__ulsbs_pdf_key_note_tl}
+
 \cs_new_protected:Npn \__ulsbs_pdf_key_save:
  {
   \tl_gclear:N \g__ulsbs_pdf_transpose_key_tl
-  \__ulsbs_pitch_parse:NTF \ulSongKey
+  \tl_set_eq:NN \l__ulsbs_pdf_key_name_tl \ulSongKey
+  \tl_trim_spaces:N \l__ulsbs_pdf_key_name_tl
+  \exp_args:NV \__ulsbs_pdf_key_split:n \l__ulsbs_pdf_key_name_tl
+  \__ulsbs_pitch_parse:NTF \l__ulsbs_pdf_key_name_tl
     {\__ulsbs_pdf_key_cache:}
-    {\tl_if_empty:NF \l__ulsbs_pitch_input_tl
+    {\tl_clear:N \l__ulsbs_pdf_key_note_tl
+     \tl_if_empty:NF \l__ulsbs_pitch_input_tl
       {\ulsbs@warningcontext{ulsbs}
        \PackageWarning{ulsbs}{Song~\tl_to_str:V\ulSongTitle :~unsupported~key=\tl_to_str:V\ulSongKey;
         ~using~current~sharp/flat~preference~for~transposition}}}
