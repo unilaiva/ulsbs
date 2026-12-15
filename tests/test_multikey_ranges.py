@@ -19,6 +19,7 @@ from unittest.mock import patch
 import pikepdf
 
 from ulsbs.constants import MULTIKEY_INDEX_MAX_BYTES
+from ulsbs.multikey_publish import publish_package
 from ulsbs.multikey_ranges import (
     PROTOCOL, _check_range, _dependencies, _destinations, _encoded,
     check_pdf_property_resources, package_ranges, qpdf_version, stage_ranges_in_subprocess,
@@ -241,6 +242,48 @@ class MultikeyRangeTests(unittest.TestCase):
             pdf.save(canonical)
         with self.assertRaisesRegex(ValueError, r"coordinates differ for 'book-end'.*12.*13"):
             package_ranges(master, canonical, manifest, self.root / "names")
+
+    def test_structured_manifest_round_trip_through_ranges_and_publication(self):
+        master, canonical, manifest = synthetic(self.root, 2)
+        song = manifest["multikey_info"]["songs"][0]
+        song.update(original_key="Ddor", key_labels=["Ddor", "E\u266ddor", "Edor", "Fdor",
+                    "F\u266fdor", "Gdor", "G\u266fdor", "Ador", "B\u266ddor", "Bdor", "Cdor", "C\u266fdor"],
+                    key_info={"declared_mode": "dorian", "tonic_pc": 2, "tonic_fifths": 2,
+                              "signature_fifths": 0},
+                    tonic_fifths_by_offset=[2, -3, 4, -1, 6, 1, 8, 3, -2, 5, 0, 7])
+        index_path = package_ranges(master, canonical, manifest, self.root / "stage", max_pages=1)
+        destination = self.root / "published"
+        publish_package(index_path, destination, canonical)
+        index = json.loads((destination / index_path.name).read_text(encoding="utf-8"))
+        self.assertEqual(index["manifest"], manifest)
+        validate_index(index)
+
+        # Optional arrays, and wholly legacy records, are valid too.
+        entry = index["manifest"]["multikey_info"]["songs"][0]
+        del entry["tonic_fifths_by_offset"]
+        validate_index(index)
+        del entry["key_info"]
+        validate_index(index)
+
+        for mutate in (
+            lambda record: record.update(key_info=None),
+            lambda record: record.update(key_labels=None),
+            lambda record: record["key_info"].update(declared_mode="mix"),
+            lambda record: record["key_info"].update(mode="dorian"),
+            lambda record: record["key_info"].update(tonic_pc=3),
+            lambda record: record["key_info"].update(signature_fifths=False),
+            lambda record: record["key_info"].update(signature_fifths=1),
+            lambda record: record.pop("key_info"),
+            lambda record: record["tonic_fifths_by_offset"].pop(),
+            lambda record: record["tonic_fifths_by_offset"].__setitem__(0, 14),
+            lambda record: record["tonic_fifths_by_offset"].__setitem__(1, -2),
+            lambda record: record["tonic_fifths_by_offset"].__setitem__(10, False),
+        ):
+            bad = copy.deepcopy(song)
+            mutate(bad)
+            index["manifest"]["multikey_info"]["songs"][0] = bad
+            with self.assertRaisesRegex(ValueError, "key_info|tonic_fifths_by_offset"):
+                validate_index(index)
 
     def test_actual_dependencies_ignore_unused_resources_follow_forms(self):
         master, canonical, manifest = synthetic(self.root, 2)

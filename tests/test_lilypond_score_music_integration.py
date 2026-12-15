@@ -28,14 +28,14 @@ from ulsbs.util import run_cmd
 # or spelling functions. Columns are tonic, four chromatic notes, and C7/E.
 MAJOR_TARGETS = (
     ("c", "c cis des fis", "c e g bes e"),
-    ("des", "des d eeses g", "des f aes ces f"),
+    ("des", "des d d g", "des f aes ces f"),
     ("d", "d dis ees gis", "d fis a c fis"),
     ("ees", "ees e fes a", "ees g bes des g"),
     ("e", "e eis f ais", "e gis b d gis"),
     ("f", "f fis ges b", "f a c ees a"),
-    ("fis", "fis fisis g bis", "fis ais cis e ais"),
+    ("fis", "fis g g bis", "fis ais cis e ais"),
     ("g", "g gis aes cis", "g b d f b"),
-    ("aes", "aes a beses d", "aes c ees ges c"),
+    ("aes", "aes a a d", "aes c ees ges c"),
     ("a", "a ais bes dis", "a cis e g cis"),
     ("bes", "bes b ces e", "bes d f aes d"),
     ("b", "b bis c eis", "b dis fis a dis"),
@@ -55,6 +55,10 @@ def key(name, minor=None):
     if minor is not None:
         result["minor"] = minor
     return result
+
+
+def modal_key(fifths, mode, signature):
+    return {"tonic_fifths": fifths, "declared_mode": mode, "signature_fifths": signature}
 
 
 def expected_pitches(names, midi):
@@ -262,13 +266,67 @@ theChords = \chordmode { a1:m/e }
         graphic, reason, log = self.engrave(score, key("a", 1), key("gis"), -1)
         self.assertIsNone(graphic)
         self.assertIn("No string for pitch", reason)
-        self.assert_music(log, "melody", "dis e fisis gis", (63, 64, 67, 68))
+        self.assert_music(log, "melody", "dis e g gis", (63, 64, 67, 68))
         graphic, reason, log = self.engrave(score, key("a", 1), key("gis"), 11)
         self.assertIsNotNone(graphic, (reason, log.read_text()))
-        self.assert_music(log, "melody", "dis e fisis gis", (75, 76, 79, 80))
+        self.assert_music(log, "melody", "dis e g gis", (75, 76, 79, 80))
         self.assert_music(log, "chords", "gis b", (80, 83))
         self.assert_music(log, "chords", "dis", (75,), "inversion")
         self.assertEqual(list(self.root.rglob("*.midi")), [])
+
+    def test_modal_transposition_preserves_local_signature_changes(self):
+        score, _ = self.original("dorian", r"""
+theMelody = { \key d \dorian d''8 e'' f'' g'' a'' b'' c''' d''' |
+              \key e \minor e''4 fis'' g'' dis'' }
+theChords = \chordmode { d1:m/f e:m }
+""")
+        original = score.source.read_bytes()
+        source = modal_key(2, "dorian", 0)
+        target = modal_key(-3, "dorian", -5)
+        graphic, reason, log = self.engrave(score, source, target, 1)
+        self.assertIsNotNone(graphic, (reason, log.read_text()))
+        self.assert_music(log, "melody", "ees f ges aes bes c des ees f g aes e",
+                          (75, 77, 78, 80, 82, 84, 85, 87, 77, 79, 80, 76))
+        self.assertEqual([(letter, accidental) for _, letter, accidental
+                          in self.pitches(log, "melody", "tonic")], [(2, -2), (3, 0)])
+        self.assertEqual(score.source.read_bytes(), original)
+
+    def test_extreme_target_or_local_signature_requires_alternative(self):
+        score, _ = self.original("extreme", r'''
+theMelody = { \key c \major c''1 | \key cis \major cis''1 }
+''')
+        major = modal_key(0, "major", 0)
+        # A nominal C-sharp major target is legal. The authored local C-sharp
+        # signature would become C-double-sharp major and must not be rewritten.
+        graphic, reason, log = self.engrave(score, major, modal_key(7, "major", 7), 1)
+        self.assertIsNone(graphic)
+        self.assertIn("key signature requires double accidentals", reason)
+        self.assertIn("ULSBS-SIGNATURE-DOUBLE-ACCIDENTAL", log.read_text())
+        graphic, reason, log = self.engrave(score, major, modal_key(9, "major", 9), 3)
+        self.assertIsNone(graphic)
+        self.assertIn("key signature requires double accidentals", reason)
+        self.assertFalse(log.exists())
+
+    def test_staff_pitch_crosses_octave_and_ties_and_chord_namers_simplify(self):
+        score, _ = self.original("crossing", r"""
+theMelody = { \key a \minor gis''2~ gis''4 bis''4 | cisis'''1 }
+theChords = \chordmode { gis1:m/bis gis1:7/bis }
+""", settings=r'''
+#(define (report-namer label)
+   (lambda (p minor?)
+     (ly:message "ULSBS-NAME ~a ~a ~a ~a" label (ly:pitch-notename p)
+       (ly:pitch-alteration p) minor?)
+      (make-simple-markup "note")))
+\layout { \context { \ChordNames
+  chordRootNamer = #(report-namer "root")
+  chordNoteNamer = #(report-namer "bass")
+} }
+''')
+        graphic, reason, log = self.engrave(score, modal_key(3, "minor", 0), modal_key(8, "minor", 5), -1)
+        self.assertIsNotNone(graphic, (reason, log.read_text()))
+        self.assert_music(log, "melody", "g g b cis", (79, 79, 83, 85))
+        self.assertIn("ULSBS-NAME root 4 0", log.read_text())
+        self.assertIn("ULSBS-NAME bass 6 0", log.read_text())
 
     def test_single_system_replay_prevents_rewrapping_and_preserves_staff_size(self):
         self.capture_boundaries()

@@ -92,21 +92,23 @@ class LilyPondScoreIntegrationTests(unittest.TestCase):
             doc = root / 'book.tex'
             (root / 'include/selection.tex').write_text(r'''
 \ulIncludeOnlySongIds{shifted,custom,unchanged}
-\ulSelectionSongKey{shifted}{D}
+\ulSelectionSongKey{shifted}{E&dor}
 \ulSelectionSongKey{custom}{D}
 \ulSelectionSongKey{skipped}{D}
 ''', encoding='utf-8')
             supported = r'''
 \include "ulsbs-include-head.ly"
-theMelody = \relative c' { \key c \major c4 d e g | \break e4 d c e | }
-theChords = \chordmode { c1 c1 }
+theMelody = \relative d' { \key d \dorian d4 e f a | \break f4 e d f | }
+theChords = \chordmode { d1:m d1:m }
 \include "ulsbs-include-tail-notab-nolyrics.ly"
 '''
             custom = r"\score { \new Staff { c'4 d' e' c' } \layout {} }"
 
             def song(song_id, score):
-                return (rf'\beginsong{{{song_id}}}[id={{{song_id}}},key={{C}}]' + '\n'
-                        r'\beginverse\[C]Sample lyrics.\endverse' + '\n'
+                declared = 'C' if song_id == 'custom' else 'Ddor'
+                return (rf'\beginsong{{{song_id}}}[id={{{song_id}}},key={{{declared}}}]' + '\n'
+                        + (r'\beginverse\[C]Sample lyrics.\endverse' if song_id == 'custom'
+                           else r'\beginverse\[Dm]Sample lyrics.\endverse') + '\n'
                         r'\begin{lilywrap}\begin{lilypond}[]' + '\n' + score + '\n'
                         r'\end{lilypond}\end{lilywrap}\endsong' + '\n')
 
@@ -160,7 +162,13 @@ theChords = \chordmode { c1 c1 }
                               *sorted(job.compile_dir.glob('*_lualatex-pass1.log')))))
                 requests = json.loads(request_path.read_text())['requests']
                 self.assertEqual({request['song_id'] for request in requests}, {'shifted', 'custom'})
-                self.assertEqual({request['target']['pitch'] for request in requests}, {2})
+                shifted = [request for request in requests if request['song_id'] == 'shifted']
+                self.assertEqual(len(shifted), 2)
+                for request in shifted:
+                    self.assertEqual(request['key'], {'tonic_fifths': 2, 'declared_mode': 'dorian',
+                                                      'signature_fifths': 0})
+                    self.assertEqual(request['target'], {'tonic_fifths': -3, 'declared_mode': 'dorian',
+                                                         'signature_fifths': -5})
                 variants_path = base.with_suffix('.ulsbs-selection-score-variants.tex')
                 variants = variants_path.read_text()
                 self.assertEqual(variants.count('ULSelectionScore:'), 2)
@@ -173,7 +181,7 @@ theChords = \chordmode { c1 c1 }
                                     for item in warnings), warnings)
 
                 # Warm build of the same book without a selection must not reuse dispatch.
-                doc.write_text(source(r'\ulSelectionSongKey{shifted}{D}'), encoding='utf-8')
+                doc.write_text(source(r'\ulSelectionSongKey{shifted}{E&dor}'), encoding='utf-8')
                 build()
                 self.assertFalse(request_path.exists())
                 self.assertFalse(variants_path.exists())
@@ -195,7 +203,7 @@ theChords = \chordmode { c1 c1 }
         prefix = 'ulsbs:transpose:v1:id:width-limit'
         files['source-effects.ulsbs-score-variants.tex'] = (
             lilypond_scores._minimum_scale_tex()
-            + rf'\expandafter\def\csname ULScoreVariant:{prefix}:cccccc:0-0-0:t01\endcsname'
+            + rf'\expandafter\def\csname ULScoreVariant:{prefix}:cccccc:2-dorian:t01\endcsname'
             + '{alternative}\n').encode()
         snapshots = []
         for multikey in (False, True):
@@ -223,7 +231,7 @@ theChords = \chordmode { c1 c1 }
 \ExplSyntaxOff
 \begin{document}
 \begin{ulSongs}{}
-\beginsong{Score widths}[id={width-limit},key={C}]
+\beginsong{Score widths}[id={width-limit},key={Ddor}]
 \beginverse*BEFOREMARK\endverse
 {\hsize=100pt\linewidth=100pt
  \setbox\NaturalProbe=\hbox{\includegraphics{original-1}}
@@ -422,7 +430,7 @@ Unrelated text.
                 files[name + '-1.pdf'] = buffer.getvalue()
         prefix = 'ulsbs:transpose:v1:id:scale-policy'
         dispatch = ''.join(
-            rf'\expandafter\def\csname ULScoreVariant:{prefix}:abcdef:0-0-0:t{offset:02d}\endcsname'
+            rf'\expandafter\def\csname ULScoreVariant:{prefix}:abcdef:0-major:t{offset:02d}\endcsname'
             + '{' + name + '}\n'
             for offset, name in alternatives.items()
         )
@@ -490,7 +498,7 @@ Unrelated text.
 \noindent\ulScoreSystem{aaaaaa}{5}{original-5}\par
 ''',
             'source-effects.ulsbs-score-variants.tex': (lilypond_scores._minimum_scale_tex() + ''.join(
-                rf'\expandafter\def\csname ULScoreVariant:{prefix}:aaaaaa:0-0-0:t{offset:02d}\endcsname'
+                rf'\expandafter\def\csname ULScoreVariant:{prefix}:aaaaaa:0-major:t{offset:02d}\endcsname'
                 + '{' + name + '}\n' for offset, name in enumerate(('alt-one', 'alt-two'), 1)
             )).encode(),
         }
@@ -689,7 +697,7 @@ Unrelated text.
             # The pickup, initial grace and internal grace notes exercise exact
             # musical timing, not bar counts or main-time-only boundary checks.
             (root / 'content/long.tex').write_text(
-                r'\beginsong{Long Score}[id={long-score},key={Am}]' + '\n'
+                r'\beginsong{Long Score}[id={long-score},key={Aael}]' + '\n'
                 r'\beginverse\[Am]Before the long score.\endverse' + '\n'
                 r'\begin{lilywrap}\begin{lilypond}[]' + '\n'
                 r'\include "ulsbs-include-head.ly"' + '\n'
@@ -826,6 +834,10 @@ Unrelated text.
                                 self.assertEqual(pitches, [pitch + attempt['interval']
                                                             for pitch in (64, 65, 67, 64)])
                         long = report['scores'][3]
+                        self.assertEqual(long['key'], {'tonic_fifths': 3, 'declared_mode': 'aeolian',
+                                                       'signature_fifths': 0})
+                        self.assertEqual([outcome['target']['tonic_fifths'] for outcome in long['offsets']],
+                                         [-2, 5, 0, 7, 2, 9, 4, -1, 6, 1, 8])
                         original = lilypond_scores._boundaries(
                             (job.compile_dir / long['source']).with_suffix('.ulsbs-boundaries'))
                         self.assertEqual(len(original), 12)

@@ -22,6 +22,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from fractions import Fraction
 from functools import partial
+from importlib import resources
 from itertools import groupby
 from pathlib import Path
 
@@ -30,6 +31,7 @@ import pikepdf
 from . import lilypond_score_cache as cache
 from .constants import LILYPOND_SCORE_MIN_SCALE
 from .diagnostics import Diagnostic
+from .pitch_metadata import MODE_BY_SUFFIX, NATURAL_FIFTHS, SIGNATURE_ADJUSTMENT_BY_MODE
 from .util import read_text, run_cmd, write_text
 from .timing import measure
 
@@ -48,6 +50,10 @@ _GRAPHIC = re.compile(r"\\includegraphics\{([^{}]+)\}")
 _WRAPPED = re.compile(r"\\ulScoreSystem\{[a-f0-9]+\}\{\d+\}\{([^{}]+)\}")
 _BAD_CONTENT = re.compile(r"No (?:open )?string for pitch|cannot find[^\n]*string|programming error|fatal error", re.I)
 _BOUNDARY_INCLUDE = '\n\\include "ulsbs-score-boundaries.ily"\n'
+_RESPELLING = resources.files(__package__) / "assets" / "ly" / "ulsbs-score-respell.ily"
+_BAD_SIGNATURE = "ULSBS-SIGNATURE-DOUBLE-ACCIDENTAL"
+_SIGNATURE_REASON = "key signature requires double accidentals; use an engraveable key spelling"
+_MODE_SUFFIX = {mode: suffix for suffix, (mode, _) in MODE_BY_SUFFIX.items()}
 _Boundaries = tuple[tuple[Fraction, Fraction, Fraction, Fraction], ...]
 _Dimensions = tuple[tuple[float, float], ...]
 
@@ -234,12 +240,9 @@ def interval(source: dict, target: dict, semitones: int) -> tuple[str, str]:
     """Spell a signed interval using TeX's authoritative tonic letters."""
     def note(key):
         """Return a tonic's LilyPond spelling and unwrapped semitone pitch."""
-        accidental = (key["pitch"] - _NATURAL[key["letter"]] + 6) % 12 - 6
-        if accidental not in (-1, 0, 1):
-            raise ValueError("unsupported tonic accidental")
-        return _LETTERS[key["letter"]] + {-1: "es", 0: "", 1: "is"}[accidental], (
-            _NATURAL[key["letter"]] + accidental
-        )
+        letter, accidental = _tonic(key)
+        return _LETTERS[letter] + "es" * max(-accidental, 0) + "is" * max(accidental, 0), (
+            _NATURAL[letter] + accidental)
 
     original, original_pitch = note(source)
     destination, destination_pitch = note(target)
@@ -269,12 +272,74 @@ def _dimensions(path: Path) -> tuple[float, float]:
         return width, height
 
 
+def _tonic(key: dict) -> tuple[int, int]:
+    """Decode the exact tonic, accepting old letter/pitch sidecars too."""
+    if not isinstance(key, dict):
+        raise ValueError("invalid tonic metadata")
+    if "tonic_fifths" in key:
+        fifths = key["tonic_fifths"]
+        if type(fifths) is int:
+            letter = (4 * fifths) % 7
+            accidental = (fifths - NATURAL_FIFTHS[letter]) // 7
+            if abs(accidental) <= 1:
+                return letter, accidental
+    elif (type(key.get("letter")) is int and 0 <= key["letter"] <= 6
+          and type(key.get("pitch")) is int and 0 <= key["pitch"] <= 11):
+        letter = key["letter"]
+        accidental = (key["pitch"] - _NATURAL[letter] + 6) % 12 - 6
+        if abs(accidental) <= 1:
+            return letter, accidental
+    raise ValueError("unsupported tonic accidental or spelling metadata")
+
+
+def _key_pc(key: dict) -> int:
+    letter, accidental = _tonic(key)
+    return (_NATURAL[letter] + accidental) % 12
+
+
+def _key_mode(key: dict) -> str | None:
+    if "tonic_fifths" in key:
+        mode = key.get("declared_mode")
+        signature = key.get("signature_fifths")
+        if (isinstance(mode, str) and mode in SIGNATURE_ADJUSTMENT_BY_MODE
+                and type(signature) is int
+                and signature == key["tonic_fifths"] + SIGNATURE_ADJUSTMENT_BY_MODE[mode]):
+            return mode
+    elif type(key.get("minor")) is int and key["minor"] in (0, 1):
+        return ("major", "minor")[key["minor"]]
+    return None
+
+
 def _valid_key(key: object, *, mode: bool = False) -> bool:
-    """Check tonic metadata and, when requested, its major/minor mode flag."""
-    return (isinstance(key, dict)
-            and type(key.get("letter")) is int and 0 <= key["letter"] <= 6
-            and type(key.get("pitch")) is int and 0 <= key["pitch"] <= 11
-            and (not mode or type(key.get("minor")) is int and key["minor"] in (0, 1)))
+    """Check exact spelling and mode/signature consistency for structured requests."""
+    try:
+        _tonic(key)
+    except ValueError:
+        return False
+    return not (mode or "tonic_fifths" in key) or _key_mode(key) is not None
+
+
+def _key_signature(key: dict, source: dict) -> int:
+    letter, accidental = _tonic(key)
+    mode = _key_mode(key) or _key_mode(source)
+    return NATURAL_FIFTHS[letter] + 7 * accidental + SIGNATURE_ADJUSTMENT_BY_MODE[mode]
+
+
+def _key_binding(key: dict) -> str:
+    if "tonic_fifths" in key:
+        return f'{key["tonic_fifths"]}-{key["declared_mode"]}'
+    return f'{key["letter"]}-{key["pitch"]}-{key["minor"]}'
+
+
+def _key_label(key: object, source: object = None) -> str:
+    if not _valid_key(key):
+        return "unknown"
+    letter, accidental = _tonic(key)
+    mode = _key_mode(key) or (_key_mode(source) if _valid_key(source, mode=True) else None)
+    suffix = _MODE_SUFFIX.get(mode, "")
+    if "tonic_fifths" not in key:
+        return _LETTERS[letter] + {-1: "es", 0: "", 1: "is"}[accidental] + suffix
+    return _LETTERS[letter].upper() + {-1: "\N{MUSIC FLAT SIGN}", 0: "", 1: "\N{MUSIC SHARP SIGN}"}[accidental] + suffix
 
 
 def _read_requests(path: Path) -> list:
@@ -390,6 +455,10 @@ def _engrave_chain(chain: _EngravingChain, score: Score, dimensions: _Dimensions
                    directory: Path, env: dict[str, str], include_args: list[str],
                    fingerprint: str | None, *, capture_log: str | None = None) -> None:
     """Try octave equivalents in order and publish the completed private result."""
+    if abs(_key_signature(chain.target, chain.key)) > 7:
+        chain.result = _EngravingResult(fallback_reason=_SIGNATURE_REASON, boundaries=score.boundaries,
+                                        capture_log=capture_log, cache_eligible=fingerprint is not None)
+        return
     offset = chain.offset
     signed = offset if offset <= 6 else offset - 12
     # Keep preferred choices first; the third, higher register covers instrument
@@ -405,7 +474,7 @@ def _engrave_chain(chain: _EngravingChain, score: Score, dimensions: _Dimensions
             fingerprint=fingerprint, statistics=counts,
         )
         attempts.append(_EngravingAttempt(candidate, log, failure))
-        if graphic:
+        if graphic or failure == _SIGNATURE_REASON:
             break
     chain.result = _EngravingResult(
         attempts=tuple(attempts), graphic=graphic, fallback_reason=None if graphic else failure,
@@ -475,13 +544,16 @@ def prepare_score_batch(ui, job, basename: str, scores: dict[str, Score],
         key, targets = request.get("key"), request.get("targets")
         reason = score.unsupported
         if not _valid_key(key, mode=True) or not isinstance(targets, list) or len(targets) != 12:
-            reason = reason or "effective key metadata is unavailable or unsupported (major/minor required)"
-        elif any(not _valid_key(target) or (target["pitch"] - key["pitch"]) % 12 != offset
-                 for offset, target in enumerate(targets)):
+            reason = reason or "effective key metadata is unavailable or unsupported"
+        elif (any(not _valid_key(target) or (_key_pc(target) - _key_pc(key)) % 12 != offset
+                  or ("tonic_fifths" in target) != ("tonic_fifths" in key)
+                  or ("tonic_fifths" in key and _key_mode(target) != _key_mode(key))
+                  for offset, target in enumerate(targets))
+              or _tonic(targets[0]) != _tonic(key)):
             reason = "invalid target key metadata"
         # A broken original is not a recoverable additional-variant failure.
         dimensions = tuple(_dimensions(directory / (graphic + ".pdf")) for graphic in score.graphics)
-        signature = f'{key["letter"]}-{key["pitch"]}-{key["minor"]}' if _valid_key(key, mode=True) else "unknown"
+        signature = _key_binding(key) if _valid_key(key, mode=True) else "unknown"
         request_chains = []
         prepared.append((request, score, prefix, signature, reason, request_chains))
         if reason:
@@ -493,7 +565,7 @@ def prepare_score_batch(ui, job, basename: str, scores: dict[str, Score],
             # Each candidate's signed interval determines its offset modulo 12.
             # This groups precisely the old rendered keys, including spelling,
             # and retains the first request's operands for repeated requests.
-            chain_key = (score.identity, signature, targets[offset]["letter"], offset)
+            chain_key = (score.identity, signature, _tonic(targets[offset]), _key_mode(targets[offset]), offset)
             chain = chains.get(chain_key)
             if chain is None:
                 chain = chains[chain_key] = _EngravingChain(key, targets[offset], offset)
@@ -535,12 +607,7 @@ def _assemble_scores(ui, job, basename, request_file, result_file, prepared, cha
                   "boundaries": metadata.boundary_rows(), "offsets": []}
         for offset in range(1, 12):
             target = targets[offset] if isinstance(targets, list) and len(targets) == 12 else None
-            target_label = "unknown"
-            if _valid_key(target):
-                try:
-                    target_label = interval(target, target, 0)[0] + ("m" if _valid_key(key, mode=True) and key["minor"] else "")
-                except ValueError:
-                    target_label = str(target)
+            target_label = _key_label(target, key)
             result = request_chains[offset - 1].completed() if request_chains else skipped
             if result.graphic:
                 accepted_logs.append(result.accepted_log(directory))
@@ -739,20 +806,23 @@ def prepare_selection_score_batch(ui, job, basename, env, include_args, *,
         title, song_id = request.get("title"), request.get("song_id")
         file, graphic = request.get("file"), request.get("graphic")
         score = signature = offset = reason = None
-        target_label = repr(target)
+        target_label = _key_label(target)
         try:
-            if _valid_key(target, mode=True):
-                target_label = interval(target, target, 0)[0] + ("m" if target["minor"] else "")
             if not _valid_key(key, mode=True) or not _valid_key(target, mode=True):
                 raise ValueError("invalid source or target key metadata")
-            if key["minor"] != target["minor"]:
-                raise ValueError("changing between major and minor is unsupported")
-            offset = (target["pitch"] - key["pitch"]) % 12
+            if SIGNATURE_ADJUSTMENT_BY_MODE[_key_mode(key)] != SIGNATURE_ADJUSTMENT_BY_MODE[_key_mode(target)]:
+                raise ValueError("changing arithmetic mode is unsupported")
+            offset = (_key_pc(target) - _key_pc(key)) % 12
             interval(key, target, offset)
-            signature = (key["letter"], key["pitch"], key["minor"], target["letter"], target["pitch"])
+            if "tonic_fifths" in target:
+                signature = f'{_key_binding(key)}-{target["tonic_fifths"]}'
+            else:
+                signature = f'{_key_binding(key)}-{target["letter"]}-{target["pitch"]}'
             if inventory_error:
                 raise ValueError(inventory_error)
             score = _selection_match(inventory, graphic, file)
+            if abs(_key_signature(target, key)) > 7:
+                raise ValueError(_SIGNATURE_REASON)
         except ValueError as error:
             reason = str(error)
         group_key = (score, signature, repr(song_id), repr(title), reason, target_label)
@@ -775,10 +845,7 @@ def prepare_selection_score_batch(ui, job, basename, env, include_args, *,
                 record.update(snippet_id=score.identity, source=score.source.relative_to(directory).as_posix())
                 chains = work.setdefault(score, {})
                 if signature not in chains:
-                    # The target mode is validated above, but transposition uses only its tonic.
-                    key = {name: record["key"][name] for name in ("letter", "pitch", "minor")}
-                    tonic = {name: target[name] for name in ("letter", "pitch")}
-                    chains[signature] = _EngravingChain(key, tonic, offset)
+                    chains[signature] = _EngravingChain(record["key"], target, offset)
                 chain = chains[signature]
         prepared.append((score, signature, record, offset, target, target_label, reason, chain))
 
@@ -801,10 +868,9 @@ def _assemble_selection_scores(directory, basename, request_file, result_file, p
                 record.update(cache_eligible=result.cache_eligible, boundaries=result.boundary_rows())
         if result.graphic:
             accepted_logs.append(result.accepted_log(directory))
-            prefix = "-".join(map(str, signature))
             for graphic in record["systems"]:
                 index = score.graphics.index(graphic) + 1
-                dispatch[f"ULSelectionScore:{prefix}:{graphic}"] = f"{result.graphic}-{index}"
+                dispatch[f"ULSelectionScore:{signature}:{graphic}"] = f"{result.graphic}-{index}"
         else:
             emit(_score_warning(
                 "Scores", "fallback", f"Selection LilyPond song={record['title'] or record['song_id']!r} "
@@ -834,19 +900,26 @@ def _engrave(score: Score, key: dict, target: dict, signed: int, offset: int,
     log = stem.with_suffix(".log")
     relative_log = log.relative_to(directory).as_posix()
     try:
+        signature = _key_signature(target, key)
+        if abs(signature) > 7:
+            return None, _SIGNATURE_REASON, relative_log
         start, end = interval(key, target, signed)
         def pitch(key, octave):
             """Build a language-independent Scheme pitch operand for transposition."""
-            accidental = (key["pitch"] - _NATURAL[key["letter"]] + 6) % 12 - 6
-            return f'#(ly:make-pitch {octave} {key["letter"]} {accidental}/2)'
+            letter, accidental = _tonic(key)
+            return f'#(ly:make-pitch {octave} {letter} {accidental}/2)'
         # Scheme pitch operands must not be parsed in the source's language:
         # e.g. German `b` means B-flat, unlike the engine's Dutch spelling.
         source_pitch = pitch(key, 0)
         target_pitch = pitch(target, end.count("'") - end.count(","))
         source = read_text(score.source)
-        additions = "\n".join(
-            rf"{name} = \transpose {source_pitch} {target_pitch} \{name}"
-            for name in ("theMelody", "theMelodyTwo", "theChords")
+        # Inline the shipped pass so its exact bytes participate in the cache key
+        # and a project-local include cannot substitute different behavior.
+        additions = "\n" + _RESPELLING.read_text(encoding="utf-8") + "\n" + "\n".join(
+            rf"{name} = \{transform} #{signature} \transpose {source_pitch} {target_pitch} \{name}"
+            for name, transform in (("theMelody", "ulsbsScoreRespell"),
+                                    ("theMelodyTwo", "ulsbsScoreRespell"),
+                                    ("theChords", "ulsbsScoreChordNames"))
         ) + "\n"
         # Single-system originals must not acquire automatic breaks either.
         additions += _replay(score.boundaries)
@@ -858,7 +931,7 @@ def _engrave(score: Score, key: dict, target: dict, signed: int, offset: int,
             fingerprint, signed=signed, spelled=(start, end), original_dimensions=original,
             original_boundaries=score.boundaries,
             extra={"key": key, "target": target, "source": source, "minimum_scale": LILYPOND_SCORE_MIN_SCALE},
-            implementation_version="ulsbs-score-transpose-boundaries-6")
+            implementation_version="ulsbs-score-transpose-respell-7")
         if cache.restore(cache_key, stem, env=env) is not None:
             try:
                 failure = _validate_variant(stem, score, original)
@@ -878,6 +951,8 @@ def _engrave(score: Score, key: dict, target: dict, signed: int, offset: int,
         # Keep their language stable even on a localized host.
         result = _run_engraving(stem, directory, env, include_args)
         if result.returncode:
+            if _BAD_SIGNATURE in read_text(log):
+                return None, _SIGNATURE_REASON, relative_log
             return None, "LilyPond engraving failed", relative_log
         failure = _validate_variant(stem, score, original)
         if failure:
@@ -892,7 +967,10 @@ def _engrave(score: Score, key: dict, target: dict, signed: int, offset: int,
 @measure("scores.validate")
 def _validate_variant(stem: Path, score: Score, original) -> str | None:
     """Return a diagnostic for invalid notation, boundaries, or fit, else None."""
-    diagnostic = _BAD_CONTENT.search(read_text(stem.with_suffix(".log")))
+    log = read_text(stem.with_suffix(".log"))
+    if _BAD_SIGNATURE in log:
+        return _SIGNATURE_REASON
+    diagnostic = _BAD_CONTENT.search(log)
     if diagnostic:
         return diagnostic[0]
     graphics = set(stem.parent.glob(f"{stem.name}-*.pdf"))

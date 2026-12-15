@@ -7,12 +7,15 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+from ulsbs import songdb
+from ulsbs.pitch_metadata import NATURAL_FIFTHS, MODE_BY_SUFFIX, parse_key_info
 from ulsbs.songdb import (
     BookInfo,
     SongbookData,
@@ -23,6 +26,40 @@ from ulsbs.tex_source import read_song_header
 from ulsbs.tools import bookmeta
 
 
+class PitchMetadataTests(unittest.TestCase):
+    def test_declarative_registries_and_schema_agree(self) -> None:
+        pitch = Path(__file__).resolve().parents[1] / "src/ulsbs/assets/tex/ulsbs-pitch.code.tex"
+        tex = pitch.read_text(encoding="utf-8")
+        modes = re.findall(r"^\s*\\__ulsbs_pitch_mode:nnn\s*\{(\w*)\}\s*\{(\w+)\}\s*\{(-?\d+)\}",
+                           tex, re.MULTILINE)
+        self.assertEqual(MODE_BY_SUFFIX, {suffix: (name, int(adj)) for suffix, name, adj in modes})
+        natural = re.search(r"natural\w*_clist\s*\{([\d,\s-]+)\}", tex)
+        self.assertIsNotNone(natural)
+        self.assertEqual(NATURAL_FIFTHS, tuple(map(int, natural[1].split(","))))
+        schema = json.loads(songdb.__doc__.split("following JSON Schema (draft-07):", 1)[1])
+        key_info = schema["definitions"]["KeyInfo"]
+        self.assertEqual(set(key_info["properties"]["declared_mode"]["enum"]),
+                         {name for name, _ in MODE_BY_SUFFIX.values()})
+        self.assertFalse(key_info["additionalProperties"])
+
+    def test_literal_forms_and_pitch_arithmetic(self) -> None:
+        for label, mode, pc, fifths, signature in (
+            ("C", "major", 0, 0, 0), ("Cion", "ionian", 0, 0, 0),
+            ("Ddor", "dorian", 2, 2, 0), ("Ephr", "phrygian", 4, 4, 0),
+            ("Flyd", "lydian", 5, -1, 0), ("Gmix", "mixolydian", 7, 1, 0),
+            ("~Am", "minor", 9, 3, 0), (r"\~Am", "minor", 9, 3, 0),
+            ("Aael", "aeolian", 9, 3, 0), ("Bloc", "locrian", 11, 5, 0),
+            ("F#", "major", 6, 6, 6), ("G&", "major", 6, -6, -6),
+            (r"D\shrp{}dor", "dorian", 3, 9, 7), (r"E\flt{}dor", "dorian", 3, -3, -5),
+        ):
+            with self.subTest(label=label):
+                self.assertEqual(parse_key_info(label), dict(declared_mode=mode, tonic_pc=pc,
+                                 tonic_fifths=fifths, signature_fifths=signature))
+        for label in (None, "", "Amixm", "AM", "Bb", "a", "B##", "Cmaj", "Ador!", r"\text{Am}", "E\u266ddor"):
+            self.assertIsNone(parse_key_info(label), label)
+        self.assertEqual(parse_key_info("E\u266ddor", display=True), parse_key_info("E&dor"))
+
+
 class SongbookJsonTests(unittest.TestCase):
     def test_ordinary_json_explicitly_has_no_multikey_info(self) -> None:
         database = SongbookData(BookInfo(maintitle="Book"), [], [], Path("book.tex"), 0, 0, "fixed")
@@ -30,6 +67,48 @@ class SongbookJsonTests(unittest.TestCase):
         self.assertIs(data["has_multikey_info"], False)
         self.assertIsNone(data["multikey_info"])
         self.assertEqual(data["book_info"]["maintitle"], "Book")
+
+    def test_structured_keys_preserve_options_and_audio_and_reconcile_by_occurrence(self) -> None:
+        with TemporaryDirectory() as tmp:
+            main, psv = Path(tmp) / "book.tex", Path(tmp) / "book.ulsbs.psv"
+            main.write_text(
+                "\\beginsong{First}[id=repeat,key=~Am]\n"
+                "\\audio[key=B&m]{https://example.test/recording}\n\\endsong\n"
+                "\\beginsong{Second}[id=repeat,key=Ddor]\\endsong\n"
+                "\\beginsong{Third}[id=other,key=Cion]\\endsong\n"
+                "\\beginsong{Invalid}[key=Bb]\\endsong\n"
+                "\\beginsong{Opaque}[key=\\text{Am}]\\endsong\n"
+                "\\beginsong{Missing}\\endsong\n", encoding="utf-8",
+            )
+
+            def songs(shipout=None):
+                data = build_song_database(main, [], ulsbs_psv_file=shipout)
+                return json.loads(data.to_json())["songs_without_chapter"]
+
+            declared = songs()
+            self.assertEqual([song["key_info"]["declared_mode"] for song in declared[:3]],
+                             ["minor", "dorian", "ionian"])
+            self.assertTrue(all("key_info" not in song for song in declared[3:]))
+            self.assertEqual(declared[0]["options"]["key"], "Am")
+            self.assertEqual(declared[0]["audio_links"][0]["key"], "B\u266dm")
+
+            psv.write_text("ID-NR-PAGE-Y|repeat-2|2|5|100\n# ID-KEY|repeat-2|D\u266fdor\n"
+                           "ID-NR-PAGE-Y|repeat|1|5|200\n# ID-KEY|repeat|~B\u266dm\n"
+                           "ID-NR-PAGE|other|3|9\n# ID-KEY|other|\n", encoding="utf-8")
+            compiled = songs(psv)
+            self.assertEqual([song.get("effective_key") for song in compiled],
+                             ["~B\u266dm", "D\u266fdor", None, None, None, None])
+            self.assertEqual(compiled[0]["key_info"]["tonic_fifths"], -2)
+            self.assertEqual(compiled[1]["key_info"]["signature_fifths"], 7)
+            self.assertNotIn("key_info", compiled[2])
+            self.assertEqual([song["options"] for song in compiled], [song["options"] for song in declared])
+
+            # The lone shipped 'repeat' might actually be the second authored occurrence.
+            psv.write_text("ID-NR-PAGE|repeat|2|5\n# ID-KEY|repeat|D\u266fdor\n", encoding="utf-8")
+            compiled = songs(psv)
+            self.assertEqual([song["key_info"] for song in compiled[:2]],
+                             [song["key_info"] for song in declared[:2]])
+            self.assertNotIn("effective_key", compiled[0])
 
     def test_only_exact_uncommented_endsong_terminates_metadata(self) -> None:
         false_ends = {

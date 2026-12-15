@@ -28,6 +28,13 @@ class Ly2TexTests(unittest.TestCase):
             (r'\include "english.ly" \key b-flat \minor', "B&m"),
             (r'\language "english" \key f-sharp \major', "F#"),
             (r'\language "english" \key e-natural \minor', "Em"),
+            (r"\key c \ionian", "Cion"),
+            (r"\key ees \dorian", "E&dor"),
+            (r"\key e \phrygian", "Ephr"),
+            (r"\key f \lydian", "Flyd"),
+            (r"\key g \mixolydian", "Gmix"),
+            (r"\key a \aeolian", "Aael"),
+            (r"\key b \locrian", "Bloc"),
         )
         for source, expected in cases:
             with self.subTest(source=source):
@@ -62,7 +69,7 @@ class Ly2TexTests(unittest.TestCase):
             (r"\key h \minor", "key note 'h'"),
             (r"\key cisis \minor", "key note 'cisis'"),
             (r"\key cih \minor", "key note 'cih'"),
-            (r"\key d \dorian", "key mode"),
+            (r"\key d \customMode", "key mode"),
             (r"\key d \majorSuffix", "key mode"),
         )
         for source, diagnostic in cases:

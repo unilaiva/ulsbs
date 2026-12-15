@@ -304,7 +304,7 @@ class LilyPondScoreTests(unittest.TestCase):
 
                 def inspect(stem, transformed, log, grouped=grouped):
                     self.assertTrue(transformed.endswith(self.named_assembly(grouped)))
-                    self.assertLess(transformed.index(r'theMelody = \transpose'),
+                    self.assertLess(transformed.index(r'theMelody = \ulsbsScoreRespell'),
                                     transformed.index(r'\score'))
                     self.assertEqual(transformed.count("(make-music 'LineBreakEvent"), 1)
                     return SimpleNamespace(returncode=0)
@@ -517,10 +517,10 @@ class LilyPondScoreTests(unittest.TestCase):
         request = self.request(prepared)
 
         def inspect(stem, source, log):
-            self.assertLess(source.index("theMelody = \\transpose"),
+            self.assertLess(source.index(r"theMelody = \ulsbsScoreRespell"),
                             source.index('\\include "ulsbs-include-tail.ly"'))
-            self.assertIn("theMelodyTwo = \\transpose", source)
-            self.assertIn("theChords = \\transpose", source)
+            self.assertIn(r"theMelodyTwo = \ulsbsScoreRespell", source)
+            self.assertIn(r"theChords = \ulsbsScoreChordNames", source)
             self.assertIn(r"\autoLineBreaksOff", source)
             self.assertNotIn("(make-music 'LineBreakEvent", source)
             self.assertEqual(source.count(r"\setStaffSize #15"), 1)
@@ -707,7 +707,6 @@ class LilyPondScoreTests(unittest.TestCase):
         diagnostic = self.emit.call_args.args[0]
         warning = diagnostic.message
         self.assertIn("effective key metadata is unavailable", warning)
-        self.assertIn("major/minor required", warning)
         self.assertIn("11 affected score/transpositions", warning)
         self.assertNotIn("t01", warning)
         self.assertEqual(diagnostic.affected_count, 11)

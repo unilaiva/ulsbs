@@ -229,8 +229,8 @@ class MultikeyDraftIntegrationTests(unittest.TestCase):
                         (root / f'{stem}-t{offset:02d}-{system}.pdf').write_bytes(
                             vector_score(system, offset))
                     for prefix, signature in (
-                        ('ulsbs:transpose:v1:id:draft-repeat', '0-0-0'),
-                        ('ulsbs:transpose:v1:id:draft-repeat:o02', '4-7-0'),
+                        ('ulsbs:transpose:v1:id:draft-repeat', '0-major'),
+                        ('ulsbs:transpose:v1:id:draft-repeat:o02', '1-major'),
                     ):
                         bindings.append(
                             rf'\expandafter\def\csname ULScoreVariant:{prefix}:{snippet}:'
@@ -297,10 +297,12 @@ class MultikeyDraftIntegrationTests(unittest.TestCase):
             ) for snippet in ('aaaaaa', 'bbbbbb')},
         )
         for request in automatic['requests']['requests']:
-            self.assertEqual(len(request['targets']), 12)
-            self.assertEqual([target['pitch'] for target in request['targets']],
-                             [(request['key']['pitch'] + offset) % 12 for offset in range(12)])
-            self.assertTrue(all(0 <= target['letter'] <= 6 for target in request['targets']))
+            key, targets = request['key'], request['targets']
+            self.assertEqual(len(targets), 12)
+            self.assertEqual(targets[0], key)
+            self.assertEqual([7 * target['tonic_fifths'] % 12 for target in targets],
+                             [(7 * key['tonic_fifths'] + offset) % 12 for offset in range(12)])
+            self.assertTrue(all(target['declared_mode'] == 'major' for target in targets))
 
     def test_only_alternate_rendering_is_skipped_in_actual_draft(self):
         reference = self.results['reference']['draft']['counts']

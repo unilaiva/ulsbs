@@ -106,6 +106,21 @@ assert.deepEqual(completions(lilywrap + lilypond + "\\end{lilypond} " + closingL
   .map((item) => item.label), ["lilywrap"], "Honor boundary commands before the cursor");
 assert.deepEqual(completions("plain lyrics\nWords \\[<C").map((item) => item.label), ["C", "C#"]);
 
+const modal = "\\beginsong{Title with \\emph{markup}}[by={Surname, A.},key={D&";
+assert.deepEqual(completions(modal).map((item) => item.label),
+  ["m", "ion", "dor", "phr", "lyd", "mix", "ael", "loc"]);
+const [dorian] = completions(modal + "dor}]", modal.length + 1);
+assert.equal(dorian.label, "dor");
+assert.equal(dorian.range.start.character, modal.length);
+assert.equal(dorian.range.end.character, modal.length + 3);
+assert.deepEqual(completions("\\ulSelectionSongKey{foo}{~Fm").map((item) => item.label), ["m", "mix"]);
+assert.equal(completions("\\beginsong{Song}[key={D\\flt").find((item) => item.label === "dor").insertText,
+  "{}dor");
+for (const unrelated of ["% \\beginsong{Comment}[key={C", "\\audio[key={C", "\\beginsong{Song}[gk={D",
+  "\\beginsong{Song}[by={Somebody, key={C"]) {
+  assert.ok(!completions(unrelated).some((item) => item.label === "dor"), unrelated);
+}
+
 for (const expression of ends) assert.equal(new RegExp(expression).test("\\endverse"), true);
 assert.deepEqual(updateVerseState(true, "\\endverse \\beginverse*+[2]"),
   { lineInVerse: true, nextInVerse: true });

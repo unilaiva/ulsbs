@@ -62,6 +62,17 @@ following JSON Schema (draft-07):
       },
       "additionalProperties": false,
       "definitions": {
+        "KeyInfo": {
+          "type": "object",
+          "required": ["declared_mode", "tonic_pc", "tonic_fifths", "signature_fifths"],
+          "properties": {
+            "declared_mode": {"enum": ["major", "ionian", "dorian", "phrygian", "lydian", "mixolydian", "minor", "aeolian", "locrian"]},
+            "tonic_pc": {"type": "integer", "minimum": 0, "maximum": 11},
+            "tonic_fifths": {"type": "integer"},
+            "signature_fifths": {"type": "integer"}
+          },
+          "additionalProperties": false
+        },
         "AudioLink": {
           "type": "object",
           "required": ["url"],
@@ -207,6 +218,11 @@ following JSON Schema (draft-07):
               "type": "object",
               "additionalProperties": {"type": "string"}
             },
+            "key_info": {"$ref": "#/definitions/KeyInfo"},
+            "effective_key": {
+              "type": "string",
+              "description": "Resolved compiler label when it differs from options.key. key_info then describes this key, not the source option."
+            },
             "source_file_relative": {
               "type": "string",
               "description": "Path to the TeX source file where the song is defined, relative to the main document directory (POSIX string)"
@@ -249,7 +265,7 @@ following JSON Schema (draft-07):
             },
             "lyrics_plain_lowercase": {
               "type": "string",
-              "description": "Lowercased plain-text lyrics with \n between lines and \n\n between verses. Only present when the database was built with plain_lowercase_lyrics=True."
+              "description": "Lowercased plain-text lyrics with \\n between lines and \\n\\n between verses. Only present when the database was built with plain_lowercase_lyrics=True."
             },
             "translations": {
               "type": "array",
@@ -269,9 +285,10 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 import re
-from typing import Any, Dict, List, Sequence, Tuple
+from typing import AbstractSet, Any, Dict, List, Sequence, Tuple
 
 from .book_source import SourceReader, SourceSong, walk_book_source
+from .pitch_metadata import KeyInfo, parse_key_info
 from .tex_source import SongHeader, next_command, option_values, read_audio
 from .tex_source import read_braced as _parse_braced_argument
 from .tex_source import read_optional as _parse_optional_bracket_argument
@@ -416,6 +433,9 @@ class SongInfo:
     lyrics: List[List[str]] | None = None
     lyrics_plain_lowercase: str | None = None
     translations: List[Translation] = field(default_factory=list)
+    # Declared source key, or the effective original from a matching shipout.
+    key_info: KeyInfo | None = None
+    effective_key: str | None = None
     _source_header: SongHeader | None = field(default=None, repr=False, compare=False)
 
     def set_midi_result_file_relative(self, path: Path) -> None:
@@ -589,7 +609,7 @@ class SongbookData:
         POSIX strings; None values are preserved as JSON null, except that
         certain optional fields with value None are omitted entirely
         (lyrics_plain_lowercase, midi_compile_file_relative,
-         midi_result_file_relative, audio_result_file_relative).
+         midi_result_file_relative, audio_result_file_relative, key_info, effective_key).
         """
 
         def _default(obj: Any) -> Any:
@@ -607,6 +627,8 @@ class SongbookData:
             "page",
             "page_y_sp",
             "page_y_pdf_bp",
+            "key_info",
+            "effective_key",
         }
 
         ALWAYS_STRIP_FIELDS = {
@@ -1700,20 +1722,20 @@ class _Shipout:
             song.page_y_pdf_bp = _page_y_sp_to_pdf_bp(self.y_sp, height)
 
 
-def _parse_ulsbs_psv_file(psv_file: Path) -> dict[str, _Shipout]:
-    """Parse a .ulsbs.psv file containing song IDs, numbers, pages and optional y-positions.
+def _parse_ulsbs_psv_file(psv_file: Path) -> tuple[dict[str, _Shipout], dict[str, str]]:
+    """Parse positions and optional effective-key records from a .ulsbs.psv file.
 
     Supported non-comment line formats are:
 
         ID-NR-PAGE|<id>|<songnumber>|<page>
         ID-NR-PAGE-Y|<id>|<songnumber>|<page>|<y-pos-sp>
 
-    Lines whose first non-whitespace character is '#' are ignored.
+    New writers can additionally supply '# ID-KEY|<resolved-id>|<label>'.
+    An empty label explicitly reports no usable key. Other comments are ignored;
+    older readers can ignore key records as comments as well.
 
-    Returns a mapping from (possibly de-duplicated) id to shipout records
-    where *y_sp* is an integer TeX
-    scaled-point value or None when the file uses the older 4-field
-    format.
+    Both results are keyed by this book's resolved occurrence IDs. Repeated
+    positions still use the legacy deduplication; ambiguous key IDs are skipped.
 
     Raises FileNotFoundError / ValueError on any problem.
     """
@@ -1730,11 +1752,22 @@ def _parse_ulsbs_psv_file(psv_file: Path) -> dict[str, _Shipout]:
         raise ValueError(f"PSV file is not valid UTF-8: {psv_file}") from e
 
     shipouts: dict[str, _Shipout] = {}
+    keys: dict[str, str] = {}
     seen_ids: set[str] = set()
+    ambiguous_ids: set[str] = set()
 
     for lineno, line in enumerate(txt.splitlines(), start=1):
         stripped = line.lstrip()
         if not stripped:
+            continue
+        if stripped.startswith("# ID-KEY|"):
+            parts = stripped.split("|")
+            if len(parts) != 3 or not _PSV_ID_RE.fullmatch(parts[1]):
+                raise ValueError(f"{psv_file}:{lineno}: Malformed ID-KEY record")
+            _, occurrence_id, label = parts
+            if occurrence_id in keys:
+                ambiguous_ids.add(occurrence_id)
+            keys[occurrence_id] = label.strip()
             continue
         if stripped.startswith("#"):
             continue
@@ -1787,9 +1820,33 @@ def _parse_ulsbs_psv_file(psv_file: Path) -> dict[str, _Shipout]:
         # creating the .psv file, so this shouldn't really be needed here.
         # It is done just to be extra safe. :)
         final_id = _deduplicate_imported_id(imported_id, seen_ids)
+        if final_id != imported_id:
+            ambiguous_ids.update((imported_id, final_id))
         shipouts[final_id] = _Shipout(songnr, page, y_pos_sp)
 
-    return shipouts
+    return shipouts, {k: v for k, v in keys.items() if k in shipouts and k not in ambiguous_ids}
+
+
+def _unambiguous_key_ids(source_ids: AbstractSet[str], compiled_ids: AbstractSet[str]) -> set[str]:
+    """Skip entire deduplicated families when source and compiled IDs differ.
+
+    A source walk can see an occurrence omitted by TeX (e.g. by a conditional).
+    If only one of two repeated IDs ships, it may actually be the *second*
+    authored occurrence. Do not attach its key to the first one by guesswork.
+    """
+    known_ids = source_ids | compiled_ids
+
+    def family(occurrence_id: str) -> str:
+        root = occurrence_id
+        stem, sep, suffix = root.rpartition("-")
+        while sep and suffix.isdecimal():
+            if stem in known_ids:
+                root = stem
+            stem, sep, suffix = stem.rpartition("-")
+        return root
+
+    ambiguous = {family(k) for k in source_ids ^ compiled_ids}
+    return {k for k in source_ids & compiled_ids if family(k) not in ambiguous}
 
 
 def build_song_database(
@@ -1817,7 +1874,7 @@ def build_song_database(
         Translation.  When False (the default) those fields are omitted from
         the data structures and from any JSON output.
     - ulsbs_psv_file:
-        Optional path to a .ulsbs.psv file containing ID/number/page overrides.
+        Optional path to a .ulsbs.psv file containing placement and effective key records.
         When provided, it is parsed and matching SongInfo entries are updated
         based on their beginsong option 'id'.
     - source_reader:
@@ -1836,7 +1893,8 @@ def build_song_database(
     doc_root = processed_tex.parent
     search_paths = [p.resolve() if source_reader is None else p.absolute() for p in include_search_paths]
 
-    shipouts = _parse_ulsbs_psv_file(ulsbs_psv_file) if ulsbs_psv_file is not None else {}
+    shipouts, compiled_keys = (_parse_ulsbs_psv_file(ulsbs_psv_file)
+                              if ulsbs_psv_file is not None else ({}, {}))
 
     book_info = BookInfo()
     book_info.variant = variant
@@ -1878,7 +1936,8 @@ def build_song_database(
         # accidental shorthands.
         _keylike_fields = {"key", "gk", "pitch"}
         normalised_options: Dict[str, str] = {}
-        for k, v in {item.key: item.value for item in header.fields}.items():
+        raw_options = {item.key: item.value for item in header.fields}
+        for k, v in raw_options.items():
             if k.lower() in _keylike_fields:
                 normalised_options[k] = _tex_to_plain_text_keylike(v)
             else:
@@ -1925,6 +1984,7 @@ def build_song_database(
             lyrics=lyrics,
             lyrics_plain_lowercase=lyrics_plain_lowercase,
             translations=translations,
+            key_info=parse_key_info(raw_options.get("key")),
             _source_header=header,
         )
 
@@ -1968,8 +2028,14 @@ def build_song_database(
             owner = current_chapter if current_chapter is not None else book_info
             owner.audio_links.append(_audio_link(record.arguments[0], record.options))
 
+    key_ids = _unambiguous_key_ids(seen_song_ids, shipouts.keys()) if compiled_keys else set()
     for song, shipout, paper in matched_shipouts:
         shipout.apply_to(song, paper)
+        if song.id is not None and song.id in key_ids and song.id in compiled_keys:
+            label = compiled_keys[song.id]
+            song.key_info = parse_key_info(label, display=True)
+            if song.key_info is not None and label != song.options.get("key"):
+                song.effective_key = label
 
     db_source_file_relative = _relative_to_doc_root(processed_tex, doc_root)
     creation_time = datetime.now(timezone.utc).isoformat()

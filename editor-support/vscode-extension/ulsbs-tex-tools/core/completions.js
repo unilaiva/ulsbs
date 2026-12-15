@@ -252,6 +252,52 @@ function getMelodyBlockCompletionContext(linePrefix) {
  * @param {string} body
  * @param {string} code
  */
+const KEY_MODE_SUFFIXES = Object.entries({
+  m: "Minor", ion: "Ionian", dor: "Dorian", phr: "Phrygian", lyd: "Lydian",
+  mix: "Mixolydian", ael: "Aeolian", loc: "Locrian"
+});
+
+/** Find the tonic and partial suffix in a same-line song key or selection target. */
+function getKeyCompletionContext(linePrefix) {
+  const command = /^\s*\\(beginsong|ulSelectionSongKey)\s*\{/.exec(linePrefix);
+  if (!command || stripComment(linePrefix) !== linePrefix) return null;
+
+  // Skip the title (which can contain arbitrary braced markup) or selection ID.
+  let end = command[0].length;
+  let depth = 1;
+  for (; end < linePrefix.length && depth; end++) {
+    if (linePrefix[end] === "\\") end++;
+    else if (linePrefix[end] === "{") depth++;
+    else if (linePrefix[end] === "}") depth--;
+  }
+  if (depth) return null;
+
+  let value = linePrefix.slice(end).trimStart();
+  const selection = command[1] === "ulSelectionSongKey";
+  if (selection) {
+    if (!value.startsWith("{")) return null;
+    value = value.slice(1).trimStart();
+  } else {
+    if (!value.startsWith("[")) return null;
+    value = value.slice(1);
+    // Locate the current top-level option, ignoring commas and brackets in groups.
+    let start = 0;
+    for (let i = 0; i < value.length; i++) {
+      if (value[i] === "\\") i++;
+      else if (value[i] === "{") depth++;
+      else if (value[i] === "}") depth--;
+      else if (!depth && value[i] === "]") return null;
+      else if (!depth && value[i] === ",") start = i + 1;
+    }
+    const option = /^\s*key\s*=\s*(\{\s*)?/.exec(value.slice(start));
+    if (!option) return null;
+    value = value.slice(start + option[0].length);
+  }
+
+  const key = /^((?:\\?~)?[A-G](?:[#&]|\\(?:shrp|flt)(?:\{\}|\s+)?)?)([a-z]*)$/.exec(value);
+  return key ? { tonic: key[1], typed: key[2], selection } : null;
+}
+
 function makeCompletionDoc(vscode, title, body, code) {
   const md = new vscode.MarkdownString();
   md.appendMarkdown(`**${title}**\n\n`);
@@ -280,6 +326,26 @@ function registerCompletionProvider(vscode, context) {
           const linePrefix = lineText.slice(0, position.character);
 
           const completionCtx = computeCompletionContext(document, position);
+
+          const keyCtx = getKeyCompletionContext(linePrefix);
+          if (keyCtx) {
+            const start = new vscode.Position(position.line, position.character - keyCtx.typed.length);
+            const tail = /^[a-z]*/.exec(lineText.slice(position.character))[0];
+            const end = new vscode.Position(position.line, position.character + tail.length);
+            return KEY_MODE_SUFFIXES.filter(([suffix]) => suffix.startsWith(keyCtx.typed)).map(([suffix, mode]) => {
+              const item = new vscode.CompletionItem(suffix, vscode.CompletionItemKind.Value);
+              item.range = new vscode.Range(start, end);
+              // Delimit an accidental control word before inserting a letter suffix.
+              item.insertText = /\\(?:shrp|flt)$/.test(keyCtx.tonic) ? `{}${suffix}` : suffix;
+              item.detail = `${mode} key (ULSBS)`;
+              const key = keyCtx.tonic + item.insertText;
+              item.documentation = makeCompletionDoc(vscode, item.detail,
+                keyCtx.selection ? "An explicit target mode must match the song's mode. A bare target inherits it."
+                  : "Declare a spelling context without changing authored chords or notes.",
+                keyCtx.selection ? `\\ulSelectionSongKey{song-id}{${key}}` : `key={${key}}`);
+              return item;
+            });
+          }
 
           // Chordline-specific completions (inside \[ ... ])
           if (completionCtx.inChordLine) {
@@ -660,7 +726,9 @@ function registerCompletionProvider(vscode, context) {
     "_",
     "/",
     "!",
-    ";"
+    ";",
+    "#",
+    "&"
   );
 
   context.subscriptions.push(provider);

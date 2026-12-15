@@ -20,7 +20,8 @@
     "ulsbs-internal-scorepart-lyrics.ly": "d6913c630b2fdf17ba763ea77d88bdffcc515aef8202957e685dd7e93569bd01",
     "ulsbs-internal-scorepart-tabstaff-melody2.ly": "4f674a3c0bcdfa9fe577ed11e1c2ba30db49dee518e2cea8d5c4f073cb7063e3",
     "ulsbs-internal-scorepart-tabstaff.ly": "091e22abb5d0b35d5d370a4016160c6f0921b3008ae4f4f11c45269b6a73b2f1",
-    "ulsbs-score-boundaries.ily": "4942c138266f630a2bd647632fa1391f0467ba4e72f46317da04051196ca80c8"
+    "ulsbs-score-boundaries.ily": "4942c138266f630a2bd647632fa1391f0467ba4e72f46317da04051196ca80c8",
+    "ulsbs-score-respell.ily": "ced8d590a435123327711e5dca7f68cb94a17e75c2df1f13fd4cc755970cd134"
   },
   "schema_version": 1,
   "variants": {

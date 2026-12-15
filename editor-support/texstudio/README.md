@@ -107,6 +107,11 @@ block is treated as verbatim, not as TeX. Add custom song metadata keys to your
 class CWL if TeXstudio reports them as unknown. Class-option completion may be
 unavailable when the class name is on a different line from its options.
 
+After the tonic in `key={...}`, enter the mode suffix directly: `m`, `ion`,
+`dor`, `phr`, `lyd`, `mix`, `ael`, or `loc`. A bare song key is major; a bare
+target in `\ulSelectionSongKey` inherits the song's mode. TeXstudio completes
+the command and option names, not the suffixes.
+
 TeXstudio does **not** understand all ULSBS syntax. In particular, its built-in LaTeX
 parser treats `\[` as display math, so `\[<C;E>Am]lyric` can receive math coloring
 or false syntax warnings. There is no shared language override: normal LaTeX

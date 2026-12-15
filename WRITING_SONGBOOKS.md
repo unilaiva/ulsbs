@@ -711,8 +711,10 @@ To change the printed key of an ID-selected song, add a key override before its
 block, for example `\ulSelectionSongKey{morning-song}{D}`. This transposes the
 printed chords and melody hints in the ordinary edition and sets the starting
 key in MULTIKEY editions. The song must declare a supported `key=`. The override
-preserves major/minor mode (for example, a minor song moved to `D` prints in
-`Dm`). Use `#` for sharp and `&` for flat. This does not regenerate chord
+preserves the song's mode (for example, a minor song moved to `D` prints in
+`Dm`, and a Dorian song moved to `E&` prints in `E&dor`). An explicit target
+suffix must agree with the song's mode; aliases such as `m` and `ael` agree,
+but the song keeps its own suffix. Use `#` for sharp and `&` for flat. This does not regenerate chord
 fingerings. In ordinary ULSBS compiler builds, visible LilyPond scores using
 supported ULSBS templates are re-engraved in the requested key. If a score
 cannot be transposed, the compiler warns and keeps its original notation.
@@ -806,6 +808,25 @@ commands documented here when writing new sources; see
 
 ### Keys and accidentals
 
+Write an uppercase A–G tonic, an optional accidental, and a mode suffix:
+
+| Suffix | Mode | Example |
+|---|---|---|
+| none | Major | `C` |
+| `ion` | Ionian (explicit major) | `Cion` |
+| `dor` | Dorian | `Ddor` |
+| `phr` | Phrygian | `Ephr` |
+| `lyd` | Lydian | `Flyd` |
+| `mix` | Mixolydian | `Gmix` |
+| `m` | Minor | `Am` |
+| `ael` | Aeolian (explicit natural minor) | `Aael` |
+| `loc` | Locrian | `Bloc` |
+
+Use `key={~Am}` to mark an uncertain key. The tilde is printed but doesn't
+affect transposition. The older `key={\~Am}` spelling also works. ULSBS keeps
+your tonic spelling and suffix in the original key, including choices like
+`G&` instead of `F#` or `Aael` instead of `Am`.
+
 The song's `key=` describes its already-effective printed key, **after** any
 user `\transpose` offset. Do not give the untransposed source key when the song
 is printed in another key. To print source C-major notation in F:
@@ -824,15 +845,14 @@ prelude says F and is not transposed again. This chord/melody-hint transposition
 does not automatically transpose a full LilyPond source block; write its music
 in the intended key or use LilyPond's own transposition facilities.
 
-Ordinary source transposition and multikey selection preserve scale degree and
-chromatic alteration, not just pitch class. Major and natural minor are the
-reference scales; raised harmonic/melodic-minor degrees retain their alterations.
-This applies to roots, slash basses, and pitched melody hints even without PDF
-layers. Double-accidental results use a pitch-equivalent single-accidental
-spelling. Missing keys use the current `\preferflats` or `\prefersharps`
-setting without inferring a key from the first chord. Unsupported keys use that
-fallback and issue a warning. [Architecture](ARCHITECTURE.md#key-spelling)
-explains the full spelling policy.
+The declared key guides spelling; it doesn't restrict which notes you can use.
+ULSBS moves chord roots, slash basses, and pitched melody hints by the same
+musical interval, keeping chromatic alterations, borrowed chords, and raised
+sixths or sevenths in minor. Automatically chosen keys favor conventional
+signatures: one semitone above `Ddor` is `E&dor`. If a transposed note would
+need a double accidental, ULSBS prints a simpler spelling at the same pitch.
+Without a supported key, it follows `\preferflats` or `\prefersharps` and
+never guesses a key from the music. Unsupported key declarations also warn.
 
 Write a sharp as `#` and a flat as `&` in musical contexts. This shorthand
 works in ordinary chord and melody blocks, `\altchords`, `\beginsong`'s
@@ -850,14 +870,14 @@ works in ordinary chord and melody blocks, `\altchords`, `\beginsong`'s
 Outside these contexts, use `\shrp` and `\flt` to print musical accidentals.
 Use `\#` and `\&` only for a literal hash sign or ampersand in text.
 
-Supported transposition keys have an A--G tonic, an optional accidental, and
-an optional `m`, for example `F`, `B&`, or `C#m`. Existing `\shrp` and `\flt`
-macros also work in key metadata. Lowercase `b` is not a flat alias: write
-`B&`, not `Bb`.
+Existing `\shrp` and `\flt` macros also work in key metadata. Lowercase `b`
+is not a flat alias: write `B&`, not `Bb`.
 
 For reader-selectable transposition, see [multikey editions](README.md#multikey-pdf-editions).
-Major/minor key metadata is required for supported score transposition; modal
-suffixes are not interpreted as a different major/minor key.
+Supported score transposition accepts modal keys and keeps the score's own key
+changes. If generating the score would require a key signature with double
+accidentals, ULSBS warns and keeps the original score. Use an engraveable key
+spelling instead if you need that transposed score.
 
 ### Alternate chord sets
 

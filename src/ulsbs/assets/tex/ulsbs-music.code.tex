@@ -6,7 +6,7 @@
 %
 % Private module loaded after song/layout/verse/chords and common typography,
 % melody lexer/voice renderers, and repeat primitives. The early
-% ulsbs-pdf-layer-setup.code.tex module supplies PDF key tables and runtime seams;
+% ulsbs-pitch.code.tex and layer setup supply pitch arithmetic and the key cache;
 % ulsbs.sty orchestrates loading; ulsbs-melody.code.tex and ulsbs-repeats.code.tex
 % supply the common melody/repeat helpers before runtime installation.
 % Chords owns source scanning and memory; this module supplies its single-box
@@ -88,16 +88,13 @@
 \tl_new:N \l__ulsbs_music_pending_tl
 \tl_new:N \l__ulsbs_music_effective_tl
 \int_new:N \l__ulsbs_music_accidental_int
-\int_new:N \l__ulsbs_music_letter_int
-\int_new:N \l__ulsbs_music_pitch_int
-\int_new:N \l__ulsbs_music_degree_int
-\int_new:N \l__ulsbs_music_alteration_int
-\int_new:N \l__ulsbs_music_source_letter_int
-\int_new:N \l__ulsbs_music_source_pitch_int
-\int_new:N \l__ulsbs_music_target_letter_int
-\int_new:N \l__ulsbs_music_target_pitch_int
-\clist_new:N \l__ulsbs_music_scale_clist
+\int_new:N \l__ulsbs_music_exact_int
+\int_new:N \l__ulsbs_music_source_int
+\int_new:N \l__ulsbs_music_target_int
+\int_new:N \l__ulsbs_music_delta_int
+\int_new:N \l__ulsbs_music_preference_int
 \bool_new:N \l__ulsbs_music_key_bool
+\bool_new:N \l__ulsbs_music_keep_exact_bool
 \quark_new:N \q__ulsbs_music_end
 
 % Song-begin hook: repeat nesting/continuations cannot leak into the next song.
@@ -151,51 +148,45 @@
 
 % The cached key describes the effective destination. Reverse the full
 % noninteractive offset; layers start from effective notation instead.
-% Prepare local source/target tonic and scale tables only when key-aware spelling
-% is enabled and a parsed key exists. Missing keys retain accidental preference.
+% Prepare one exact interval for the token stream. Keyless spelling knows only
+% the semitone offset and retains the ambient accidental preference.
 \cs_new_protected:Npn \__ulsbs_music_prepare:
   {\bool_set_false:N \l__ulsbs_music_key_bool
+   \int_set:Nn \l__ulsbs_music_preference_int {\bool_if:NTF \l__ulsbs_music_sharps_bool {1}{-1}}
    \ifulsbs@keytranspose
-    \tl_if_empty:NF \g__ulsbs_pdf_transpose_key_tl
+    \__ulsbs_pdf_key_load:
+    \bool_if:NT \l__ulsbs_pdf_key_available_bool
      {\bool_set_true:N \l__ulsbs_music_key_bool
-      \exp_after:wN \__ulsbs_pdf_key_use:nnn \g__ulsbs_pdf_transpose_key_tl
-      \int_if_zero:nTF {\l__ulsbs_pdf_key_minor_int}
-       {\clist_set_eq:NN \l__ulsbs_music_scale_clist \c__ulsbs_pdf_natural_clist}
-       {\clist_set_eq:NN \l__ulsbs_music_scale_clist \c__ulsbs_pdf_minor_clist}
-      \int_set_eq:NN \l__ulsbs_music_source_letter_int \l__ulsbs_pdf_key_letter_int
-      \int_set_eq:NN \l__ulsbs_music_source_pitch_int \l__ulsbs_pdf_key_pitch_int
-      \int_set_eq:NN \l__ulsbs_music_target_letter_int \l__ulsbs_pdf_key_letter_int
-      \int_set_eq:NN \l__ulsbs_music_target_pitch_int \l__ulsbs_pdf_key_pitch_int
-      \int_if_zero:nTF {\l__ulsbs_music_layer_int}
-       {\int_set:Nn \l__ulsbs_music_source_pitch_int
-         {\int_mod:nn {1200+\l__ulsbs_pdf_key_pitch_int-\l__ulsbs_music_transpose_int}{12}}
-         \__ulsbs_music_tonic:nN {\l__ulsbs_music_source_pitch_int}
-           \l__ulsbs_music_source_letter_int
-         \tl_if_empty:NF \l__ulsbs_music_override_source_key_tl
-           {\exp_after:wN \__ulsbs_music_source_spelling:nnn \l__ulsbs_music_override_source_key_tl}
-         \__ulsbs_music_tonic:nN {\l__ulsbs_music_target_pitch_int}\l_tmpa_int}
-       {\int_set:Nn \l__ulsbs_music_target_pitch_int
-         {\int_mod:nn {\l__ulsbs_pdf_key_pitch_int+\l__ulsbs_music_layer_int}{12}}
-        \__ulsbs_music_tonic:nN {\l__ulsbs_music_target_pitch_int}
-          \l__ulsbs_music_target_letter_int}}
+      \bool_if:nTF {\int_compare_p:n {\l__ulsbs_music_layer_int=0}
+        || \int_compare_p:n {\l__ulsbs_music_transpose_int=0}}
+       {\int_set_eq:NN \l__ulsbs_music_target_int \l__ulsbs_pitch_tonic_int
+        \int_set:Nn \l__ulsbs_music_source_int
+          {\__ulsbs_pitch_target:nnn {\l__ulsbs_pitch_tonic_int}{\l__ulsbs_pitch_adjustment_int}
+            {-\l__ulsbs_music_transpose_int}}
+        \tl_if_empty:NF \l__ulsbs_music_override_source_key_tl
+          {\exp_after:wN \__ulsbs_music_source_spelling:nnnn \l__ulsbs_music_override_source_key_tl}}
+       {\int_set_eq:NN \l__ulsbs_music_source_int \l__ulsbs_pitch_tonic_int
+        \int_set:Nn \l__ulsbs_music_target_int
+          {\__ulsbs_pitch_target:nnn {\l__ulsbs_pitch_tonic_int}{\l__ulsbs_pitch_adjustment_int}
+            {\l__ulsbs_music_layer_int}}}
+      \int_set:Nn \l__ulsbs_music_delta_int {\l__ulsbs_music_target_int-\l__ulsbs_music_source_int}
+      \int_set:Nn \l__ulsbs_music_preference_int {\l__ulsbs_music_target_int+\l__ulsbs_pitch_adjustment_int}
+      % Major/minor historically used the conventional destination's direction
+      % even when its explicit spelling was enharmonic.
+      \int_case:nn \l__ulsbs_pitch_adjustment_int
+        {{0}{\__ulsbs_music_conventional_preference:}{-3}{\__ulsbs_music_conventional_preference:}}}
    \fi}
+
+\cs_new_protected:Npn \__ulsbs_music_conventional_preference:
+  {\int_set:Nn \l__ulsbs_music_preference_int
+    {\__ulsbs_pitch_canonical:nn {\__ulsbs_pitch_pc:n {\l__ulsbs_music_target_int}}
+      {\l__ulsbs_pitch_adjustment_int}+\l__ulsbs_pitch_adjustment_int}}
 
 % Prefer the known authored spelling when the inferred raw tonic still has its
 % pitch class. In particular, enharmonic-only overrides must start from it.
-\cs_new_protected:Npn \__ulsbs_music_source_spelling:nnn #1#2#3
-  {\int_compare:nNnT {\l__ulsbs_music_source_pitch_int}={#2}
-    {\int_set:Nn \l__ulsbs_music_source_letter_int {#1}}}
-
-% #1 is pitch class 0..11; write canonical tonic letter index to integer #2 and
-% choose the major/minor conventional accidental preference as a side effect.
-\cs_new_protected:Npn \__ulsbs_music_tonic:nN #1#2
-  {\int_if_zero:nTF {\l__ulsbs_pdf_key_minor_int}
-    {\int_set:Nn #2 {\clist_item:nn {0,1,1,2,2,3,3,4,5,5,6,6}{#1+1}}
-     \bool_set:Nn \l__ulsbs_music_sharps_bool
-       {\int_compare_p:n {\clist_item:nn {0,1,0,1,0,1,0,0,1,0,1,0}{#1+1}=0}}}
-    {\int_set:Nn #2 {\clist_item:nn {0,0,1,1,2,3,3,4,4,5,6,6}{#1+1}}
-     \bool_set:Nn \l__ulsbs_music_sharps_bool
-       {\int_compare_p:n {\clist_item:nn {1,0,1,0,0,1,0,1,0,0,1,0}{#1+1}=0}}}}
+\cs_new_protected:Npn \__ulsbs_music_source_spelling:nnnn #1#2#3#4
+  {\int_compare:nNnT {\__ulsbs_pitch_pc:n {\l__ulsbs_music_source_int}}={\__ulsbs_pitch_pc:n {#1}}
+    {\int_set:Nn \l__ulsbs_music_source_int {#1}}}
 
 % #1 is token source, #2 an output tl variable. Walk actual TeX tokens, preserving
 % spaces and copying brace groups opaquely (no recursive transposition within
@@ -216,6 +207,7 @@
   {\group_begin:
    \int_set:Nn \l__ulsbs_music_layer_int {#1}
    \int_set:Nn \l__ulsbs_music_transpose_int {#1}
+   \bool_set_false:N \l__ulsbs_music_keep_exact_bool
    \__ulsbs_music_transpose:nN {#2}\l__ulsbs_music_effective_tl
    \exp_args:NNNV \group_end: \tl_set:Nn #3 \l__ulsbs_music_effective_tl}
 
@@ -239,9 +231,11 @@
 % #1 is one unexpanded token. notrans owns the next argument, which must bypass
 % pitch recognition as a unit rather than leaving its content in this scan.
 \cs_new_protected:Npn \__ulsbs_music_token:N #1
-  {\token_if_eq_meaning:NNTF #1\notrans
-    {\__ulsbs_music_commit:\__ulsbs_music_literal_argument:Nn #1}
-    {\__ulsbs_music_token_regular:N #1}}
+  {\token_if_eq_meaning:NNTF #1\__ulsbs_music_exact:nn
+    {\__ulsbs_music_commit:\__ulsbs_music_scan_exact:nn}
+    {\token_if_eq_meaning:NNTF #1\notrans
+      {\__ulsbs_music_commit:\__ulsbs_music_literal_argument:Nn #1}
+      {\__ulsbs_music_token_regular:N #1}}}
 
 % #1 is notrans, #2 its next argument; preserve both without evaluation, then
 % resume the outer stream. This also braces an originally unbraced argument.
@@ -280,60 +274,38 @@
       {\int_compare:nNnTF {#1}={1}{\exp_not:N \shrp}{\exp_not:N \flt}}}
     {\int_set:Nn \l__ulsbs_music_accidental_int {#1}\__ulsbs_music_commit:}}
 
-% Convert a pending letter/accidental to pitch, then append protected glyphs.
-% Zero offsets keep source spelling unless an override changes tonic spelling.
+% Translate on the signed line of fifths. The keyless path can only shift
+% pitch class; at zero offset it leaves the author's spelling alone.
 \cs_new_protected:Npn \__ulsbs_music_commit:
   {\tl_if_empty:NF \l__ulsbs_music_pending_tl
-    {\int_set:Nn \l__ulsbs_music_letter_int
-      {\str_case:Vn \l__ulsbs_music_pending_tl {{C}{0}{D}{1}{E}{2}{F}{3}{G}{4}{A}{5}{B}{6}}}
-     \int_set:Nn \l__ulsbs_music_pitch_int
-      {\int_mod:nn {1200+\clist_item:Nn \c__ulsbs_pdf_natural_clist
-        {\l__ulsbs_music_letter_int+1}+\l__ulsbs_music_accidental_int
-        +\l__ulsbs_music_transpose_int}{12}}
-     \int_if_zero:nTF {\l__ulsbs_music_transpose_int}
-      {\bool_if:NT \l__ulsbs_music_key_bool
-        {\tl_if_empty:NF \l__ulsbs_music_override_source_key_tl
-          {\int_compare:nNnF {\l__ulsbs_music_source_letter_int}={\l__ulsbs_music_target_letter_int}
-            {\__ulsbs_music_spell_key:}}}}
-      {\bool_if:NTF \l__ulsbs_music_key_bool
-        {\__ulsbs_music_spell_key:}{\__ulsbs_music_spell_pitch:}}
-     \tl_put_right:Nx \l__ulsbs_music_result_tl
-      {\clist_item:Nn \c__ulsbs_pdf_letters_clist {\l__ulsbs_music_letter_int+1}
-       \int_case:nn {\l__ulsbs_music_accidental_int}
-        {{-1}{\exp_not:N \flt}{1}{\exp_not:N \shrp}}}
+    {\int_set:Nn \l__ulsbs_music_exact_int
+       {\__ulsbs_pitch_letter_fifths:n {\l__ulsbs_music_pending_tl}+7*\l__ulsbs_music_accidental_int}
+     \__ulsbs_music_shift_exact:
      \tl_clear:N \l__ulsbs_music_pending_tl}}
 
-% Preserve source scale degree and signed chromatic alteration in the target
-% major/natural-minor scale. Fall back to pitch spelling rather than generating
-% double accidentals; this mutates the pending letter/accidental scratch values.
-\cs_new_protected:Npn \__ulsbs_music_spell_key:
-  {\int_set:Nn \l__ulsbs_music_degree_int
-    {\int_mod:nn {7+\l__ulsbs_music_letter_int-\l__ulsbs_music_source_letter_int}{7}}
-   \int_set:Nn \l__ulsbs_music_alteration_int
-    {\int_mod:nn {30+\clist_item:Nn \c__ulsbs_pdf_natural_clist
-      {\l__ulsbs_music_letter_int+1}+\l__ulsbs_music_accidental_int
-      -\l__ulsbs_music_source_pitch_int-\clist_item:Nn \l__ulsbs_music_scale_clist
-      {\l__ulsbs_music_degree_int+1}}{12}-6}
-   \int_set:Nn \l__ulsbs_music_letter_int
-    {\int_mod:nn {\l__ulsbs_music_target_letter_int+\l__ulsbs_music_degree_int}{7}}
-   \int_set:Nn \l__ulsbs_music_accidental_int
-    {\int_mod:nn {30+\l__ulsbs_music_target_pitch_int
-      +\clist_item:Nn \l__ulsbs_music_scale_clist {\l__ulsbs_music_degree_int+1}
-      +\l__ulsbs_music_alteration_int-\clist_item:Nn \c__ulsbs_pdf_natural_clist
-      {\l__ulsbs_music_letter_int+1}}{12}-6}
-   \int_compare:nNnT {\int_abs:n {\l__ulsbs_music_accidental_int}}>{1}
-     {\__ulsbs_music_spell_pitch:}}
+\cs_new_protected:Npn \__ulsbs_music_shift_exact:
+  {\bool_if:NTF \l__ulsbs_music_key_bool
+    {\int_add:Nn \l__ulsbs_music_exact_int {\l__ulsbs_music_delta_int}}
+    {\int_if_zero:nF {\l__ulsbs_music_transpose_int}
+      {\int_set:Nn \l__ulsbs_music_exact_int
+        {\__ulsbs_pitch_simple:nn {\__ulsbs_pitch_pc:n {\l__ulsbs_music_exact_int}
+           +\l__ulsbs_music_transpose_int}{\l__ulsbs_music_preference_int}}}}
+   \int_compare:nNnTF {\int_abs:n {\__ulsbs_pitch_accidental:n {\l__ulsbs_music_exact_int}}}>{1}
+    {\bool_if:NTF \l__ulsbs_music_keep_exact_bool
+      {\tl_put_right:Nx \l__ulsbs_music_result_tl {\exp_not:N \__ulsbs_music_exact:nn
+        {\int_use:N \l__ulsbs_music_exact_int}{\int_use:N \l__ulsbs_music_preference_int}}}
+      {\tl_put_right:Nx \l__ulsbs_music_result_tl
+        {\__ulsbs_pitch_tex:n {\__ulsbs_pitch_printable:nn {\l__ulsbs_music_exact_int}
+          {\l__ulsbs_music_preference_int}}}}}
+    {\tl_put_right:Nx \l__ulsbs_music_result_tl {\__ulsbs_pitch_tex:n {\l__ulsbs_music_exact_int}}}}
 
-% Keyless/enharmonic fallback uses the current sharp/flat preference tables.
-\cs_new_protected:Npn \__ulsbs_music_spell_pitch:
-  {\bool_if:NTF \l__ulsbs_music_sharps_bool
-    {\int_set:Nn \l__ulsbs_music_letter_int
-      {\clist_item:nn {0,0,1,1,2,3,3,4,4,5,5,6}{\l__ulsbs_music_pitch_int+1}}}
-    {\int_set:Nn \l__ulsbs_music_letter_int
-      {\clist_item:nn {0,1,1,2,2,3,4,4,5,5,6,6}{\l__ulsbs_music_pitch_int+1}}}
-   \int_set:Nn \l__ulsbs_music_accidental_int
-    {\l__ulsbs_music_pitch_int-\clist_item:Nn \c__ulsbs_pdf_natural_clist
-      {\l__ulsbs_music_letter_int+1}}}
+% Only unprintable baseline pitches need this internal token. t00 prints it
+% with the captured preference; alternatives consume its fifths, not its glyphs.
+\cs_new_protected:Npn \__ulsbs_music_exact:nn #1#2
+  {\use:e {\__ulsbs_pitch_tex:n {\__ulsbs_pitch_printable:nn {#1}{#2}}}}
+\cs_new_protected:Npn \__ulsbs_music_scan_exact:nn #1#2
+  {\int_set:Nn \l__ulsbs_music_exact_int {#1}
+   \__ulsbs_music_shift_exact: \__ulsbs_music_scan:}
 
 % #1 is ready-to-print musical tokens; lowercase is a melody typography choice,
 % not a pitch transform and must not inherit another transposition pass.
@@ -533,11 +505,18 @@
        {\tl_if_eq:nnTF {#1}{B\shrp}{\__ulsbs_music_fit_accidental:nnn {b}{-.105em}{\shrp}}
          {\tl_if_eq:nnTF {#1}{G\flt}{\__ulsbs_music_fit_accidental:nnn {g}{.085em}{\flt}}
            {\tl_if_eq:nnTF {#1}{G\shrp}{\__ulsbs_music_fit_accidental:nnn {g}{.085em}{\shrp}}
-             {\__ulsbs_music_print:n {#1}}}}}}
+        {\__ulsbs_music_print:n {#1}}}}}}
      {\__ulsbs_music_print:n {#1}}}
 
 % Pure visual renderer for pitch tokens #1; circle/tag geometry stays shared.
 \cs_new_protected:Npn \__ulsbs_music_circle:n #1
+  {\tl_if_head_eq_meaning:nNTF {#1}\__ulsbs_music_exact:nn
+    {\__ulsbs_music_circle_exact:w #1}
+    {\__ulsbs_music_circle_print:n {#1}}}
+\cs_new_protected:Npn \__ulsbs_music_circle_exact:w \__ulsbs_music_exact:nn #1#2
+  {\exp_args:Ne \__ulsbs_music_circle_print:n
+    {\__ulsbs_pitch_tex:n {\__ulsbs_pitch_printable:nn {#1}{#2}}}}
+\cs_new_protected:Npn \__ulsbs_music_circle_print:n #1
   {\makebox[0pt][l]{\ulsbs@mntag}
    \group_begin:
    \dim_set:Nn \l__ulsbs_music_note_circle_shift_dim {\ulCircledCircleVerticalShift}
@@ -572,7 +551,8 @@
      \tex_attribute:D\c__ulsbs_music_high_raise_attribute_int=\number\dimexpr\ulMelodyHighHeightFactor ex\relax\relax
      \raisebox{\l__ulsbs_music_note_raise_dim}{\ulsbs@mnsymbolstyle
       \str_if_eq:nnTF {#2}{/}{\__ulsbs_music_circle:n {/}}
-       {\__ulsbs_music_transpose:nN {#2}\l__ulsbs_music_effective_tl
+        {\ifulsbs@pdfsong\bool_set_true:N \l__ulsbs_music_keep_exact_bool\fi
+         \__ulsbs_music_transpose:nN {#2}\l__ulsbs_music_effective_tl
         \exp_args:NV \__ulsbs_music_visual:nn \l__ulsbs_music_effective_tl
           {\__ulsbs_music_circle:n}}}
     \group_end:

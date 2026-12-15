@@ -226,7 +226,7 @@ class StagedScoreTests(unittest.TestCase):
                         self.assertEqual(score.boundaries, captured if stem == "two" else ())
                         self.assertEqual(score.capture_boundaries, stem == "two")
                         self.assertEqual(dimensions, ((100, 50),) * len(score.graphics))
-                        self.assertEqual(target, {"letter": 1 if offset == 1 else 4, "pitch": offset})
+                        self.assertEqual(target, {"letter": 1 if offset == 1 else 4, "pitch": offset, "minor": 0})
                         graphic = f"{stem}-alt-{signed}"
                         reason = f"rejected {signed}" if offset == 7 or (stem == "two" and signed != 13) else None
                         return None if reason else graphic, reason, graphic + ".log"
@@ -342,7 +342,7 @@ class StagedScoreTests(unittest.TestCase):
                                 for outcome in record["offsets"]))
         invalid, mode_change, unsupported = json.loads(batch.results_path.read_bytes())["scores"]
         for record, reason in ((invalid, "invalid source or target key metadata"),
-                               (mode_change, "changing between major and minor is unsupported"),
+                               (mode_change, "changing arithmetic mode is unsupported"),
                                (unsupported, custom)):
             outcome, = record["offsets"]
             self.assertEqual((outcome["attempts"], outcome["status"], outcome["reason"]), ([], "fallback", reason))

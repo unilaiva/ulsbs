@@ -1,0 +1,111 @@
+% SPDX-FileCopyrightText: 2016-2026 Lari Natri <lari.natri@iki.fi>
+% SPDX-License-Identifier: GPL-3.0-or-later
+% Signed fifths for spelled pitches and keys. No rendering or song state.
+\ProvidesFile{ulsbs-pitch.code.tex}[ULSBS pitch and key arithmetic]
+\ExplSyntaxOn
+\clist_const:Nn \c__ulsbs_pitch_natural_clist {0,2,4,-1,1,3,5}
+\clist_const:Nn \c__ulsbs_pitch_letters_clist {C,D,E,F,G,A,B}
+\prop_new:N \c__ulsbs_pitch_declarations_prop
+\prop_new:N \c__ulsbs_pitch_adjustments_prop
+\cs_new_protected:Npn \__ulsbs_pitch_mode:nnn #1#2#3
+  {\prop_put:Nnn \c__ulsbs_pitch_declarations_prop {#1}{#2}
+   \prop_put:Nnn \c__ulsbs_pitch_adjustments_prop {#1}{#3}}
+\__ulsbs_pitch_mode:nnn {}{major}{0}
+\__ulsbs_pitch_mode:nnn {ion}{ionian}{0}
+\__ulsbs_pitch_mode:nnn {dor}{dorian}{-2}
+\__ulsbs_pitch_mode:nnn {phr}{phrygian}{-4}
+\__ulsbs_pitch_mode:nnn {lyd}{lydian}{1}
+\__ulsbs_pitch_mode:nnn {mix}{mixolydian}{-1}
+\__ulsbs_pitch_mode:nnn {m}{minor}{-3}
+\__ulsbs_pitch_mode:nnn {ael}{aeolian}{-3}
+\__ulsbs_pitch_mode:nnn {loc}{locrian}{-5}
+\cs_new:Npn \__ulsbs_pitch_declared:n #1
+  {\exp_args:NNe \prop_item:Nn \c__ulsbs_pitch_declarations_prop {#1}}
+
+% All indices are zero-based; remainder is Euclidean even for negative fifths.
+\cs_new:Npn \__ulsbs_pitch_mod:nn #1#2
+  {\int_mod:nn {\int_mod:nn {#1}{#2}+#2}{#2}}
+\cs_new:Npn \__ulsbs_pitch_letter:n #1 {\__ulsbs_pitch_mod:nn {4*(#1)}{7}}
+\cs_new:Npn \__ulsbs_pitch_pc:n #1 {\__ulsbs_pitch_mod:nn {7*(#1)}{12}}
+\cs_new:Npn \__ulsbs_pitch_natural:n #1
+  {\clist_item:Nn \c__ulsbs_pitch_natural_clist {#1+1}}
+\int_step_inline:nn {7}
+  {\cs_new:cpx {c__ulsbs_pitch_\clist_item:Nn \c__ulsbs_pitch_letters_clist {#1}_fifths}
+    {\__ulsbs_pitch_natural:n {#1-1}}}
+\cs_new:Npn \__ulsbs_pitch_letter_fifths:n #1 {\use:c {c__ulsbs_pitch_#1_fifths}}
+\cs_new:Npn \__ulsbs_pitch_accidental:n #1
+  {\int_eval:n {(#1-\__ulsbs_pitch_natural:n {\__ulsbs_pitch_letter:n {#1}})/7}}
+\cs_new:Npn \__ulsbs_pitch_sign:n #1
+  {\str_if_eq:eeTF {#1}{\c_hash_str}{1}
+    {\str_if_eq:eeTF {#1}{\c_backslash_str shrp}{1}{-1}}}
+
+% Normalize the signature, not the tonic. An explicit spelling never wraps.
+\cs_new:Npn \__ulsbs_pitch_canonical:nn #1#2
+  {\int_eval:n {\__ulsbs_pitch_mod:nn {7*(#1)+#2+5}{12}-5-#2}}
+\cs_new:Npn \__ulsbs_pitch_target:nnn #1#2#3
+  {\int_if_zero:nTF {\__ulsbs_pitch_mod:nn {#3}{12}}{\int_eval:n {#1}}
+    {\__ulsbs_pitch_canonical:nn {\__ulsbs_pitch_pc:n {#1}+#3}{#2}}}
+
+% Resolve a pitch class to a natural if possible, otherwise use the requested
+% direction (#2: negative for flats, nonnegative for sharps).
+\cs_new:Npn \__ulsbs_pitch_simple:nn #1#2
+  {\exp_args:Ne \__ulsbs_pitch_simple_aux:nn {\__ulsbs_pitch_canonical:nn {#1}{0}}{#2}}
+\cs_new:Npn \__ulsbs_pitch_simple_aux:nn #1#2
+  {\int_case:nnF {\__ulsbs_pitch_accidental:n {#1}}
+    {{0}{#1}
+     {-1}{\int_compare:nNnTF {#2}<{0}{#1}{\int_eval:n {#1+12}}}}
+    {\int_compare:nNnTF {#2}<{0}{\int_eval:n {#1-12}}{#1}}}
+\cs_new:Npn \__ulsbs_pitch_printable:nn #1#2
+  {\int_compare:nNnTF {\int_abs:n {\__ulsbs_pitch_accidental:n {#1}}}>{1}
+    {\__ulsbs_pitch_simple:nn {\__ulsbs_pitch_pc:n {#1}}{#2}}{\int_eval:n {#1}}}
+
+% Spelling uses caller-supplied accidental tokens so PDF and metadata agree.
+\cs_new:Npn \__ulsbs_pitch_spelling:nnn #1#2#3
+  {\clist_item:Nn \c__ulsbs_pitch_letters_clist {\__ulsbs_pitch_letter:n {#1}+1}
+   \int_case:nn {\__ulsbs_pitch_accidental:n {#1}}{{-1}{#2}{1}{#3}}}
+\cs_new:Npn \__ulsbs_pitch_tex:n #1
+  {\__ulsbs_pitch_spelling:nnn {#1}{\exp_not:N \flt}{\exp_not:N \shrp}}
+\cs_new:Npn \__ulsbs_pitch_key_tex:nnn #1#2#3
+  {\int_if_zero:nF {#3}{\exp_not:N \textasciitilde}\__ulsbs_pitch_tex:n {#1}#2}
+\cs_new:Npn \__ulsbs_pitch_label:nnn #1#2#3
+  {\int_if_zero:nF {#3}{\char_generate:nn {126}{12}}
+   \__ulsbs_pitch_spelling:nnn {#1}{♭}{♯}#2}
+
+\tl_new:N \l__ulsbs_pitch_input_tl
+\seq_new:N \l__ulsbs_pitch_matches_seq
+\int_new:N \l__ulsbs_pitch_tonic_int
+\tl_new:N \l__ulsbs_pitch_suffix_tl
+\int_new:N \l__ulsbs_pitch_adjustment_int
+\int_new:N \l__ulsbs_pitch_uncertain_int
+\cs_generate_variant:Nn \regex_extract_once:nnNTF {nV}
+
+% Parse an entire key without expanding active characters or author macros.
+% The tuple retains the suffix even when two declarations share an adjustment.
+\prg_new_protected_conditional:Npnn \__ulsbs_pitch_parse:N #1 {TF}
+  {\tl_set:Nx \l__ulsbs_pitch_input_tl {\tl_to_str:V #1}
+   \regex_replace_all:nnN {\{\}|\s+} {} \l__ulsbs_pitch_input_tl
+   \regex_extract_once:nVNTF
+     {\A(\\?\x{7E})?([A-G])(\#|\&|\\shrp|\\flt)?([a-z]*)\Z}
+     \l__ulsbs_pitch_input_tl \l__ulsbs_pitch_matches_seq
+     {\tl_set:Nx \l__ulsbs_pitch_suffix_tl {\seq_item:Nn \l__ulsbs_pitch_matches_seq {5}}
+      \prop_get:NVNTF \c__ulsbs_pitch_adjustments_prop \l__ulsbs_pitch_suffix_tl \l__ulsbs_pitch_input_tl
+        {\int_set:Nn \l__ulsbs_pitch_adjustment_int {\l__ulsbs_pitch_input_tl}
+         \int_set:Nn \l__ulsbs_pitch_uncertain_int
+           {\exp_args:Ne \tl_if_empty:nTF {\seq_item:Nn \l__ulsbs_pitch_matches_seq {2}}{0}{1}}
+         \int_set:Nn \l__ulsbs_pitch_tonic_int
+           {\exp_args:Ne \__ulsbs_pitch_letter_fifths:n {\seq_item:Nn \l__ulsbs_pitch_matches_seq {3}}
+            +7*\exp_args:Ne \__ulsbs_pitch_parse_sign:n {\seq_item:Nn \l__ulsbs_pitch_matches_seq {4}}}
+         \prg_return_true:}
+        {\prg_return_false:}}
+     {\prg_return_false:}}
+\cs_new:Npn \__ulsbs_pitch_parse_sign:n #1 {\tl_if_empty:nTF {#1}{0}{\__ulsbs_pitch_sign:n {#1}}}
+
+\cs_new:Npn \__ulsbs_pitch_tuple:
+  {{\int_use:N \l__ulsbs_pitch_tonic_int}{\l__ulsbs_pitch_suffix_tl}
+   {\int_use:N \l__ulsbs_pitch_adjustment_int}{\int_use:N \l__ulsbs_pitch_uncertain_int}}
+\cs_new_protected:Npn \__ulsbs_pitch_use:nnnn #1#2#3#4
+  {\int_set:Nn \l__ulsbs_pitch_tonic_int {#1}
+   \tl_set:Nn \l__ulsbs_pitch_suffix_tl {#2}
+   \int_set:Nn \l__ulsbs_pitch_adjustment_int {#3}
+   \int_set:Nn \l__ulsbs_pitch_uncertain_int {#4}}
+\ExplSyntaxOff

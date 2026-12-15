@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Support modal song keys and optional uncertainty markers such as `~Am`.
+  Ordinary transposition, selection overrides, and MULTIKEY editions preserve
+  spelled intervals and authored key designations. Generated score alternatives
+  respell double accidentals at the same pitch without changing authored scores.
+- Export optional structured `key_info` in ordinary and MULTIKEY JSON, and
+  exact tonic spellings for each published MULTIKEY offset. Existing key
+  options, labels, and layer identifiers are retained.
 - Keep MULTIKEY chord names at full size by default. To restore the previous
   shrinking behavior, set `multikey-min-chordname-scale = 0.85`.
 - Use `\ulMusicLayoutDiagnostics{true}` to explain annotation lifts and increased
@@ -20,7 +27,8 @@
 - In VS Code, keep New Songbook creation inside the selected workspace folder
   and apply exclusion globs consistently to discovery and editing features.
   See the [extension changelog](editor-support/vscode-extension/ulsbs-tex-tools/CHANGELOG.md#unreleased).
-- Preserve sharps and flats from Dutch and English LilyPond keys in `ulsbs-ly2tex`.
+- Preserve sharps, flats, and modal key declarations from Dutch and English
+  LilyPond input in `ulsbs-ly2tex`.
   Warn and omit unsupported keys, and escape literal song titles and composers
   so characters such as `&` and `%` survive TeX rendering.
 - Keep later verses, translations and audio links in metadata exports when a

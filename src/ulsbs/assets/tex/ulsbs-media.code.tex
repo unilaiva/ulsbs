@@ -48,9 +48,14 @@
       {\directlua{if~ulsbs_selection_scores~then~ulsbs_selection_scores.finish_selection()~end}}
   }
 
-% {source letter}{source pitch}{mode}{target letter}{target pitch}.
+% Encode a resolved tonic with its declaration and signature for Lua requests.
+\cs_new:Npn \__ulsbs_score_key_lua:nnn #1#2#3
+  {\c_left_brace_str tonic_fifths=\int_eval:n {#1},
+   declared_mode="\__ulsbs_pitch_declared:n {#2}",
+   signature_fifths=\int_eval:n {#1+#3}\c_right_brace_str}
+% Four braced fields per key: fifths, suffix, adjustment, uncertainty.
 % Called only for generated system graphics of a selected, rekeyed song.
-\cs_new_protected:Npn \__ulsbs_score_selection:nnnnn #1#2#3#4#5
+\cs_new_protected:Npn \__ulsbs_score_selection:nnnnnnnn #1#2#3#4#5#6#7#8
   {
     \ifnum\draftmode>0\relax
       \directlua{
@@ -60,24 +65,24 @@
           "\luaescapestring{\l__ulsbs_score_systems_file_tl}",
           "\luaescapestring{\l__ulsbs_score_graphic_file_tl}",
           "\luaescapestring{\ulSongId}","\luaescapestring{\tl_to_str:V\ulSongTitle}",
-          {letter=#1,pitch=#2,minor=#3},{letter=#4,pitch=#5,minor=#3})}
+           \__ulsbs_score_key_lua:nnn {#1}{#2}{#3},
+           \__ulsbs_score_key_lua:nnn {#5}{#6}{#7})}
     \else
-      \cs_if_exist:cT {ULSelectionScore:#1-#2-#3-#4-#5:\l__ulsbs_score_graphic_file_tl}
+      \cs_if_exist:cT {ULSelectionScore:#1-\__ulsbs_pitch_declared:n {#2}-#5:\l__ulsbs_score_graphic_file_tl}
         {\tl_set:Nx \l__ulsbs_score_graphic_file_tl
-          {\use:c {ULSelectionScore:#1-#2-#3-#4-#5:\l__ulsbs_score_graphic_file_tl}}}
+          {\use:c {ULSelectionScore:#1-\__ulsbs_pitch_declared:n {#2}-#5:\l__ulsbs_score_graphic_file_tl}}}
     \fi
   }
 
-\cs_new:Npn \__ulsbs_score_tonic:nnn #1#2#3 {{#1}{#2}}
 \cs_new_protected:Npn \__ulsbs_score_selection:N #1
   {\cs_if_exist:NT \ulsbsCompilerSelectionScores
     {\bool_if:nT {\g__ulsbs_song_active_bool && \l__ulsbs_song_selected_bool}
       {\legacy_if:nT {ulShowLilypond}
         {\tl_if_empty:NF \l__ulsbs_music_override_source_key_tl
-          {\tl_set:Nx \l__ulsbs_score_graphic_file_tl {#1}
-           \exp_last_unbraced:Ne \__ulsbs_score_selection:nnnnn
-             {\l__ulsbs_music_override_source_key_tl
-              \exp_after:wN \__ulsbs_score_tonic:nnn \g__ulsbs_pdf_transpose_key_tl}}}}}}
+           {\tl_if_empty:NF \g__ulsbs_pdf_transpose_key_tl
+             {\tl_set:Nx \l__ulsbs_score_graphic_file_tl {#1}
+              \exp_last_unbraced:Ne \__ulsbs_score_selection:nnnnnnnn
+                {\l__ulsbs_music_override_source_key_tl \g__ulsbs_pdf_transpose_key_tl}}}}}}}
 
 \NewDocumentCommand \__ulsbs_score_includegraphics {s o o m}
   {\group_begin:

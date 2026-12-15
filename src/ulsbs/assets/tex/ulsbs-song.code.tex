@@ -420,9 +420,14 @@
          {\tl_if_empty:NF \l__ulsbs_song_id_tl
            {\savepos\hypertarget{songid:\l__ulsbs_song_id_tl}{}
             \protected@write\ulsbs@idtopagefile{}
-              {ID-NR-PAGE-Y|\l__ulsbs_song_id_tl|\theulSongNumber|\thepage|\noexpand\the\noexpand\lastypos}}}}
+               {ID-NR-PAGE-Y|\l__ulsbs_song_id_tl|\theulSongNumber|\thepage|\noexpand\the\noexpand\lastypos}
+             \__ulsbs_song_write_effective_key:nn {\l__ulsbs_song_id_tl}{\__ulsbs_pdf_effective_key_label:}}}}
     \UseHook{ulsbs/song/anchor}
   }
+
+% A companion record leaves legacy location readers and position markers intact.
+\cs_new_protected:Npn \__ulsbs_song_write_effective_key:nn #1#2
+  {\protected@write\ulsbs@idtopagefile{}{\c_hash_str\space ID-KEY|#1|#2}}
 
 % Freeze source metadata, leaving the number and navigation target for output.
 \cs_new_protected:Npn \__ulsbs_song_selection_capture_metadata:
@@ -434,21 +439,23 @@
         {\protect\hspace{0.15em}\protect\scriptsize
           \protect\textsuperscript{\protect\rmfamily\protect\tiny\ulPhaseList}}}
     \tl_set:Nx \l_tmpa_tl
-      {\exp_not:N \__ulsbs_song_selection_metadata:nnnn {\l__ulsbs_song_id_tl}
-       {\int_if_zero:nTF {\value{section}}{1}{2}}{\exp_not:V \l_tmpa_tl}{\exp_not:V \l_tmpb_tl}}
+       {\exp_not:N \__ulsbs_song_selection_metadata:nnnnn {\l__ulsbs_song_id_tl}
+        {\int_if_zero:nTF {\value{section}}{1}{2}}{\exp_not:V \l_tmpa_tl}{\exp_not:V \l_tmpb_tl}
+        {\__ulsbs_pdf_effective_key_label:}}
     \tl_gset_eq:NN \g__ulsbs_song_selection_metadata_tl \l_tmpa_tl
     \group_end:
   }
 
-% {ID}{outline level}{title}{TOC suffix}; run inside the replacement vbox.
-\cs_new_protected:Npn \__ulsbs_song_selection_metadata:nnnn #1#2#3#4
+% {ID}{outline level}{title}{TOC suffix}{effective key}; run in replacement vbox.
+\cs_new_protected:Npn \__ulsbs_song_selection_metadata:nnnnn #1#2#3#4#5
   {
     \tl_if_empty:nF {#1}
       {\savepos
         \prop_if_in:NnF \g__ulsbs_song_selection_output_ids_prop {#1}
           {\prop_gput:Nnn \g__ulsbs_song_selection_output_ids_prop {#1}{}\hypertarget{songid:#1}{}}
         \protected@write\ulsbs@idtopagefile{}
-        {ID-NR-PAGE-Y|#1|\theulSongNumber|\thepage|\noexpand\the\noexpand\lastypos}}
+         {ID-NR-PAGE-Y|#1|\theulSongNumber|\thepage|\noexpand\the\noexpand\lastypos}
+         \__ulsbs_song_write_effective_key:nn {#1}{#5}}
     \cs_set:Npn \ulSongTitle {#3}
     \ulSongTarget{#2}{\l__ulsbs_song_target_tl}
     % The package key changes bookmark depth globally; this suppression is local.

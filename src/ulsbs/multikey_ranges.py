@@ -42,6 +42,7 @@ import pikepdf
 
 from .constants import MULTIKEY_INDEX_MAX_BYTES, MULTIKEY_MIN_QPDF_VERSION
 from .editions import OrdinaryPaths, RangeFamily
+from .pitch_metadata import valid_key_info
 from .toolchain import qpdf_version
 from .util import run_cmd
 
@@ -70,9 +71,11 @@ def _number(value):
         return False
 
 
-def _keys(value, keys, label):
-    """Require a dictionary with exactly the space-separated field names."""
-    _require(isinstance(value, dict) and set(value) == set(keys.split()), f"Invalid {label} fields")
+def _keys(value, keys, label, *, optional=""):
+    """Require a closed dictionary with the given required and optional names."""
+    required = set(keys.split())
+    _require(isinstance(value, dict) and required <= value.keys() <= required | set(optional.split()),
+             f"Invalid {label} fields")
 
 
 def _basename(name):
@@ -120,7 +123,8 @@ def _manifest(manifest, count, geometry):
     occurrences, prefixes = Counter(), set()
     for song in info["songs"]:
         _keys(song, "song_id occurrence has_transposable_content original_key key_labels "
-              "layer_prefix layer_page_indices page_index anchor", "song")
+              "layer_prefix layer_page_indices page_index anchor", "song",
+              optional="key_info tonic_fifths_by_offset")
         _require(isinstance(song["song_id"], str) and bool(song["song_id"]), "Invalid song ID")
         _require(_integer(song["occurrence"])
                  and song["occurrence"] > occurrences[song["song_id"]], "Invalid occurrence")
@@ -134,8 +138,19 @@ def _manifest(manifest, count, geometry):
                  "Invalid original key")
         labels = song["key_labels"]
         _require(labels is None or (isinstance(labels, list) and len(labels) == 12
-                                   and all(isinstance(x, str) and x for x in labels)),
+                                    and all(isinstance(x, str) and x for x in labels)),
                  "Key labels must be null or twelve strings")
+        if "key_info" in song:
+            _require(labels is not None and bool(song["original_key"])
+                     and valid_key_info(song["key_info"]), "Invalid structured key_info")
+        if "tonic_fifths_by_offset" in song:
+            fifths = song["tonic_fifths_by_offset"]
+            key = song.get("key_info")
+            _require(key is not None and isinstance(fifths, list) and len(fifths) == 12
+                     and all(type(f) is int for f in fifths)
+                     and fifths[0] == key["tonic_fifths"]
+                     and all(7 * f % 12 == (key["tonic_pc"] + i) % 12 for i, f in enumerate(fifths)),
+                     "Invalid tonic_fifths_by_offset")
         page = song["page_index"]
         if page is None or song["anchor"] is None:
             _require(page is None and song["anchor"] is None, "Unpaired missing anchor/page")

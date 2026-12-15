@@ -184,7 +184,8 @@ author packages:
 | `ulsbs-verse.code.tex` | Verse modifiers, source newlines, numbering, indentation and lyric baselines |
 | `ulsbs-chords.code.tex` | Token scanning, lyric boxes, chord anchoring, memory/replay and alternate chords |
 | `ulsbs-music.code.tex`, `ulsbs-music.lua` | Source transposition, melody composition and retained physical-line annotation/bar/repeat geometry |
-| `ulsbs-pdf-layer-setup.code.tex` | Early PDF layer registries, occurrence/key metadata, safe chord splitting and shipout hooks |
+| `ulsbs-pitch.code.tex` | Key parsing, mode registry, signed fifths arithmetic, and printable pitch spelling |
+| `ulsbs-pdf-layer-setup.code.tex` | Early PDF layer registries, effective key cache, occurrence metadata, safe chord splitting and shipout hooks |
 | `ulsbs-multikey.code.tex`, `ulsbs-multikey.lua` | Effective-original/alternate visuals, key spelling, chord fitting, shipped-page tracking and multikey metadata |
 | `ulsbs-diagrams.code.tex` | Guitar diagrams and deferred chord-annotation insets |
 | `ulsbs-index.code.tex`, `ulsbs-index-records.lua` | Protected-token serialization, typed deferred page fields and record encoding |
@@ -2223,11 +2224,11 @@ the same displayed dimensions without weakening the alternative-scale threshold.
 
 The existing first LuaLaTeX draft pass writes `<job>.ulsbs-scores.json` through
 `ulsbs-score-layers.tex` and `ulsbs-score-layers.lua`. This private request
-manifest contains the runtime song occurrence, effective tonic/mode, and twelve
-structured target tonics obtained from the existing TeX spelling policy. There
-is no Python parser for raw song-key strings or dedicated request-collection pass.
-The effective-key policy currently supports major/minor keys; unsupported modal
-metadata remains original-only rather than being reinterpreted as another key.
+manifest contains the runtime song occurrence, effective spelled tonic and
+declaration, and twelve target tonics resolved by TeX. Score preparation does
+not reparse song-key strings or choose a new enharmonic spelling. Both the score
+layer and ordinary selection pipelines accept modal keys; missing or unsupported
+key metadata keeps the score original-only.
 Between draft and full
 passes, Python engraves supported alternatives and writes
 `<job>.ulsbs-score-variants.tex` plus `<job>.ulsbs-score-results.json` diagnostics.
@@ -2241,8 +2242,15 @@ The supported assemblies retain their named lyrics, fixed octave shifts, grouped
 staves, numeric engraving settings, and original layout. Additional unknown
 includes, arbitrary score expressions, and multiple explicit score blocks remain
 fallbacks. `\transpose` assignments are inserted before the tail or score
-assembly consumes the already-defined music variables. Structured `ly:make-pitch` operands avoid
-interpreting generated intervals under a source's custom note-name language.
+assembly consumes the already-defined music variables. Structured `ly:make-pitch`
+operands keep the exact letter interval and signed semitone distance without
+depending on the source's note-name language. `ulsbs-score-respell.ily` changes
+unprintable alterations on generated notes and chord pitches before engraving,
+including slash basses. It uses absolute pitch so B/C octave crossings and
+accidental cancellation remain correct. Local key changes are transposed, not
+replaced with the song signature. A target or local signature that needs double
+accidentals rejects the generated alternative with an explicit diagnostic;
+ULSBS neither rewrites the authored score nor silently changes the declared key.
 The shortest signed interval is tried first, then its opposite-octave equivalent
 on failure. For positive shortest intervals, a third candidate one octave above
 the preferred interval covers high/reentrant instrument tunings. Negative
@@ -2641,6 +2649,8 @@ The following illustrates the envelope; position values depend on layout:
       "occurrence": 1,
       "original_key": "Am",
       "key_labels": ["Am", "B♭m", "Bm", "Cm", "C♯m", "Dm", "D♯m", "Em", "Fm", "F♯m", "Gm", "G♯m"],
+      "key_info": {"declared_mode": "minor", "tonic_pc": 9, "tonic_fifths": 3, "signature_fifths": 0},
+      "tonic_fifths_by_offset": [3, -2, 5, 0, 7, 2, 9, 4, -1, 6, 1, 8],
       "layer_prefix": "ulsbs:transpose:v1:id:example-song",
       "page_index": 5,
       "layer_page_indices": [5, 6],
@@ -2657,6 +2667,17 @@ to Unicode accidentals and use exactly the target-key spelling policy of the
 notation renderer. Labels are `null` when the key cannot be interpreted; use
 "Original" and semitone-offset labels instead. Offsets are relative to each
 occurrence's effective original key, not a global key for that song ID.
+
+When present, `key_info` and `tonic_fifths_by_offset` describe these same resolved
+keys. Entry 0 is the effective spelling, not a canonical replacement. Entry `i`
+has pitch class `(tonic_pc + i) mod 12` and signature
+`signature_fifths + tonic_fifths_by_offset[i] - tonic_fifths_by_offset[0]`.
+Consumers need not reproduce the compiler's spelling policy. Older manifests
+without these optional fields remain valid; consumers can use display labels or
+offsets without structured metadata. Use the book, variant and occurrence
+identity for joins. Only a published layer reference, not a key label, implies
+selectable content. The private website is outside this repository; its readers
+must accept the optional fields before consuming the new data with a strict schema.
 
 `page_index` is zero-based physical PDF order, including covers and preliminary
 pages, independent of printed page counters. `anchor` is in native PDF user
@@ -2888,42 +2909,55 @@ into independently scaled typographic fragments.
 
 ### Key spelling
 
-Key-aware spelling is independent of layers: ordinary `\transpose` must use it
-even when `\ulPdfTranspositionLayers` is `false`. `key=` is always the effective
-destination key. Ordinary source transposition infers the source tonic by
-subtracting the active source offset, choosing its letter from the conventional
-tonic table. For `key={F}` and `\transpose{5}`, source C major is inferred:
-source F becomes B-flat and source G-sharp becomes C-sharp. For declared F and
-offset -2, inferred G-major F-natural is a lowered seventh and becomes E-flat.
+`ulsbs-pitch.code.tex` owns the spelling rules and loads before the layer setup,
+even for standalone LuaLaTeX with layers off. A resolved key carries a tonic
+on the signed line of fifths, the authored suffix, its mode's signature
+adjustment, and an uncertainty flag. Bare major and `ion` share adjustment 0;
+`m` and `ael` share -3. Dorian, Phrygian, Lydian, Mixolydian and Locrian use
+-2, -4, +1, -1 and -5. Aliases are equivalent for arithmetic, not for rendering
+or export. The optional prefix `~` (also `\~` in source) affects labels only.
+The Python metadata exporter shares these declarative definitions through
+tested constants in `pitch_metadata.py`. Lua and publication consume resolved
+keys instead of reimplementing transposition.
 
-For each note, preserve the diatonic degree relative to the source tonic and
-its signed chromatic alteration relative to the source scale. Apply that degree
-and alteration to the target scale. Chord roots, slash basses, and both melody
-sequences share the policy; chord qualities and extensions are retained. The
-prelude layer key is derived from the declared effective key, not raw source
-chords. Natural minor is the reference for minor keys, so raised degrees used
-in harmonic or melodic minor retain their alterations.
+The natural fifths for C through B are `[0, 2, 4, -1, 1, 3, 5]`; a sharp adds
+7 and a flat subtracts 7. A spelled pitch `f` has letter index `(4*f) mod 7`
+and pitch class `(7*f) mod 12`, using Euclidean remainder. For adjustment `a`,
+the signature is `f + a`. An automatic target with pitch class `p` chooses
+`f = ((7*p + a + 5) mod 12) - 5 - a`, normalizing the signature to -5 through
++6. This picks the simpler signature with a six-sharp tie break, not the
+closest tonic spelling. D Dorian up a semitone is E-flat Dorian; an explicit
+D-sharp Dorian override instead keeps its seven-sharp signature.
 
-Conventional major tonics by pitch class are C, D-flat, D, E-flat, E, F,
-F-sharp, G, A-flat, A, B-flat, B. Minor tonics are C minor, C-sharp minor,
-D minor, D-sharp minor, E minor, F minor, F-sharp minor, G minor, G-sharp minor,
-A minor, B-flat minor, B minor. These are spelling conventions, not claims that
-enharmonic alternatives are invalid. The effective key and offset alone cannot
-recover an author's original F-sharp-versus-G-flat source tonic choice.
+`key=` is the effective printed destination in ordinary `\transpose`. Reverse
+the active semitone offset in the same mode to infer the source tonic, using
+the known pre-override spelling if its pitch class matches. A semitone count
+cannot recover an unknown enharmonic choice. Explicit targets keep their tonic
+spelling and inherit the song's suffix; a nonempty target suffix must have the
+same adjustment. F-sharp to G-flat is a zero-semitone interval with **-12**
+fifths, never reduced modulo 12. The spelling shift for every pitch is
+`target_f - source_f`; signed semitones are retained where direction or octave
+matters. The declared mode does not quantize notes, even in mixed-scale songs.
 
-If degree preservation would require a double accidental, use a pitch-equivalent
-single-accidental enharmonic spelling. Missing keys use the current
-`\preferflats`/`\prefersharps` preference without guessing from the first chord.
-Unsupported or decorated keys use the same fallback and issue a song-context
-warning. Supported keys are an A--G tonic, an optional accidental, and optional
-`m`; supported accidentals are `#`, `&`, `\shrp`, and `\flt`. Lowercase `b` is
-not a flat alias.
+One interval applies to chord roots, slash basses, and both melody sequences.
+Groups, qualities, extensions, and rhythm are not transposed as pitches. The
+renderer preserves natural and single-accidental results, including E-sharp,
+B-sharp, F-flat and C-flat. For a double or larger accidental it uses a natural
+at the same pitch if possible, otherwise the destination signature direction
+(sharps at zero). Major/minor and their aliases retain the legacy conventional
+direction for explicit enharmonic destinations. With no supported key, music
+uses the scoped `\preferflats` or `\prefersharps` fallback and keeps authored
+spelling at zero offset. Unsupported nonempty keys warn; no key is inferred
+from chords, hints, or scores.
 
-Zero-offset notation is not respelled merely by enabling layers. Alternate
-evaluation must preserve ambient transposition and accidental preferences.
-Typography-only note conversion must not inherit a key-aware transformation
-and apply the interval a second time. Standalone `\altchords` retain their
-independent opt-in source-transposition policy, not the song-key policy.
+Only t00 determines geometry. Each alternative starts from the same exact
+effective notation; if that baseline needed visual simplification, a private
+pitch token carries the exact spelling across the layer splitter. The t00
+renderer simplifies it for print but other offsets transform the retained
+pitch, not the glyphs. Prelude alternatives resolve directly from the effective
+key and reserve the width of the longer modal or uncertain labels when overlap
+is disabled. Standalone `\altchords` retain their independent opt-in source
+transposition policy.
 
 ### Viewer compatibility
 
@@ -3032,6 +3066,22 @@ deduplicates occurrence IDs. Source numbers are literal counter estimates;
 matching `.ulsbs.psv` shipout facts override number and supply physical page
 and position. The JSON, plain-text and Markdown formats are independent of
 the internal source spans and shipout representation.
+
+Ordinary book JSON keeps the authored `options.key` and optionally adds
+`key_info` on each song occurrence. `declared_mode` is the author's designation
+(for instance `minor` for `Am`, `aeolian` for `Aael`), not an analysis of the
+notes in the song. `tonic_pc` counts semitones from C, `tonic_fifths` preserves
+the spelled tonic, and `signature_fifths` is its nominal diatonic signature.
+Recording keys are independent. Source-only extraction describes the literal
+declaration; unparseable or missing keys omit `key_info`.
+
+Alongside the unchanged PSV location records, TeX ships `# ID-KEY` companion
+records with the effective key for the same occurrence. An empty value means
+no usable key. A matched compiled occurrence uses that resolved key and can
+carry an `effective_key` display label if it differs from `options.key`, e.g.
+after a selection override. Records without an unambiguous occurrence match
+retain the source declaration rather than borrowing a different occurrence's
+key. Older PSV readers skip the companion records as comments.
 
 ## Song-ID Editing
 

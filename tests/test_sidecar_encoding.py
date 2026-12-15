@@ -25,7 +25,7 @@ node = {id = function() return 0 end, subtype = function() return 0 end}
 tex = {jobname = "probe"}
 status = {total_pages = 0}
 local multikey = dofile(assert(kpse.find_file("ulsbs-multikey.lua", "tex")))
-local tonic = {letter = 0, pitch = 0, minor = 0}
+local tonic = {tonic_fifths = 0, declared_mode = "major", signature_fifths = 0}
 """
 
 

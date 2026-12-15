@@ -57,88 +57,49 @@
 \tl_new:N \l__ulsbs_pdf_output_tl
 \tl_new:N \l__ulsbs_pdf_original_tl
 \tl_new:N \g__ulsbs_pdf_transpose_key_tl
-\tl_new:N \l__ulsbs_pdf_key_tl
-\seq_new:N \l__ulsbs_pdf_key_seq
 \prop_new:N \g__ulsbs_pdf_occurrences_prop
 \prop_new:N \g__ulsbs_pdf_allocated_layers_prop
 \prop_new:N \g__ulsbs_pdf_layer_prefixes_prop
 \tl_new:N \l__ulsbs_pdf_source_id_tl
 \tl_new:N \l__ulsbs_pdf_original_key_tl
 \tl_new:N \l__ulsbs_pdf_labels_lua_tl
-\tl_new:N \l__ulsbs_pdf_label_tl
+\tl_new:N \l__ulsbs_pdf_fifths_lua_tl
+\tl_new:N \l__ulsbs_pdf_key_info_lua_tl
 \int_new:N \l__ulsbs_pdf_occurrence_int
 \cs_generate_variant:Nn \prop_gput:Nnn {NVx}
-\clist_const:Nn \c__ulsbs_pdf_letters_clist {C,D,E,F,G,A,B}
-\clist_const:Nn \c__ulsbs_pdf_natural_clist {0,2,4,5,7,9,11}
-\clist_const:Nn \c__ulsbs_pdf_minor_clist {0,2,3,5,7,8,10}
-\clist_new:N \l__ulsbs_pdf_scale_clist
-\int_new:N \l__ulsbs_pdf_key_letter_int
-\int_new:N \l__ulsbs_pdf_key_pitch_int
-\int_new:N \l__ulsbs_pdf_key_minor_int
-\int_new:N \l__ulsbs_pdf_target_letter_int
-\int_new:N \l__ulsbs_pdf_target_pitch_int
-\int_new:N \l__ulsbs_pdf_accidental_int
+\int_new:N \l__ulsbs_pdf_target_fifths_int
 \bool_new:N \l__ulsbs_pdf_key_available_bool
-
-\cs_generate_variant:Nn \regex_extract_once:nnNTF {nV}
-
-% Parse existing key= notation from tl #1 without expanding active accidentals
-% or glyph commands. On success, set the common tonic letter/pitch/mode scratch.
-\prg_new_protected_conditional:Npnn \__ulsbs_pdf_key_parse:N #1 {TF}
- {
-  \tl_set:Nx \l__ulsbs_pdf_key_tl {\tl_to_str:V #1}
-  \regex_replace_all:nnN {\{\}} {} \l__ulsbs_pdf_key_tl
-  \regex_replace_all:nnN {\s+} {} \l__ulsbs_pdf_key_tl
-  \tl_trim_spaces:N \l__ulsbs_pdf_key_tl
-  \regex_extract_once:nVNTF {\A([A-G])(\#|\&|\\shrp|\\flt)?(m?)\Z}
-    \l__ulsbs_pdf_key_tl \l__ulsbs_pdf_key_seq
-   {
-    \int_set:Nn \l__ulsbs_pdf_key_letter_int
-      {\str_case:en {\seq_item:Nn \l__ulsbs_pdf_key_seq {2}}
-        {{C}{0}{D}{1}{E}{2}{F}{3}{G}{4}{A}{5}{B}{6}}}
-    \tl_set:Nx \l__ulsbs_pdf_key_tl {\seq_item:Nn \l__ulsbs_pdf_key_seq {3}}
-    \regex_match:nVTF {\#|\\shrp} \l__ulsbs_pdf_key_tl
-      {\int_set:Nn \l__ulsbs_pdf_accidental_int {1}}
-      {\int_set:Nn \l__ulsbs_pdf_accidental_int
-        {\tl_if_empty:NTF \l__ulsbs_pdf_key_tl {0}{-1}}}
-    \int_set:Nn \l__ulsbs_pdf_key_pitch_int
-      {\int_mod:nn {12+
-        \clist_item:Nn \c__ulsbs_pdf_natural_clist {\l__ulsbs_pdf_key_letter_int+1}+
-        \l__ulsbs_pdf_accidental_int}{12}}
-    \int_set:Nn \l__ulsbs_pdf_key_minor_int
-      {\str_if_eq:eeTF {\seq_item:Nn \l__ulsbs_pdf_key_seq {4}}{m}{1}{0}}
-     \prg_return_true:
-    }
-    {\prg_return_false:}
- }
 
 % Cache the parsed effective key independently of source transpose and box groups.
 \cs_new_protected:Npn \__ulsbs_pdf_key_cache:
- {
-  \tl_gset:Nx \g__ulsbs_pdf_transpose_key_tl
-    {{\int_use:N \l__ulsbs_pdf_key_letter_int}
-     {\int_use:N \l__ulsbs_pdf_key_pitch_int}
-     {\int_use:N \l__ulsbs_pdf_key_minor_int}}
- }
+  {\tl_gset:Nx \g__ulsbs_pdf_transpose_key_tl {\__ulsbs_pitch_tuple:}}
 
 \cs_new_protected:Npn \__ulsbs_pdf_key_save:
  {
   \tl_gclear:N \g__ulsbs_pdf_transpose_key_tl
-  \__ulsbs_pdf_key_parse:NTF \ulSongKey
+  \__ulsbs_pitch_parse:NTF \ulSongKey
     {\__ulsbs_pdf_key_cache:}
-    {\tl_if_empty:NF \l__ulsbs_pdf_key_tl
+    {\tl_if_empty:NF \l__ulsbs_pitch_input_tl
       {\ulsbs@warningcontext{ulsbs}
        \PackageWarning{ulsbs}{Song~\tl_to_str:V\ulSongTitle :~unsupported~key=\tl_to_str:V\ulSongKey;
         ~using~current~sharp/flat~preference~for~transposition}}}
  }
 
-% #1/#2/#3: restore tonic letter index, pitch class and minor flag locally.
-\cs_new_protected:Npn \__ulsbs_pdf_key_use:nnn #1#2#3
- {
-  \int_set:Nn \l__ulsbs_pdf_key_letter_int {#1}
-  \int_set:Nn \l__ulsbs_pdf_key_pitch_int {#2}
-  \int_set:Nn \l__ulsbs_pdf_key_minor_int {#3}
- }
+% Load the effective key only inside a song, never a previous song's cache.
+\cs_new_protected:Npn \__ulsbs_pdf_key_load:
+  {\bool_set_false:N \l__ulsbs_pdf_key_available_bool
+   \bool_if:NT \g__ulsbs_song_active_bool
+     {\tl_if_empty:NF \g__ulsbs_pdf_transpose_key_tl
+       {\bool_set_true:N \l__ulsbs_pdf_key_available_bool
+        \exp_after:wN \__ulsbs_pitch_use:nnnn \g__ulsbs_pdf_transpose_key_tl}}}
+
+% Expandable resolved label for a delayed location write. Unknown keys write
+% an empty value, rather than a guessed tonic or unescaped author markup.
+\cs_new:Npn \__ulsbs_pdf_effective_key_label:
+  {\tl_if_empty:NF \g__ulsbs_pdf_transpose_key_tl
+    {\exp_after:wN \__ulsbs_pdf_effective_key_label:nnnn \g__ulsbs_pdf_transpose_key_tl}}
+\cs_new:Npn \__ulsbs_pdf_effective_key_label:nnnn #1#2#3#4
+  {\__ulsbs_pitch_label:nnn {#1}{#2}{#4}}
 
 % #1 = minimum width, #2 = integer expression; expand to zero-padded digits.
 \cs_new:Npn \__ulsbs_pdf_pad:nn #1#2
@@ -152,34 +113,37 @@
   \tl_set:Nx \l__ulsbs_pdf_original_key_tl {\tl_to_str:V\ulSongKey}
   \tl_trim_spaces:N \l__ulsbs_pdf_original_key_tl
   \tl_set:Nn \l__ulsbs_pdf_labels_lua_tl {nil}
+  \tl_set:Nn \l__ulsbs_pdf_fifths_lua_tl {nil}
+  \tl_set:Nn \l__ulsbs_pdf_key_info_lua_tl {nil}
   \__ulsbs_pdf_key_load:
   \bool_if:NT \l__ulsbs_pdf_key_available_bool
    {
-    \tl_set:Nx \l__ulsbs_pdf_labels_lua_tl {\c_left_brace_str}
-    \int_step_inline:nnn {0}{11}
-     {
-      \int_set:Nn \l__ulsbs_pdf_target_pitch_int
-        {\int_mod:nn {\l__ulsbs_pdf_key_pitch_int+##1}{12}}
-      \int_compare:nNnTF {##1}={0}
-        {\int_set_eq:NN \l__ulsbs_pdf_target_letter_int \l__ulsbs_pdf_key_letter_int}
-        {\__ulsbs_pdf_canonical_tonic:n {\l__ulsbs_pdf_target_pitch_int}}
-      \int_set:Nn \l__ulsbs_pdf_accidental_int
-        {\int_mod:nn {18+\l__ulsbs_pdf_target_pitch_int-
-          \clist_item:Nn \c__ulsbs_pdf_natural_clist {\l__ulsbs_pdf_target_letter_int+1}}{12}-6}
-      \tl_set:Nx \l__ulsbs_pdf_label_tl
-        {\clist_item:Nn \c__ulsbs_pdf_letters_clist {\l__ulsbs_pdf_target_letter_int+1}
-         \int_case:nn {\l__ulsbs_pdf_accidental_int}{{-1}{♭}{1}{♯}}
-         \int_if_zero:nF {\l__ulsbs_pdf_key_minor_int}{m}}
-      \tl_put_right:Nx \l__ulsbs_pdf_labels_lua_tl
-        {"\luaescapestring{\l__ulsbs_pdf_label_tl}",}
-     }
-    \tl_put_right:Nx \l__ulsbs_pdf_labels_lua_tl {\c_right_brace_str}
+     \tl_set:Nx \l__ulsbs_pdf_key_info_lua_tl
+       {\c_left_brace_str declared_mode="\__ulsbs_pitch_declared:n {\l__ulsbs_pitch_suffix_tl}",
+        tonic_pc=\__ulsbs_pitch_pc:n {\l__ulsbs_pitch_tonic_int},
+        tonic_fifths=\int_use:N \l__ulsbs_pitch_tonic_int,
+        signature_fifths=\int_eval:n {\l__ulsbs_pitch_tonic_int+\l__ulsbs_pitch_adjustment_int}
+        \c_right_brace_str}
+     \tl_set:Nx \l__ulsbs_pdf_labels_lua_tl {\c_left_brace_str}
+     \tl_set:Nx \l__ulsbs_pdf_fifths_lua_tl {\c_left_brace_str}
+     \int_step_inline:nnn {0}{11}
+      {
+       \int_set:Nn \l__ulsbs_pdf_target_fifths_int
+         {\__ulsbs_pitch_target:nnn {\l__ulsbs_pitch_tonic_int}{\l__ulsbs_pitch_adjustment_int}{##1}}
+       \tl_put_right:Nx \l__ulsbs_pdf_labels_lua_tl
+         {"\__ulsbs_pitch_label:nnn {\l__ulsbs_pdf_target_fifths_int}
+           {\l__ulsbs_pitch_suffix_tl}{\l__ulsbs_pitch_uncertain_int}",}
+       \tl_put_right:Nx \l__ulsbs_pdf_fifths_lua_tl {\int_use:N \l__ulsbs_pdf_target_fifths_int,}
+      }
+     \tl_put_right:Nx \l__ulsbs_pdf_labels_lua_tl {\c_right_brace_str}
+     \tl_put_right:Nx \l__ulsbs_pdf_fifths_lua_tl {\c_right_brace_str}
    }
   \directlua{ulsbs_multikey.begin_song(
     "\ulsbs@pdfsongid","\luaescapestring{\l__ulsbs_pdf_source_id_tl}",
     \int_use:N\l__ulsbs_pdf_occurrence_int,"\ulsbs@pdfnameprefix",
     \tl_if_empty:NTF\l__ulsbs_pdf_original_key_tl{nil}
-      {"\luaescapestring{\l__ulsbs_pdf_original_key_tl}"},\l__ulsbs_pdf_labels_lua_tl)}
+      {"\luaescapestring{\l__ulsbs_pdf_original_key_tl}"},\l__ulsbs_pdf_labels_lua_tl,
+    \l__ulsbs_pdf_key_info_lua_tl,\l__ulsbs_pdf_fifths_lua_tl)}
   \endgroup
  }
 
@@ -290,7 +254,7 @@
              {\clist_if_in:nnTF
                {\shrp,\flt,\symdim,\symhalfdim,\textdegree,
                 \textsuperscript,\textsubscript,\up,
-                \kern,\hspace,\hphantom,\phantom,\strut,\relax,
+                 \kern,\hspace,\hphantom,\phantom,\strut,\relax,\__ulsbs_music_exact:nn,
                 \ulsbs@smraiseopenparen,\ulsbs@smraisecloseparen}
                {#1}{\ulsbs@pdfchunkadd{#1}\ulsbs@pdfsplit}
                {\ulsbs@pdfunknown{#1}}}

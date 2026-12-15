@@ -74,29 +74,24 @@ local function json_string(value)
   return '"' .. escape_json(value) .. '"'
 end
 
--- Validate and encode a nonnegative integer within a key component's range.
--- Return decimal text; maximum is inclusive and invalid values assert.
-local function integer(value, maximum)
-  assert(type(value) == "number" and value % 1 == 0
-    and value >= 0 and value <= maximum, "ULSBS scores: invalid key tuple")
+-- Encode the signed integer fields supplied by TeX; Python validates consistency.
+local function integer(value)
+  assert(math.type(value) == "integer", "ULSBS scores: invalid key tuple")
   return tostring(value)
 end
 
--- Encode a tonic tuple, optionally with mode, or null for an unknown key.
--- value uses zero-based letter 0..6 and pitch 0..11; with_mode additionally
--- requires minor 0/1. Return JSON without altering the caller's tuple.
-local function tonic(value, with_mode)
+-- Encode a resolved key, or null for an unknown key.
+local function tonic(value)
   if value == nil then return "null" end
-  local result = '{"letter":' .. integer(value.letter, 6)
-    .. ',"pitch":' .. integer(value.pitch, 11)
-  if with_mode then result = result .. ',"minor":' .. integer(value.minor, 1) end
-  return result .. '}'
+  return '{"tonic_fifths":' .. integer(value.tonic_fifths)
+    .. ',"declared_mode":' .. json_string(value.declared_mode)
+    .. ',"signature_fifths":' .. integer(value.signature_fifths) .. '}'
 end
 
 -- Record each snippet/occurrence once, requiring twelve targets for known keys.
 -- snippet_id identifies the score; layer_prefix scopes it to a song occurrence.
 -- song_id/title are diagnostic metadata, not deduplication keys. key contains
--- letter/pitch/minor; targets is t00..t11 in array slots 1..12 with letter/pitch.
+-- a resolved key; targets is t00..t11 in array slots 1..12 with resolved keys.
 -- Unknown keys require nil targets. Append encoded data on the first identity
 -- only; duplicate calls return before validation, retaining the first request.
 function M.request(snippet_id, layer_prefix, song_id, title, key, targets)
@@ -107,7 +102,7 @@ function M.request(snippet_id, layer_prefix, song_id, title, key, targets)
     assert(type(targets) == "table" and #targets == 12,
       "ULSBS scores: expected twelve target tonics")
     local values = {}
-    for i, target in ipairs(targets) do values[i] = tonic(target, false) end
+    for i, target in ipairs(targets) do values[i] = tonic(target) end
     encoded_targets = '[' .. table.concat(values, ',') .. ']'
   else
     assert(targets == nil, "ULSBS scores: unknown key must have null targets")
@@ -116,7 +111,7 @@ function M.request(snippet_id, layer_prefix, song_id, title, key, targets)
     .. ',"layer_prefix":' .. json_string(layer_prefix)
     .. ',"song_id":' .. json_string(song_id)
     .. ',"title":' .. json_string(title)
-    .. ',"key":' .. tonic(key, true) .. ',"targets":' .. encoded_targets .. '}'
+    .. ',"key":' .. tonic(key) .. ',"targets":' .. encoded_targets .. '}'
   seen[identity] = true
 end
 
@@ -135,7 +130,7 @@ end
 -- Ordinary selection requests identify the original graphics without wrapping
 -- or re-engraving scores in books that have no effective key overrides.
 function M.request_selection(file, graphic, song_id, title, key, target)
-  local source, destination = tonic(key, true), tonic(target, true)
+  local source, destination = tonic(key), tonic(target)
   local identity = table.concat({file, graphic, source, destination}, "\0")
   if selection_seen[identity] then return end
   selection_seen[identity] = true

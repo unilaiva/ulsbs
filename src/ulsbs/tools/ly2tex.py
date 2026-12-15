@@ -18,8 +18,8 @@ Supported features:
   blocks, with \\repeat mapped to \\beginrep / \\endrep and
   \\alternative endings mapped to \\up{n}(...) markers.
 
-This file is part of the ULSBS package, but does not depend on any of it's
-components and can be used by itself.
+This file is part of the ULSBS package and does not require the compiler or
+an installed LilyPond toolchain.
 
 This module is the implementation behind the ulsbs-ly2tex command.
 It can also be run directly as:
@@ -46,6 +46,8 @@ if sys.version_info < REQUIRED:
         )
     )
     raise SystemExit(1)
+
+from ulsbs.pitch_metadata import MODE_BY_SUFFIX
 
 
 # Data structures
@@ -166,6 +168,7 @@ _KEY_ACCIDENTALS = {
     "nederlands": {"": "", "is": "#", "es": "&"},
     "english": {"": "", "s": "#", "f": "&", "-natural": "", "-sharp": "#", "-flat": "&"},
 }
+_KEY_MODE_SUFFIX = {"\\" + mode: suffix for suffix, (mode, _) in MODE_BY_SUFFIX.items()}
 # Old LilyPond sources can switch languages via these standard includes. Do
 # not open project includes or infer a language from a note's spelling.
 _LANGUAGE_INCLUDES = {
@@ -208,10 +211,10 @@ def _parse_key(src: str, debug: bool) -> str | None:
                 reason = f"unsupported LilyPond note language {language!r}"
             elif not letter or letter not in "abcdefg" or suffix not in accidentals:
                 reason = f"unsupported key note {note!r} for {language!r}"
-            elif mode not in (r"\major", r"\minor"):
+            elif mode not in _KEY_MODE_SUFFIX:
                 reason = f"unsupported key mode {mode!r}"
             else:
-                key = letter.upper() + accidentals[suffix] + ("m" if mode == r"\minor" else "")
+                key = letter.upper() + accidentals[suffix] + _KEY_MODE_SUFFIX[mode]
                 _debug(f"Found key: {note} {mode} ({language}) -> {key}", debug)
                 return key
             sys.stderr.write(f"[ly2tex] Warning: {reason}; key omitted. Set it manually in the skeleton.\n")

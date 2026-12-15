@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Suggest modal key suffixes after the tonic in song metadata and selection targets.
+
 - Add completions and snippets for `\ulMelodyAccidentalFit` and
   `\ulMusicLayoutDiagnostics`.
 - Suggest only current verse openers. Existing `\beginverse+` forms still

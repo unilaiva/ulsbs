@@ -158,7 +158,8 @@ end
 -- song_id and layer_prefix are public identities supplied by TeX; occurrence is
 -- one-based and original_key may be nil. No page or transposable-content claim
 -- is made until late Lua actually ships; duplicate runtime IDs are fatal.
-function M.begin_song(internal_id, song_id, occurrence, layer_prefix, original_key, key_labels)
+function M.begin_song(internal_id, song_id, occurrence, layer_prefix, original_key, key_labels,
+                      key_info, tonic_fifths_by_offset)
   if finished then fail("manifest already finished") end
   if type(internal_id) ~= "string" or by_id[internal_id] then
     fail("invalid or duplicate internal song ID")
@@ -186,6 +187,8 @@ function M.begin_song(internal_id, song_id, occurrence, layer_prefix, original_k
     occurrence = occurrence,
     original_key = original_key,
     key_labels = labels,
+    key_info = key_info,
+    tonic_fifths_by_offset = tonic_fifths_by_offset,
     layer_prefix = layer_prefix,
     has_transposable_content = false,
     layer_pages = {},
@@ -310,6 +313,17 @@ local function manifest()
         for k = 1, 12 do entries[k] = json_string(song.key_labels[k]) end
         labels = "[" .. table.concat(entries, ",") .. "]"
       end
+      local structured = ""
+      if song.key_info then
+        local key = song.key_info
+        structured = ',"key_info":{"declared_mode":' .. json_string(key.declared_mode)
+          .. ',"tonic_pc":' .. number(key.tonic_pc)
+          .. ',"tonic_fifths":' .. number(key.tonic_fifths)
+          .. ',"signature_fifths":' .. number(key.signature_fifths) .. '}'
+        local fifths = {}
+        for k = 1, 12 do fifths[k] = number(song.tonic_fifths_by_offset[k]) end
+        structured = structured .. ',"tonic_fifths_by_offset":[' .. table.concat(fifths, ",") .. ']'
+      end
       local anchor = "null"
       if song.anchor then
         anchor = '{"x":' .. number(song.anchor.x) .. ',"y":' .. number(song.anchor.y) .. '}'
@@ -318,6 +332,7 @@ local function manifest()
         .. ',"occurrence":' .. number(song.occurrence)
         .. ',"original_key":' .. nullable_string(song.original_key)
         .. ',"key_labels":' .. labels
+        .. structured
         .. ',"layer_prefix":' .. json_string(song.layer_prefix)
         .. ',"page_index":' .. (song.page_index and number(song.page_index) or "null")
         .. ',"anchor":' .. anchor

@@ -27,6 +27,7 @@ COMPANIONS = (
     "ulsbs-book-defaults.code.tex",
     "ulsbs-visibility.code.tex",
     "ulsbs-style.code.tex",
+    "ulsbs-pitch.code.tex",
     "ulsbs-pdf-layer-setup.code.tex",
     "ulsbs-utilities.code.tex",
     "ulsbs-typography.code.tex",

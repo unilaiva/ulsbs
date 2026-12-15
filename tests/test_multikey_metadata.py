@@ -9,8 +9,12 @@ import io
 import json
 import shutil
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pikepdf
+
+from ulsbs.songdb import build_song_database
 
 from test_pdf_transposition_layers import (
     PdfStructure, pdf_command,
@@ -60,6 +64,40 @@ def layer_page_dependencies(pdf) -> dict[str, list[int]]:
     return {prefix: sorted(indices) for prefix, indices in pages.items()}
 
 
+@unittest.skipUnless(shutil.which("lualatex"), "LuaLaTeX unavailable")
+class StructuredKeyIntegrationTests(unittest.TestCase):
+    def test_selection_export_reads_compiled_key_without_changing_options(self) -> None:
+        filename = "multikey-metadata.tex"
+        psv_name = "multikey-metadata.ulsbs.psv"
+        source = rb"""\providecommand{\ulPdfTranspositionLayers}{false}
+\documentclass{ulsbs-songbook}
+\ulIncludeOnlySongIds{modal}
+\ulSelectionSongKey{modal}{D#}
+\begin{document}
+\begin{ulSongs}{}
+\beginsong{Modal}[id={modal},key={Ddor}]
+\beginverse
+\[Dm/F]Modal
+\endverse
+\endsong
+\end{ulSongs}
+\end{document}
+"""
+        artifacts = {psv_name: None}
+        compile_fixture("multikey-metadata", multikey=False, passes=2,
+                        files={filename: source}, artifacts=artifacts)
+        with TemporaryDirectory() as temporary:
+            main, psv = Path(temporary) / filename, Path(temporary) / psv_name
+            main.write_bytes(source)
+            psv.write_bytes(artifacts[psv_name])
+            data = build_song_database(main, [], ulsbs_psv_file=psv)
+        song, = json.loads(data.to_json())["songs_without_chapter"]
+        self.assertEqual(song["options"]["key"], "Ddor")
+        self.assertEqual(song["effective_key"], "D\u266fdor")
+        self.assertEqual(song["key_info"], dict(declared_mode="dorian", tonic_pc=3,
+                                               tonic_fifths=9, signature_fifths=7))
+
+
 class MultikeyMetadataTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -94,6 +132,17 @@ class MultikeyMetadataTests(unittest.TestCase):
         self.assertEqual(self.songs[1]["key_labels"][:2], ["C♯m", "Dm"])
         self.assertEqual(self.songs[3]["key_labels"][:2], ["G♭", "G"])
         self.assertIsNone(self.songs[2]["key_labels"])
+
+    def test_manifest_resolves_exact_tonics_and_omits_unknown_key_data(self) -> None:
+        self.assertEqual(self.songs[0]["key_info"], dict(declared_mode="minor", tonic_pc=9,
+                                                        tonic_fifths=3, signature_fifths=0))
+        self.assertEqual(self.songs[0]["tonic_fifths_by_offset"],
+                         [3, -2, 5, 0, 7, 2, 9, 4, -1, 6, 1, 8])
+        self.assertEqual(self.songs[3]["key_info"], dict(declared_mode="major", tonic_pc=6,
+                                                        tonic_fifths=-6, signature_fifths=-6))
+        self.assertEqual(self.songs[3]["tonic_fifths_by_offset"][0], -6)
+        self.assertNotIn("key_info", self.songs[2])
+        self.assertNotIn("tonic_fifths_by_offset", self.songs[2])
 
     def test_repeated_ids_get_independent_families_without_printed_number_dependence(self) -> None:
         structure = PdfStructure(self.pdf)
