@@ -22,6 +22,8 @@ customization, use [Writing Songbooks](WRITING_SONGBOOKS.md).
 - [Performance Optimizations](#performance-optimizations)
   - [2026-11-17 performance pass](#2026-11-17-performance-pass)
   - [2026-12-14 performance pass](#2026-12-14-performance-pass)
+- [Key Spelling and the Circle of Fifths](#key-spelling)
+  - [Future possibilities](#future-possibilities)
 - [Multikey Books](#multikey-books)
   - [Build jobs and publication](#build-jobs-and-publication)
   - [PDF passes and resources](#pdf-passes-and-resources)
@@ -31,7 +33,6 @@ customization, use [Writing Songbooks](WRITING_SONGBOOKS.md).
   - [Range index protocol v1](#range-index-protocol-v1)
   - [Viewer integration](#viewer-integration)
   - [Notation state and layout](#notation-state-and-layout)
-  - [Key spelling](#key-spelling)
   - [Viewer compatibility](#viewer-compatibility)
   - [Validation and performance](#validation-and-performance)
 - [Book Metadata Source Reading](#book-metadata-source-reading)
@@ -1722,6 +1723,90 @@ extra bookkeeping or the risk of changing how copied boxes, split repeat segment
 or alternate score matrices are handled. Revisit only if profiling a larger or
 denser publishing workload shows a material cost, and keep the callbacks separate.
 
+## Key Spelling
+
+ULSBS uses a **signed line of fifths** to preserve exact spellings, and wraps
+around the circle only to choose conventional automatic keys or simplify
+unprintable notes. [`ulsbs-pitch.code.tex`](src/ulsbs/assets/tex/ulsbs-pitch.code.tex)
+owns the arithmetic and loads before layer setup, even in standalone LuaLaTeX
+with layers off.
+
+A resolved key stores its spelled tonic, authored suffix, mode's signature
+adjustment, and an uncertainty flag. Bare major and `ion` have adjustment 0;
+`m` and `ael` have -3. The other modes are `dor` (-2), `phr` (-4), `lyd` (+1),
+`mix` (-1), and `loc` (-5). Aliases share arithmetic but retain distinct labels
+and exported declarations. The uncertainty prefix (`~` or `\~`) and any
+whitespace-separated key annotation do not affect pitch. See the
+[authoring syntax](WRITING_SONGBOOKS.md#keys-and-accidentals) for examples.
+
+Natural C D E F G A B have fifths coordinates `[0, 2, 4, -1, 1, 3, 5]`; a
+sharp adds 7 and a flat subtracts 7. A coordinate `f` gives letter index
+`(4*f) mod 7` and pitch class `(7*f) mod 12` (C = 0), using nonnegative
+remainders. The nominal signature is `f + a`, where `a` is the mode adjustment.
+For automatic targets at pitch class `p`, the signature is
+`((7*p + a + 5) mod 12) - 5` and the target tonic is that signature minus `a`.
+Normalizing the signature to -5 through +6 chooses the fewest accidentals, with
+six sharps winning a tie. For example, D Dorian up a semitone is E-flat Dorian;
+an explicit D-sharp Dorian selection instead keeps its seven-sharp signature.
+An offset of a whole octave (or zero) keeps the existing tonic spelling.
+
+In ordinary `\transpose`, `key=` names the effective printed destination. TeX
+reverses the active semitone offset to infer the source tonic in the same mode.
+It prefers the known pre-override spelling if its pitch class matches because a
+semitone count cannot recover an unknown enharmonic choice. An explicit
+selection target keeps its tonic spelling but inherits the song's
+suffix; a supplied suffix must have the same adjustment. Every chord root,
+slash bass, and pitched note in both melody sequences moves by
+`target_f - source_f`, without reducing that difference modulo 12. For example,
+F-sharp to G-flat is zero semitones but -12 fifths. Signed semitones remain
+separate for direction and octave. The key supplies spelling context, not a
+scale filter: borrowed chords and raised minor sixths or sevenths move by the
+same interval, without changing chord qualities, rhythm, or opaque groups.
+
+Ink keeps natural and single-accidental spellings, including E-sharp and C-flat.
+For a double or larger accidental, TeX prints a natural at the same pitch if
+possible, otherwise a single accidental in the destination signature's direction
+(sharps at zero). Major/minor and their aliases use the conventional destination's
+direction for this fallback even when the explicit tonic is enharmonic. Without a
+usable key, TeX shifts pitch classes using `\preferflats` or `\prefersharps`,
+preserving authored spelling at zero offset. Unsupported nonempty keys warn;
+ULSBS does not infer a key from the music.
+
+In MULTIKEY PDFs, t00 determines geometry; t01 through t11 each start from the
+same effective baseline, not the previous layer. A private pitch token retains
+any exact baseline spelling that t00 had to simplify. For example, B-sharp
+transposed from C to D is C-double-sharp and prints D; an E-flat layer still
+uses the retained C-double-sharp and prints D-sharp, not E-flat. Prelude badges
+resolve directly from the effective key and reserve space for longer labels
+when overlap is disabled. Standalone `\altchords` keep their independent opt-in
+source transposition policy.
+
+TeX supplies resolved tonics to [score generation](#opt-in-score-layers) and
+[multikey publication](#external-multikey-manifest). The standalone
+[metadata reader](#book-metadata-source-reading) uses tested matching constants
+in `pitch_metadata.py` to describe literal declarations, not to choose targets.
+
+### Future possibilities
+
+These are ideas, not current compiler features:
+
+- Offer per-edition spelling preferences, including six-flat ties, instrument
+  conventions, and explicit whole-song respelling at zero semitones.
+- Show key signatures, localized mode names, and a circle-of-fifths selector;
+  let readers filter separately by written tonic, sounding pitch, mode, or signature.
+- Build singing-circle sets using shared signatures, tonic distance, and vocal
+  range. Shared notes do not imply a shared tonic; key alone guarantees neither
+  vocal suitability nor a smooth transition.
+- Compare song and recording keys, suggest capo positions or instrument variants,
+  and validate declared keys against scores without disallowing local modulations.
+- Add section-level keys, modulation maps, and explicit scales for non-diatonic
+  material. Fifths alone cannot describe arbitrary scales or microtonal tuning.
+- Explore opt-in spelled intervals for keyless music and compare them with the
+  current preference-based fallback before changing any defaults.
+- Compare alternate tonic spellings by counting the accidentals the music actually
+  needs, including doubled leading tones, while keeping conventional signatures
+  as the default.
+
 ## Multikey Books
 
 ### Build jobs and publication
@@ -2249,11 +2334,12 @@ includes, arbitrary score expressions, and multiple explicit score blocks remain
 fallbacks. `\transpose` assignments are inserted before the tail or score
 assembly consumes the already-defined music variables. Structured `ly:make-pitch`
 operands keep the exact letter interval and signed semitone distance without
-depending on the source's note-name language. `ulsbs-score-respell.ily` changes
-unprintable alterations on generated notes and chord pitches before engraving,
-including slash basses. It uses absolute pitch so B/C octave crossings and
-accidental cancellation remain correct. Local key changes are transposed, not
-replaced with the song signature. A target or local signature that needs double
+depending on the source's note-name language. `ulsbs-score-respell.ily` respells
+unprintable staff notes at the same absolute pitch before engraving, so B/C octave
+crossings and accidental cancellation remain correct. Chord classification keeps
+exact intervals; only the pitches sent to the root and slash-bass namers are
+simplified. Local key changes are transposed, not replaced with the song
+signature. A target or local signature that needs double
 accidentals rejects the generated alternative with an explicit diagnostic;
 ULSBS neither rewrites the authored score nor silently changes the declared key.
 The shortest signed interval is tried first, then its opposite-octave equivalent
@@ -2335,8 +2421,7 @@ also constrains the scale so the overlays cannot overlap adjacent content.
 If a validated graphic later disappears or no longer fits, the TeX renderer's
 last-resort per-system guard substitutes that original system at its displayed
 size; it does not constrain the scale of the remaining alternatives. Python
-validation normally rejects the entire offset before dispatch. LilyPond spelling
-can retain double accidentals that the TeX labels simplify.
+validation normally rejects the entire offset before dispatch.
 `ulsbs-score-variants/` remains disposable job-local output, not evidence of a
 cache hit. `lilypond_score_cache.py` maintains a separate content-addressed cache
 under `$XDG_CACHE_HOME/ulsbs/lilypond-scores` (or `~/.cache`), with an absolute
@@ -2912,58 +2997,6 @@ rather than reexecuting arbitrary macros twelve times. Such custom content does
 not automatically acquire interactive transposition. Do not split a command
 from its unbraced, optional, or dimension arguments, or break a complete chord
 into independently scaled typographic fragments.
-
-### Key spelling
-
-`ulsbs-pitch.code.tex` owns the spelling rules and loads before the layer setup,
-even for standalone LuaLaTeX with layers off. A resolved key carries a tonic
-on the signed line of fifths, the authored suffix, its mode's signature
-adjustment, and an uncertainty flag. Bare major and `ion` share adjustment 0;
-`m` and `ael` share -3. Dorian, Phrygian, Lydian, Mixolydian and Locrian use
--2, -4, +1, -1 and -5. Aliases are equivalent for arithmetic, not for rendering
-or export. The optional prefix `~` (also `\~` in source) affects labels only.
-The Python metadata exporter shares these declarative definitions through
-tested constants in `pitch_metadata.py`. Lua and publication consume resolved
-keys instead of reimplementing transposition.
-
-The natural fifths for C through B are `[0, 2, 4, -1, 1, 3, 5]`; a sharp adds
-7 and a flat subtracts 7. A spelled pitch `f` has letter index `(4*f) mod 7`
-and pitch class `(7*f) mod 12`, using Euclidean remainder. For adjustment `a`,
-the signature is `f + a`. An automatic target with pitch class `p` chooses
-`f = ((7*p + a + 5) mod 12) - 5 - a`, normalizing the signature to -5 through
-+6. This picks the simpler signature with a six-sharp tie break, not the
-closest tonic spelling. D Dorian up a semitone is E-flat Dorian; an explicit
-D-sharp Dorian override instead keeps its seven-sharp signature.
-
-`key=` is the effective printed destination in ordinary `\transpose`. Reverse
-the active semitone offset in the same mode to infer the source tonic, using
-the known pre-override spelling if its pitch class matches. A semitone count
-cannot recover an unknown enharmonic choice. Explicit targets keep their tonic
-spelling and inherit the song's suffix; a nonempty target suffix must have the
-same adjustment. F-sharp to G-flat is a zero-semitone interval with **-12**
-fifths, never reduced modulo 12. The spelling shift for every pitch is
-`target_f - source_f`; signed semitones are retained where direction or octave
-matters. The declared mode does not quantize notes, even in mixed-scale songs.
-
-One interval applies to chord roots, slash basses, and both melody sequences.
-Groups, qualities, extensions, and rhythm are not transposed as pitches. The
-renderer preserves natural and single-accidental results, including E-sharp,
-B-sharp, F-flat and C-flat. For a double or larger accidental it uses a natural
-at the same pitch if possible, otherwise the destination signature direction
-(sharps at zero). Major/minor and their aliases retain the legacy conventional
-direction for explicit enharmonic destinations. With no supported key, music
-uses the scoped `\preferflats` or `\prefersharps` fallback and keeps authored
-spelling at zero offset. Unsupported nonempty keys warn; no key is inferred
-from chords, hints, or scores.
-
-Only t00 determines geometry. Each alternative starts from the same exact
-effective notation; if that baseline needed visual simplification, a private
-pitch token carries the exact spelling across the layer splitter. The t00
-renderer simplifies it for print but other offsets transform the retained
-pitch, not the glyphs. Prelude alternatives resolve directly from the effective
-key and reserve the width of the longer modal or uncertain labels when overlap
-is disabled. Standalone `\altchords` retain their independent opt-in source
-transposition policy.
 
 ### Viewer compatibility
 
