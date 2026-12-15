@@ -349,6 +349,12 @@
   {\peek_charcode:NTF < {\__ulsbs_music_annotation_melody:w}
     {\__ulsbs_music_annotation_chord:w}}
 
+% Start annotation ink independently of lyric styling. Do this inside its
+% boxes, before the typography hooks, so lyric measurements and text keep
+% their current font and authored overrides inside the annotation still work.
+\cs_new_protected:Npn \__ulsbs_music_annotation_defaults:
+  {\normalfont\normalsize\normalcolor}
+
 % #1 is the raw chord tail. Test permission before evaluating any payload, even
 % shared multikey effects. Empty tails have no ink, including excluded/replay
 % annotations. Adjacent visible labels receive a small inter-label kern.
@@ -356,7 +362,7 @@
   {\hbox_set:Nn \l__ulsbs_chord_box
     {\legacy_if:nT {ulShowChords}
      {\tl_if_empty:nF {#1}
-        {\ulsbs@pdfchordtrue\ulPrintChord{
+        {\ulsbs@pdfchordtrue\__ulsbs_music_annotation_defaults:\ulPrintChord{
           \tex_attribute:D\c__ulsbs_music_chord_a_attribute_int=\number\fontcharht\font`A\relax
          \bool_if:NT \l__ulsbs_chord_adjacent_bool {\kern.15em}
          \vphantom{/}\transposehere{#1}\kern.2em}}}}
@@ -394,7 +400,8 @@
 % boxes on the chord; only visible extents affect advance unless ! opts out.
 % In that case disable the scanner's whitespace minimum as well.
 \cs_new_protected:Npn \__ulsbs_music_melody:
-  {\sbox\ulsbs@melodylayerbox{{\ulChordFont\ulMelodySize\mdseries\ulSansHeavyFont
+  {\sbox\ulsbs@melodylayerbox{{\__ulsbs_music_annotation_defaults:
+      \ulChordFont\ulMelodySize\mdseries\ulSansHeavyFont
       \ulsbs@circledCircleGetDims
       \hspace{\ulCircledHorizontalPadding}\kern\ulsbs@circledCircleDiameter
       \hspace{\ulCircledHorizontalPadding}}}
@@ -417,12 +424,14 @@
        \let\ulsbs@secondaryheight\ulsbs@primaryheight
      \else\def\ulsbs@secondaryheight{\dimexpr\ulMelodyHighHeightFactor ex\relax}\fi\fi
    \fi
-    \sbox\ulsbs@melodyprimarybox{\ulsbs@pdfchordtrue\ulChordFont
+     \sbox\ulsbs@melodyprimarybox{\ulsbs@pdfchordtrue
+       \__ulsbs_music_annotation_defaults:\ulChordFont
       \tex_attribute:D\c__ulsbs_music_note_level_attribute_int=
         \ifulsbs@melodyprimarylow1\else2\fi\relax
      \legacy_if:nT {ulShowNotes}
        {\__ulsbs_melody_sequence:Nnn \l__ulsbs_melody_primary_seq {\ulsbs@melodystyle{primary}}{\ulsbs@primaryheight}}}
-    \sbox\ulsbs@melodysecondarybox{\ulsbs@pdfchordtrue\ulChordFont
+     \sbox\ulsbs@melodysecondarybox{\ulsbs@pdfchordtrue
+       \__ulsbs_music_annotation_defaults:\ulChordFont
       \tex_attribute:D\c__ulsbs_music_note_level_attribute_int=
         \ifulsbs@melodysecondarybelow1\else
           \ifulsbs@melodysecondarysame\ifulsbs@melodyprimarylow1\else2\fi

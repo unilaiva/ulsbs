@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep chords and melody hints in `\[...]` independent of surrounding lyric
+  formatting, including `\emph` and `\echo`.
 - Support modal song keys and optional uncertainty markers such as `~Am`.
   Ordinary transposition, selection overrides, and MULTIKEY editions preserve
   spelled intervals and authored key designations. Generated score alternatives

@@ -1540,6 +1540,47 @@ Healer, a thousand kisses to you
 """, r"\newcount\Effects\def\Effect{\global\advance\Effects1 EFFECT}")
         self.assertIn("ECHO-EFFECTS=1", (self.book / "book.log").read_text())
 
+    def test_lyric_styles_do_not_leak_into_annotations(self):
+        output = self.compile_checked(r"""
+\begin{ulSongs}{}\beginsong{Lyric styles}
+\beginverse*
+\def\StyleCase{plain}\[<C;E>C\StyleProbe{chord}]\StyleProbe{lyric}Plain
+\def\StyleCase{emph}\emph{\[<C;E>C\StyleProbe{chord}]\StyleProbe{lyric}Emphasis}
+\def\StyleCase{echo}\echo{\[<C;E>C\StyleProbe{chord}]\StyleProbe{lyric}Echo}
+\renewcommand\ulChordFont{\sffamily\bfseries}
+\def\StyleCase{custom}\[<C;E>C\StyleProbe{chord}]\StyleProbe{lyric}Custom
+\def\StyleCase{styled}{\ttfamily\itshape\Large\color{red}%
+  \[<C;E>C\StyleProbe{chord}]\StyleProbe{lyric}Styled}
+\[{\textit{C\StyleProbe{explicit}}}]Explicit
+\endverse\endsong\end{ulSongs}
+""", r"""
+\makeatletter
+\newcommand\StyleProbe[1]{%
+  \typeout{STYLE-#1-\StyleCase=\f@family/\f@series/\f@shape/\f@size}%
+  \typeout{COLOR-#1-\StyleCase=\current@color}}
+\makeatother
+\ulDeclareLyricChar{\StyleProbe}
+\renewcommand\ulMelodySymbolStyle{\StyleProbe{note}}
+""")
+
+        def style(role, case):
+            return (re.findall(rf"^STYLE-{role}-{case}=(.+)$", output, re.M),
+                    re.findall(rf"^COLOR-{role}-{case}=(.+)$", output, re.M))
+
+        for control, cases in (("plain", ("emph", "echo")), ("custom", ("styled",))):
+            for case in cases:
+                with self.subTest(case=case):
+                    self.assertEqual(len(style("lyric", case)[0]), 1)
+                    self.assertNotEqual(style("lyric", case), style("lyric", control))
+                    for role, count in (("chord", 1), ("note", 2)):
+                        expected = style(role, control)
+                        self.assertEqual([len(values) for values in expected], [count, count])
+                        self.assertEqual(style(role, case), expected)
+        explicit, color = style("explicit", "styled")
+        self.assertEqual(len(explicit), 1)
+        self.assertNotEqual(explicit, style("chord", "custom")[0])
+        self.assertEqual(color, style("chord", "custom")[1])
+
     def test_feeler_preserves_the_open_alternate_lyric_paragraph(self):
         self.compile_checked(r"""
 \begin{ulSongs}{}

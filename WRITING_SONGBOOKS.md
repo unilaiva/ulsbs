@@ -1391,8 +1391,10 @@ font used for each role. Changing a selector later does not redo early metrics.
 
 Use `\renewcommand` for the role hooks, not to reinstall a fontspec family.
 Prefer `\ulLyricFont` and `\ulChordFont` for shared policy over replacing their
-renderers. After changing lyric/verse fonts, call the font-dependent spacing
-setters below again. Symbol
+renderers. Lyric formatting such as `\emph{\[Am]word}` or `\echo{\[Am]word}`
+does not restyle the chord or melody hints. Use the chord and melody hooks to
+change their appearance. After changing lyric/verse fonts, call the
+font-dependent spacing setters below again. Symbol
 hooks `\ulSharpSymbol` and `\ulFlatSymbol` produce accidental glyphs without
 arguments. `\ulDeclareFlatSize{current-size}{flat-size}` globally updates the
 flat-size mapping (numeric font sizes, for example `{12}{10.95}`); it is not a
