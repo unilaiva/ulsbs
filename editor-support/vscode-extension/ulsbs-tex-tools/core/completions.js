@@ -259,40 +259,42 @@ const KEY_MODE_SUFFIXES = Object.entries({
 
 /** Find the tonic and partial suffix in a same-line song key or selection target. */
 function getKeyCompletionContext(linePrefix) {
-  const command = /^\s*\\(beginsong|ulSelectionSongKey)\s*\{/.exec(linePrefix);
+  const command = /^\s*\\(beginsong|ulIncludeOnlySongIds)\s*\{/.exec(linePrefix);
   if (!command || stripComment(linePrefix) !== linePrefix) return null;
 
-  // Skip the title (which can contain arbitrary braced markup) or selection ID.
+  const selection = command[1] === "ulIncludeOnlySongIds";
   let end = command[0].length;
-  let depth = 1;
-  for (; end < linePrefix.length && depth; end++) {
-    if (linePrefix[end] === "\\") end++;
-    else if (linePrefix[end] === "{") depth++;
-    else if (linePrefix[end] === "}") depth--;
+  if (!selection) {
+    // Skip the braced song title before looking for the metadata list.
+    let depth = 1;
+    for (; end < linePrefix.length && depth; end++) {
+      if (linePrefix[end] === "\\") end++;
+      else if (linePrefix[end] === "{") depth++;
+      else if (linePrefix[end] === "}") depth--;
+    }
+    if (depth) return null;
   }
-  if (depth) return null;
 
   let value = linePrefix.slice(end).trimStart();
-  const selection = command[1] === "ulSelectionSongKey";
-  if (selection) {
-    if (!value.startsWith("{")) return null;
-    value = value.slice(1).trimStart();
-  } else {
+  if (!selection) {
     if (!value.startsWith("[")) return null;
     value = value.slice(1);
-    // Locate the current top-level option, ignoring commas and brackets in groups.
-    let start = 0;
-    for (let i = 0; i < value.length; i++) {
-      if (value[i] === "\\") i++;
-      else if (value[i] === "{") depth++;
-      else if (value[i] === "}") depth--;
-      else if (!depth && value[i] === "]") return null;
-      else if (!depth && value[i] === ",") start = i + 1;
-    }
-    const option = /^\s*key\s*=\s*(\{\s*)?/.exec(value.slice(start));
-    if (!option) return null;
-    value = value.slice(start + option[0].length);
   }
+  // Locate the current entry without treating delimiters inside groups as separators.
+  const closing = selection ? "}" : "]";
+  let start = 0;
+  let depth = 0;
+  for (let i = 0; i < value.length; i++) {
+    if (value[i] === "\\") i++;
+    else if (!depth && value[i] === closing) return null;
+    else if (value[i] === "{") depth++;
+    else if (value[i] === "}") depth--;
+    else if (!depth && value[i] === ",") start = i + 1;
+  }
+  const option = (selection ? /^\s*[a-z0-9-]+\s*=\s*(\{\s*)?/ : /^\s*key\s*=\s*(\{\s*)?/)
+    .exec(value.slice(start));
+  if (!option) return null;
+  value = value.slice(start + option[0].length);
 
   const key = /^((?:\\?~)?[A-G](?:[#&]|\\(?:shrp|flt)(?:\{\}|\s+)?)?)([a-z]*)$/.exec(value);
   return key ? { tonic: key[1], typed: key[2], selection } : null;
@@ -342,7 +344,7 @@ function registerCompletionProvider(vscode, context) {
               item.documentation = makeCompletionDoc(vscode, item.detail,
                 keyCtx.selection ? "An explicit target mode must match the song's mode. A bare target inherits it."
                   : "Declare a spelling context without changing authored chords or notes.",
-                keyCtx.selection ? `\\ulSelectionSongKey{song-id}{${key}}` : `key={${key}}`);
+                keyCtx.selection ? `\\ulIncludeOnlySongIds{song-id=${key}}` : `key={${key}}`);
               return item;
             });
           }

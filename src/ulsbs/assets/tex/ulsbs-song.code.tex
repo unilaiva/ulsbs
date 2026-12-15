@@ -23,6 +23,10 @@
   {Multiple~songs~match~selected~#1~'#2'.~Using~the~first~source~occurrence.}
 \msg_new:nnn {ulsbs-selection}{numbering}
   {Unknown~selection~numbering~'#1'.~Use~source~or~sequential.}
+\msg_new:nnn {ulsbs-selection}{empty-target}
+  {Missing~target~key~for~selected~song~'#1'.~Use~the~bare~ID~to~omit~the~override.}
+\msg_new:nnn {ulsbs-selection}{directive-target}
+  {Selection~directive~'#1'~cannot~take~a~target~key.}
 \msg_new:nnn {ulsbs-song}{badge-width}
   {Song~badges~leave~no~room~for~the~title.~Use~shorter~badges,~a~wider~heading,~or~allow~title/badge~overlap.}
 \msg_new:nnn {ulsbs-song}{heading-width}
@@ -164,21 +168,43 @@
   {\int_while_do:nn {\l__ulsbs_song_title_int <= \seq_count:N \l__ulsbs_song_titles_seq}
     {#1\ulNextTitle}}
 
-% {by-ID boolean}{selectors/directives}: start a selection, even for an empty list.
-% Matches persist across output blocks until the next declaration.
-\cs_new_protected:Npn \__ulsbs_song_selection_set:nn #1#2
+% #1 is the by-ID boolean. Matches and inline keys last until the next list.
+\cs_new_protected:Npn \__ulsbs_song_selection_reset:n #1
   {\bool_if:NT \g__ulsbs_songs_active_bool
      {\__ulsbs_song_fail:n {selection~declaration~inside~ulSongs}}
    \bool_gset_true:N \g__ulsbs_song_selection_bool
    \bool_gset:Nn \g__ulsbs_song_selection_by_id_bool {#1}
    \prop_gclear:N \g__ulsbs_song_selection_matches_prop
-   \clist_gset:Nn \g__ulsbs_song_selection_clist {#2}}
+   \prop_gclear:N \g__ulsbs_song_selection_keys_prop
+   \clist_gclear:N \g__ulsbs_song_selection_clist}
 
 \DeclareDocumentCommand \ulIncludeOnlySongs {m}
-  {\__ulsbs_song_selection_set:nn {\c_false_bool}{#1}}
+  {\__ulsbs_song_selection_reset:n {\c_false_bool}
+   \clist_gset:Nn \g__ulsbs_song_selection_clist {#1}}
+
+% #1: song ID; #2: unexpanded target key tokens.
+\cs_new_protected:Npn \__ulsbs_song_selection_key_put:nn #1#2
+  {\group_begin:
+   \tl_set:Nn \l_tmpa_tl {#2}
+   % Outside song metadata scanning, raw # is a parameter token.
+   \regex_replace_all:nnN {\cP\#} {\c{shrp}} \l_tmpa_tl
+   \prop_gput:NnV \g__ulsbs_song_selection_keys_prop {#1}\l_tmpa_tl
+   \group_end:}
+
+% Keep the ordered list ID-only for matching, directives and repeated output.
+\cs_new_protected:Npn \__ulsbs_song_selection_append:n #1
+  {\clist_gput_right:Nn \g__ulsbs_song_selection_clist {#1}}
+\cs_new_protected:Npn \__ulsbs_song_selection_append:nn #1#2
+  {\prop_if_in:NnTF \c__ulsbs_layout_selection_directives_prop {#1}
+     {\msg_error:nnn {ulsbs-selection}{directive-target}{#1}}
+     {\tl_if_blank:nTF {#2}
+        {\msg_error:nnn {ulsbs-selection}{empty-target}{#1}}
+        {\__ulsbs_song_selection_append:n {#1}
+         \__ulsbs_song_selection_key_put:nn {#1}{#2}}}}
 
 \DeclareDocumentCommand \ulIncludeOnlySongIds {m}
-  {\__ulsbs_song_selection_set:nn {\c_true_bool}{#1}}
+  {\__ulsbs_song_selection_reset:n {\c_true_bool}
+   \keyval_parse:NNn \__ulsbs_song_selection_append:n \__ulsbs_song_selection_append:nn {#1}}
 
 % {source|sequential}: only change output labels, never source matching.
 \DeclareDocumentCommand \ulSelectionNumbering {m}
@@ -187,15 +213,6 @@
       {sequential}{\bool_gset_true:N \g__ulsbs_song_sequential_bool}}
      {\msg_error:nnn {ulsbs-selection}{numbering}{#1}}}
 \@onlypreamble\ulSelectionNumbering
-
-% {song ID}{effective target key}: apply only to songs selected by ID.
-\DeclareDocumentCommand \ulSelectionSongKey {m m}
-  {\group_begin:
-   \tl_set:Nn \l_tmpa_tl {#2}
-   % Outside song metadata scanning, raw # is a parameter token.
-   \regex_replace_all:nnN {\cP\#} {\c{shrp}} \l_tmpa_tl
-   \prop_gput:NnV \g__ulsbs_song_selection_keys_prop {#1}\l_tmpa_tl
-   \group_end:}
 
 % Freeze the selection key before hooks and claim only its first source match.
 % Keep it separate from the printed label and the occurrence-suffixed ID anchor.
@@ -320,8 +337,8 @@
       {\g__ulsbs_song_sequential_bool && \g__ulsbs_song_selection_bool && \l__ulsbs_song_selected_bool}
     \tl_clear:N \l__ulsbs_song_selection_target_key_tl
     \bool_if:nT {\g__ulsbs_song_selection_by_id_bool && \l__ulsbs_song_selected_bool}
-      {\prop_get:NVNT \g__ulsbs_song_selection_keys_prop \l__ulsbs_song_selection_key_tl \l_tmpa_tl
-        {\tl_set_eq:NN \l__ulsbs_song_selection_target_key_tl \l_tmpa_tl}}
+      {\prop_get:NVNT \g__ulsbs_song_selection_keys_prop \l__ulsbs_song_selection_key_tl
+         \l__ulsbs_song_selection_target_key_tl {}}
     \protected@edef\@currentlabel{\p@ulSongNumber\theulSongNumber}
     \tl_set:Nx \l__ulsbs_song_box_tl {g__ulsbs_song_\int_use:N \g__ulsbs_song_serial_int _box}
     \group_begin:

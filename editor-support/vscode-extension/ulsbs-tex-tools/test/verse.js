@@ -113,11 +113,13 @@ const [dorian] = completions(modal + "dor}]", modal.length + 1);
 assert.equal(dorian.label, "dor");
 assert.equal(dorian.range.start.character, modal.length);
 assert.equal(dorian.range.end.character, modal.length + 3);
-assert.deepEqual(completions("\\ulSelectionSongKey{foo}{~Fm").map((item) => item.label), ["m", "mix"]);
+assert.deepEqual(completions("\\ulIncludeOnlySongIds{alpha, beta=F#d").map((item) => item.label), ["dor"]);
+assert.deepEqual(completions("\\ulIncludeOnlySongIds{alpha={C}, beta = {~Fm").map((item) => item.label),
+  ["m", "mix"]);
 assert.equal(completions("\\beginsong{Song}[key={D\\flt").find((item) => item.label === "dor").insertText,
   "{}dor");
 for (const unrelated of ["% \\beginsong{Comment}[key={C", "\\audio[key={C", "\\beginsong{Song}[gk={D",
-  "\\beginsong{Song}[by={Somebody, key={C"]) {
+  "\\beginsong{Song}[by={Somebody, key={C", "\\ulIncludeOnlySongIds{alpha}, beta=F#d"]) {
   assert.ok(!completions(unrelated).some((item) => item.label === "dor"), unrelated);
 }
 

@@ -86,8 +86,7 @@
 \ulNewTagIndex{index name%plain}{output basename%plain}
 \ulShowIndex{title}{index name%plain}
 \ulShowIndex[column count]{title}{index name%plain}
-\ulIncludeOnlySongIds{song IDs%plain}
-\ulSelectionSongKey{song ID%plain}{target key%plain}
+\ulIncludeOnlySongIds{song IDs or ID=key entries%plain}
 \ulIfVariant{variant name%plain}{matching code}{other code}
 
 # From ulsbs-song.code.tex. Projects can extend the table in their class CWL.

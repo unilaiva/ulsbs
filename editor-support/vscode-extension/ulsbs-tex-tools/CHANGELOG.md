@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-- Suggest modal key suffixes after the tonic in song metadata and selection targets.
+- Suggest modal key suffixes after the tonic in song metadata and same-line
+  `id=key` entries in `\ulIncludeOnlySongIds`. The separate `\ulSelectionSongKey`
+  snippet has been removed; use `\ulIncludeOnlySongIds` instead.
 
 - Add completions and snippets for `\ulMelodyAccidentalFit` and
   `\ulMusicLayoutDiagnostics`.

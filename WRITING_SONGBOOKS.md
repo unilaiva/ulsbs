@@ -686,7 +686,7 @@ For a reusable selection, create another main document with the same class,
 needed preamble settings, and song inputs, and add this in its preamble:
 
 ```tex
-\ulIncludeOnlySongIds{morning-song,river-song,evening-song}
+\ulIncludeOnlySongIds{morning-song=D,river-song,evening-song=E&}
 ```
 
 Prefer selecting by the song's `id=`: IDs stay stable when songs are renumbered.
@@ -707,14 +707,22 @@ the previous list and starts a fresh duplicate check. Without a selection, all
 songs are included; an empty list selects none. Unselected songs do not appear in
 the indices or table of contents, although their source and hooks still run.
 
-To change the printed key of an ID-selected song, add a key override before its
-block, for example `\ulSelectionSongKey{morning-song}{D}`. This transposes the
-printed chords and melody hints in the ordinary edition and sets the starting
-key in MULTIKEY editions. The song must declare a supported `key=`. The override
-preserves the song's mode (for example, a minor song moved to `D` prints in
-`Dm`, and a Dorian song moved to `E&` prints in `E&dor`). An explicit target
-suffix must agree with the song's mode; aliases such as `m` and `ael` agree,
-but the song keeps its own suffix. Use `#` for sharp and `&` for flat. This does not regenerate chord
+Add `=key` after an ID to transpose its chords and melody hints in the ordinary
+edition and set its starting key in MULTIKEY editions. Bare IDs keep their
+source keys. Key overrides belong to the current list and are discarded when
+it is replaced. Repeating an ID prints copies in the same key. If more than
+one entry supplies a key for that ID, the last explicit key applies to all
+copies.
+
+When upgrading an older book, replace `\ulSelectionSongKey{song-id}{key}` with
+`song-id=key` in each selection list where the old override applied. See the
+[v3 migration tool](README.md#ulsbs-migrate-syntax-v3) for examples and review steps.
+
+The song must declare a supported `key=`. The override preserves the song's
+mode (for example, a minor song moved to `D` prints in `Dm`, and a Dorian song
+moved to `E&` prints in `E&dor`). An explicit target suffix must agree with the
+song's mode; aliases such as `m` and `ael` agree, but the song keeps its own
+suffix. Use `#` for sharp and `&` for flat. This does not regenerate chord
 fingerings. In ordinary ULSBS compiler builds, visible LilyPond scores using
 supported ULSBS templates are re-engraved in the requested key. If a score
 cannot be transposed, the compiler warns and keeps its original notation.

@@ -165,7 +165,7 @@ class ModalPitchTests(unittest.TestCase):
         self.assertIn("Ddor range note", self.text(words))
         self.assertIn("~Am (2 oct)", self.text(words))
         self.assertFalse(PdfStructure(plain).layers)
-        select = r"\def\ULModalSelect{\ulIncludeOnlySongIds{fixture-1}\ulSelectionSongKey{fixture-1}{D\shrp{}dor}}"
+        select = r"\def\ULModalSelect{\ulIncludeOnlySongIds{fixture-1=D\shrp{}dor}}"
         _, override = compile_fixture("pdf-modal-keys", multikey=False, preamble=select)
         words = words_and_geometry(override)
         self.assertEqual(notation_at(words, "DorianSlash"), "D#m/F#")

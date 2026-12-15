@@ -64,15 +64,9 @@ def layer_page_dependencies(pdf) -> dict[str, list[int]]:
     return {prefix: sorted(indices) for prefix, indices in pages.items()}
 
 
-@unittest.skipUnless(shutil.which("lualatex"), "LuaLaTeX unavailable")
-class StructuredKeyIntegrationTests(unittest.TestCase):
-    def test_selection_export_reads_compiled_key_without_changing_options(self) -> None:
-        filename = "multikey-metadata.tex"
-        psv_name = "multikey-metadata.ulsbs.psv"
-        source = rb"""\providecommand{\ulPdfTranspositionLayers}{false}
+INLINE_KEY_SOURCE = rb"""\providecommand{\ulPdfTranspositionLayers}{%s}
 \documentclass{ulsbs-songbook}
-\ulIncludeOnlySongIds{modal}
-\ulSelectionSongKey{modal}{D#}
+\ulIncludeOnlySongIds{modal=D#}
 \begin{document}
 \begin{ulSongs}{}
 \beginsong{Modal}[id={modal},key={Ddor}]
@@ -83,6 +77,14 @@ class StructuredKeyIntegrationTests(unittest.TestCase):
 \end{ulSongs}
 \end{document}
 """
+
+
+@unittest.skipUnless(shutil.which("lualatex"), "LuaLaTeX unavailable")
+class StructuredKeyIntegrationTests(unittest.TestCase):
+    def test_selection_export_reads_compiled_key_without_changing_options(self) -> None:
+        filename = "multikey-metadata.tex"
+        psv_name = "multikey-metadata.ulsbs.psv"
+        source = INLINE_KEY_SOURCE % b"false"
         artifacts = {psv_name: None}
         compile_fixture("multikey-metadata", multikey=False, passes=2,
                         files={filename: source}, artifacts=artifacts)
@@ -95,7 +97,24 @@ class StructuredKeyIntegrationTests(unittest.TestCase):
         self.assertEqual(song["options"]["key"], "Ddor")
         self.assertEqual(song["effective_key"], "D\u266fdor")
         self.assertEqual(song["key_info"], dict(declared_mode="dorian", tonic_pc=3,
-                                               tonic_fifths=9, signature_fifths=7))
+                                                tonic_fifths=9, signature_fifths=7))
+
+    @unittest.skipUnless(shutil.which("qpdf") and shutil.which("pdftoppm"), "PDF tools unavailable")
+    def test_inline_selection_key_sets_the_default_layer_and_offsets(self) -> None:
+        name = "multikey-metadata"
+        filename = f"{name}.tex"
+        source = INLINE_KEY_SOURCE % b"true"
+        _, pdf, envelope = compile_with_manifest(
+            name, passes=2, files={filename: source})
+        song, = envelope["multikey_info"]["songs"]
+        self.assertEqual(song["key_labels"][:2], ["D\u266fdor", "Edor"])
+        self.assertEqual(song["tonic_fifths_by_offset"][:2], [9, 4])
+        authored = (source.replace(b"modal=D#", b"modal").replace(b"key={Ddor}", b"key={D#dor}")
+                    .replace(b"[Dm/F]", b"[D#m/F#]"))
+        _, baseline = compile_fixture(name, passes=2, files={filename: authored})
+        initial = rendered_pages(pdf)
+        self.assertEqual(initial, rendered_pages(baseline))
+        self.assertNotEqual(initial, rendered_pages(PdfStructure(pdf).selected_pdf(pdf, {1: 1})))
 
 
 class MultikeyMetadataTests(unittest.TestCase):

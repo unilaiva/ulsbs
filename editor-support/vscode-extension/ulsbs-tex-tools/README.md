@@ -203,7 +203,7 @@ Use Tab to move between a snippet's editable fields.
 | `passage`, `passage*` | Normal or alternate-style passage with an optional language code and a required title argument |
 | `lilywrap` | Wrapped LilyPond environment delimiters |
 | `key={D` in `\beginsong` | Song key suffixes: `m`, `ion`, `dor`, `phr`, `lyd`, `mix`, `ael`, `loc` |
-| `ulSelectionSongKey` | Retarget a song by ID; the target argument offers the same suffixes after a tonic |
+| `ulIncludeOnlySongIds` | Select songs by ID with optional `id=key` entries; on the same line, a target offers mode suffixes after the tonic |
 | `begin{ulSongs}` | Book-level song collection with its required index-list argument |
 | `ulMelodyPrimaryPosition`, `ulMelodySecondaryPosition`, `ulMelodyStyleMapping` | Scoped melody-placement/style commands |
 | `ulMelodyAccidentalFit` | Set `false` to opt out of default accidental fitting for four circled melody notes |

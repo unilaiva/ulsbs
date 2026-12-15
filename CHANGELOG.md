@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Set selection-specific keys directly with `\ulIncludeOnlySongIds{song-id=D}`.
+  The ordinary PDF and MULTIKEY starting layer use the same target. This replaces
+  `\ulSelectionSongKey`, which is no longer defined. Use
+  [`ulsbs-migrate-syntax-v3`](README.md#ulsbs-migrate-syntax-v3) for existing books.
 - Keep chords and melody hints in `\[...]` independent of surrounding lyric
   formatting, including `\emph` and `\echo`.
 - Support modal song keys and optional uncertainty markers such as `~Am`.

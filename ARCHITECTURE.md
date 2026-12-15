@@ -62,7 +62,7 @@ The main entry points for extending or debugging the engine are:
 
 The executable wrappers are `ulsbs-compile`, `ulsbs-bookmeta`,
 `ulsbs-midi2audio`, `ulsbs-ly2tex`, `ulsbs-migrate-syntax-v1`,
-`ulsbs-migrate-syntax-v2`, and `ulsbs-test`.
+`ulsbs-migrate-syntax-v2`, `ulsbs-migrate-syntax-v3`, and `ulsbs-test`.
 The [README](README.md) documents their author-facing use; release procedures
 are in [MAINTAINERS.md](MAINTAINERS.md).
 
@@ -759,6 +759,11 @@ in the block, and `song-repeat-<source-serial>.<outline-level>` on later ones.
 ID and number freeze at collection;
 physical page and Y resolve at shipout. Only occurrences with transposable ink
 enter the multikey manifest.
+
+ID list entries can carry `id=key`. The parser keeps the ordered selector list
+separate from its target key map, which is reset with each list. The first
+matching source song freezes any target before hooks and passes it to the
+effective-key setup before ordinary rendering and MULTIKEY layer allocation.
 
 The body typesets before prelude/postlude, then assembles below the retained
 prelude. Attributions compose once in a retained horizontal box and unpack for
@@ -3268,6 +3273,14 @@ single filesystem operation. Tag renames publish without overwriting an existing
 destination. Tag and config path checks are not descriptor-anchored against
 concurrent ancestor replacement. All modes refuse symlink components and
 nonregular leaves; nonblocking opens and descriptor checks reject substituted FIFOs.
+
+### V3 selection keys
+
+The [v3 migration tool](README.md#ulsbs-migrate-syntax-v3) replaces standalone
+key commands with inline entries while leaving v1 and v2 unchanged. It can
+merge a single literal ID list and adjacent standalone overrides in the same
+file. It does not interpret TeX execution or infer which lists in other files
+used to inherit a persistent override. Such cases require author review.
 
 ## Testing
 

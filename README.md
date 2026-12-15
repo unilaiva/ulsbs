@@ -72,6 +72,7 @@ advanced diagnostic workflow, not the normal way to build a book.
   - [`ulsbs-ly2tex`](#ulsbs-ly2tex)
   - [`ulsbs-migrate-syntax-v1`](#ulsbs-migrate-syntax-v1)
   - [`ulsbs-migrate-syntax-v2`](#ulsbs-migrate-syntax-v2)
+  - [`ulsbs-migrate-syntax-v3`](#ulsbs-migrate-syntax-v3)
 - [Editor support](#editor-support)
 - [Troubleshooting](#troubleshooting)
 - [Contact](#contact)
@@ -804,7 +805,7 @@ For existing projects with legacy melody/beat syntax, convert annotations to
 melody blocks and brace-based chord alternatives. This command retains its v1
 destination syntax; it does not upgrade everything to the current API. For
 pre-v1 sources, review and apply v1 first, then [v2](#ulsbs-migrate-syntax-v2).
-New projects do not need either migration tool.
+New projects do not need the migration tools.
 
 ```sh
 ./ulsbs/ulsbs-migrate-syntax-v1 --check content/
@@ -877,6 +878,27 @@ explicitly and review the diff before writing. See the writing guide for the
 Review explicit tag-index entries containing numbered references manually: the
 runtime matches raw tag names, and migration does not strip numeric suffixes that
 could be part of a legitimate tag name.
+
+### `ulsbs-migrate-syntax-v3`
+
+Move legacy selection keys into the song ID list. For example, replace
+`\ulIncludeOnlySongIds{morning-song,evening-song}` followed by
+`\ulSelectionSongKey{morning-song}{D}` with
+`\ulIncludeOnlySongIds{morning-song=D,evening-song}`. There is no runtime alias
+for the old command.
+
+```sh
+./ulsbs/ulsbs-migrate-syntax-v3 --check my-selection_A5.tex include/
+./ulsbs/ulsbs-migrate-syntax-v3 --diff my-selection_A5.tex include/
+./ulsbs/ulsbs-migrate-syntax-v3 --write my-selection_A5.tex include/
+```
+
+The tool converts a single literal ID list near the start of a file and adjacent
+standalone key commands. Review the diff before writing. If a key was shared
+across lists or declared in a different file, move it manually into each list
+where it used to apply. The tool does not expand TeX or follow imports and
+leaves files that need manual review untouched. The v1 and v2 tools still
+handle their original upgrades; v3 does not replace them.
 
 ## Editor support
 

@@ -120,7 +120,7 @@ class SongLifecycleTests(unittest.TestCase):
 {\beginsong{First source}[id={first-song}]
 \beginverse*First selected body.\endverse\endsong}
 \setcounter{ulSongNumber}{1}
-\beginsong{Second source}[id={second-song}]
+\beginsong{Second source}[id={second-song},key={C}]
 \beginverse*Second selected body.\endverse\endsong
 \beginsong{Same ID again}[id={second-song}]
 \beginverse*Omitted same-block duplicate.\endverse\endsong
@@ -130,7 +130,7 @@ class SongLifecycleTests(unittest.TestCase):
 \beginsong{Same ID in next block}[id={second-song}]
 \beginverse*Omitted cross-block duplicate.\endverse\endsong
 \end{ulSongs}
-""", r"\ulIncludeOnlySongIds{second-song,sclearpage,first-song,first-song}"))
+""", r"\ulIncludeOnlySongIds{second-song=E,sclearpage,first-song,first-song}"))
         rows = [line.split("|")[1:4] for line in (self.book / "book.ulsbs.psv").read_text().splitlines()
                 if line.startswith("ID-NR-PAGE-Y|")]
         self.assertEqual([row[:2] for row in rows],
@@ -236,15 +236,42 @@ class SongLifecycleTests(unittest.TestCase):
 \end{ulSongs}
 """, r"""
 \ulShowKey{true}
-\ulIncludeOnlySongIds{shifted,unchanged,minor,sharp}
-\ulSelectionSongKey{shifted}{F}
-\ulSelectionSongKey{minor}{D}
-\ulSelectionSongKey{sharp}{F#}
+\ulIncludeOnlySongIds{shifted = {F}, unchanged,
+                     minor=D, sharp=F#}
 """))
         text = self.pdf_text()
         for chord, lyric in (("F", "Shifted"), ("A", "Unchanged"), ("Dm", "Minor"),
                              (r"F\s*[\u266F#]", "Sharp")):
             self.assertRegex(text, rf"(?m)^\s*{chord}\s*\n\s*{lyric} lyrics\.")
+
+    def test_inline_key_applies_to_every_copy_and_is_reset_with_the_list(self):
+        self.compile_source(document(r"""
+\begin{ulSongs}{}
+\beginsong{First occurrence}[id={sample},key={C}]
+\beginverse
+\[C]Repeated lyrics.
+\endverse\endsong
+\end{ulSongs}
+\ulIncludeOnlySongIds{sample}
+\begin{ulSongs}{}
+\beginsong{Second occurrence}[id={sample},key={C}]
+\beginverse
+\[C]Source lyrics.
+\endverse\endsong
+\end{ulSongs}
+""", r"\ulIncludeOnlySongIds{sample=D, sample=E, sample}"))
+        text = self.pdf_text()
+        self.assertEqual(len(re.findall(r"(?m)^\s*E\s*\n\s*Repeated lyrics\.", text)), 3)
+        self.assertRegex(text, r"(?m)^\s*C\s*\n\s*Source lyrics\.")
+
+    def test_invalid_inline_key_entries_are_rejected(self):
+        for label, entry, diagnostic in (
+            ("empty", "sample=", "Missing target key for selected song 'sample'"),
+            ("directive", "sclearpage=D", "Selection directive 'sclearpage' cannot take a target key"),
+        ):
+            with self.subTest(entry=entry):
+                self.compile_source(document("", rf"\ulIncludeOnlySongIds{{{entry}}}"),
+                                    failure=diagnostic, label=label)
 
     def test_initial_public_typography_preserves_font_resource_allocation(self):
         source = document(r"""

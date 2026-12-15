@@ -109,8 +109,8 @@ unavailable when the class name is on a different line from its options.
 
 After the tonic in `key={...}`, enter the mode suffix directly: `m`, `ion`,
 `dor`, `phr`, `lyd`, `mix`, `ael`, or `loc`. A bare song key is major; a bare
-target in `\ulSelectionSongKey` inherits the song's mode. TeXstudio completes
-the command and option names, not the suffixes.
+target in `\ulIncludeOnlySongIds{song-id=key}` inherits the song's mode.
+TeXstudio completes the command and option names, not the suffixes.
 
 TeXstudio does **not** understand all ULSBS syntax. In particular, its built-in LaTeX
 parser treats `\[` as display math, so `\[<C;E>Am]lyric` can receive math coloring

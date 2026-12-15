@@ -1,0 +1,138 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""Selection key migration, source preservation, and CLI behavior."""
+
+from __future__ import annotations
+
+import stat
+import subprocess
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from ulsbs.tools import migrate_syntax_v3 as migration
+
+
+LIST = r"\ulIncludeOnlySongIds{alpha,beta,alpha}"
+OVERRIDE = r"\ulSelectionSongKey{alpha}{B&dor}"
+
+
+class MigrateSyntaxV3Tests(unittest.TestCase):
+    def assert_conversion(self, source: str, expected: str) -> None:
+        result = migration.migrate_text(source)
+        self.assertTrue(result.safe, result.diagnostics)
+        self.assertEqual(result.text, expected)
+        second = migration.migrate_text(result.text)
+        self.assertTrue(second.safe, second.diagnostics)
+        self.assertEqual(second.text, expected)
+        self.assertFalse(second.converted)
+
+    def test_preserves_comments_order_repeats_accidentals_and_layout(self) -> None:
+        prefix = ("% preamble\n" + r"\documentclass[variants={default,lyric}]{ulsbs-songbook}"
+                  "\n" + r"\ulSelectionNumbering{sequential}" + "\n")
+        source = (
+            "  \\ulSelectionSongKey{alpha}{~F#mix} % keep this note\n"
+            "\\ulIncludeOnlySongIds% next line\n"
+            "  { alpha , % preserve first alpha\n"
+            "    sclearpage, beta, alpha, gamma, delta, } % list comment\n"
+            "% keep this too\n"
+            "\\ulSelectionSongKey{beta}{E&dor}\n"
+            "\\ulSelectionSongKey{gamma}{D\\shrp{}dor}\n"
+            "\\ulSelectionSongKey{delta}{B\\flt m}\n"
+        )
+        expected = (
+            "   % keep this note\n"
+            "\\ulIncludeOnlySongIds% next line\n"
+            "  { alpha=~F#mix , % preserve first alpha\n"
+            "    sclearpage, beta=E&dor, alpha=~F#mix, gamma=D\\shrp{}dor, delta=B\\flt m, } % list comment\n"
+            "% keep this too\n"
+        )
+        suffix = "\\begin{document}\n\\input{songs.tex}\n\\end{document}\n"
+        self.assert_conversion(prefix + source + suffix, prefix + expected + suffix)
+
+    def test_direct_body_and_final_line_without_newline(self) -> None:
+        self.assert_conversion("\\begin{document}\n" + LIST + "\n" + OVERRIDE,
+                               "\\begin{document}\n\\ulIncludeOnlySongIds{alpha=B&dor,beta,alpha=B&dor}\n")
+
+    def test_noop_for_current_syntax_and_opaque_regions(self) -> None:
+        source = ("% " + OVERRIDE + "\n\\verb|" + OVERRIDE + "|\n"
+                  "\\begin{verbatim}\n" + OVERRIDE + "\n\\end{verbatim}\n"
+                  "\\url{https://example.test/" + OVERRIDE + "}\n"
+                  "\\lilypond{ " + OVERRIDE + " }\n"
+                  r"\ulSelectionSongKeyExtra{literal}\ulIncludeOnlySongIds{alpha=B&,alpha}")
+        self.assert_conversion(source, source)
+
+    def test_unsafe_inputs_require_actionable_review_without_edits(self) -> None:
+        cases = (
+            (OVERRIDE, "exactly one"),
+            (LIST + "\n" + OVERRIDE + "\n" + LIST, "exactly one"),
+            (LIST + "\n" + OVERRIDE + "\n" + r"\ulIncludeOnlySongs{5}", "exactly one"),
+            (r"\ulIncludeOnlySongIds{alpha=C,beta}" + "\n" + OVERRIDE, "existing inline targets"),
+            (r"\ulIncludeOnlySongIds{\songIds}" + "\n" + OVERRIDE, "literal comma-separated"),
+            (r"\ulIncludeOnlySongIds{alpha" + "\n" + OVERRIDE, "balanced literal"),
+            (r"\ulIncludeOnlySongIds{other}" + "\n" + OVERRIDE, "does not appear"),
+            (r"\ulIncludeOnlySongIds{sclearpage}" + "\n" +
+             r"\ulSelectionSongKey{sclearpage}{D}", "layout directive"),
+            (LIST + "\n" + OVERRIDE + "\n" + OVERRIDE, "more than one override"),
+            (LIST + "\n" + r"\ulSelectionSongKey{alpha}{\computed}", "literal ID and target"),
+            (LIST + "\n" + r"\ulSelectionSongKey{alpha}{D\shrpdor}", "literal ID and target"),
+            (LIST + "\n" + r"\ulSelectionSongKey{alpha}{Dinvalid}", "literal ID and target"),
+            (LIST + "\n" + r"\ulSelectionSongKey{ alpha }{C}", "literal ID and target"),
+            (LIST + "\n" + r"\ulSelectionSongKey{alpha}{C% note" + "\n}", "one-line"),
+            (LIST + "\n" + r"\input{other}" + "\n" + OVERRIDE, "adjacent"),
+            (LIST + "\n" + OVERRIDE + r"\relax", "trailing comment"),
+            (r"\def\myselection{" + "\n" + LIST + "\n" + OVERRIDE + "\n}", "direct initial"),
+            (r"\iftrue" + "\n" + LIST + "\n" + OVERRIDE + "\n\\fi", "direct initial"),
+            (r"\let\alias=" + "\n" + OVERRIDE + "\n" + LIST, "direct initial"),
+            (r"\csname ulSelection% split" + "\nSongKey\\endcsname{alpha}{C}", "named control"),
+            (LIST + "\n" + OVERRIDE + "\n" + r"\csname ulIncludeOnlySongIds\endcsname{alpha}",
+             "named control"),
+        )
+        for source, reason in cases:
+            with self.subTest(source=source):
+                result = migration.migrate_text(source)
+                self.assertFalse(result.safe)
+                self.assertEqual(result.text, source)
+                self.assertIn(reason, result.diagnostics[0].message)
+                self.assertIn(r"\ulIncludeOnlySongIds{id=target,...}", result.diagnostics[0].message)
+
+    def test_cli_modes_and_cross_file_review(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            safe, unsafe, separate = (root / f"{name}.tex" for name in ("safe", "unsafe", "list"))
+            original = (LIST + "\r\n" + OVERRIDE + "\r\n").encode()
+            safe.write_bytes(original)
+            safe.chmod(0o640)
+            unsafe.write_bytes(("% separate file\r\n  " + OVERRIDE).encode())
+            separate.write_text(LIST, encoding="utf-8")
+            for mode, path, status in (
+                ("--check", safe, 1), ("--diff", safe, 0), ("--diff", unsafe, 1),
+                ("--write", root, 1), ("--check", safe, 0),
+            ):
+                with self.subTest(mode=mode, path=path):
+                    with redirect_stdout(StringIO()) as diff, redirect_stderr(StringIO()) as errors:
+                        self.assertEqual(migration.main([mode, str(path)]), status)
+                    if path == safe and mode == "--diff":
+                        self.assertIn(r"+\ulIncludeOnlySongIds{alpha=B&dor,beta,alpha=B&dor}", diff.getvalue())
+                        self.assertEqual(safe.read_bytes(), original)
+                    else:
+                        self.assertEqual(diff.getvalue(), "")
+                    if path in {unsafe, root}:
+                        self.assertIn(f"{unsafe}:2:3:", errors.getvalue())
+            self.assertEqual(safe.read_bytes(), b"\\ulIncludeOnlySongIds{alpha=B&dor,beta,alpha=B&dor}\r\n")
+            self.assertEqual(stat.S_IMODE(safe.stat().st_mode), 0o640)
+            self.assertEqual(unsafe.read_bytes(), ("% separate file\r\n  " + OVERRIDE).encode())
+            self.assertEqual(separate.read_text(encoding="utf-8"), LIST)
+            self.assertEqual(set(root.iterdir()), {safe, unsafe, separate})
+
+    def test_launcher_from_outside_checkout(self) -> None:
+        launcher = Path(__file__).resolve().parents[1] / "ulsbs-migrate-syntax-v3"
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "book.tex").write_text(LIST + "\n" + OVERRIDE, encoding="utf-8")
+            proc = subprocess.run([launcher, ".", "--diff"], cwd=root, capture_output=True, text=True)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("+++ book.tex", proc.stdout)
+            self.assertIn(r"\ No newline at end of file", proc.stdout)

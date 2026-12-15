@@ -133,8 +133,8 @@
 
   "Select songs by ID (ULSBS)": {
     "prefix": "ulIncludeOnlySongIds",
-    "body": "\\ulIncludeOnlySongIds{${1:morning-song,evening-song}}",
-    "description": "Preferred selection by stable song IDs. Use in the preamble or between ulSongs blocks."
+    "body": "\\ulIncludeOnlySongIds{${1:morning-song=D,evening-song}}",
+    "description": "Select by stable song IDs, optionally using id=key to transpose a song. Use in the preamble or between ulSongs blocks."
   },
 
   "Select songs by printed number (ULSBS)": {
@@ -147,12 +147,6 @@
     "prefix": "ulSelectionNumbering",
     "body": "\\ulSelectionNumbering{${1|source,sequential|}}",
     "description": "Keep source numbers (default) or number selected songs in print order from 1. Use in the preamble."
-  },
-
-  "Set a selected song's printed key (ULSBS)": {
-    "prefix": "ulSelectionSongKey",
-    "body": "\\ulSelectionSongKey{${1:morning-song}}{${2:D}}",
-    "description": "Transpose an ID-selected song. A bare target tonic inherits the song's declared mode; an explicit mode must match."
   },
 
   "Tag-definition file (ULSBS)": {

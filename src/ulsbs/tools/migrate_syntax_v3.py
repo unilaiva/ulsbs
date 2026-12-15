@@ -1,0 +1,228 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Move standalone selection keys into one adjacent literal ID list (syntax v3)."""
+
+from __future__ import annotations
+
+import argparse
+import difflib
+import re
+import sys
+from collections import defaultdict
+from typing import Sequence
+
+from ..pitch_metadata import MODE_BY_SUFFIX
+from .migrate_syntax_v2 import (
+    Result, Token, _EditPlan, _apply_edit_plans, _group, _paths, _scan, _space,
+)
+from .source_edit import read_source
+
+
+_OLD = "ulSelectionSongKey"
+_LIST = "ulIncludeOnlySongIds"
+_LAYOUT = {"brk", "hardbrk", "forcebrk", "nextcol", "sclearpage", "scleardpage", "sclearoddpage"}
+_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]*")
+_TARGET = (
+    r"(?:\\?~)?[A-G](?:[#&]|\\(?:shrp|flt)(?:\{\}|[ \t]+|(?![A-Za-z])))?(?:"
+    + "|".join(MODE_BY_SUFFIX) + ")"
+)
+_OVERRIDE = re.compile(
+    r"\\" + _OLD + r"[ \t]*\{(" + _ID.pattern + r")\}[ \t]*\{(" + _TARGET + r")\}"
+)
+_LIST_NAMES = {_LIST, "ulIncludeOnlySongs"}
+_NAMED = re.compile("|".join(r"\s*".join(name) for name in sorted(_LIST_NAMES | {_OLD})))
+_END_CSNAME = re.compile(r"\s*\\endcsname(?![A-Za-z])")
+
+
+def _literal_reference(token: Token, visible: str) -> str | None:
+    """Recognize explicit csname spellings, not computed control sequences."""
+    if token.name in {"csname", "ifcsname"}:
+        match = _NAMED.match(visible, _space(visible, token.end))
+        if match and _END_CSNAME.match(visible, match.end()):
+            return "".join(match[0].split())
+    elif token.name in {"@nameuse", "@namedef", "@ifundefined"}:
+        group = _group(visible, token.end)
+        if group and (match := _NAMED.fullmatch(visible[group[0]:group[1]].strip())):
+            return "".join(match[0].split())
+    return None
+
+
+def _direct_prefix(text: str, tokens: dict[int, Token], stop: int) -> bool:
+    """Accept only known initial declarations, not arguments or delayed/conditional code."""
+    pos = _space(text, 0)
+    for name in ("documentclass", "ulSelectionNumbering", "begin"):
+        if pos == stop:
+            return True
+        token = tokens.get(pos)
+        if token is None or token.name != name:
+            continue
+        end = token.end
+        if name == "documentclass":
+            option = _group(text, end, "[", "]")
+            if option:
+                # Class options containing executable tokens are not a proved boundary.
+                if re.search(r"[\\#]", text[option[0]:option[1]]):
+                    return False
+                end = option[1] + 1
+        group = _group(text, end)
+        if group is None:
+            return False
+        value = text[group[0]:group[1]]
+        if name == "documentclass":
+            if not _ID.fullmatch(value):
+                return False
+            release = _group(text, group[1] + 1, "[", "]")
+            if release:
+                if not re.fullmatch(r"[0-9/=.-]+", text[release[0]:release[1]]):
+                    return False
+                group = release
+        elif value not in ({"source", "sequential"} if name == "ulSelectionNumbering" else {"document"}):
+            return False
+        pos = _space(text, group[1] + 1)
+    return pos == stop
+
+
+def migrate_text(text: str, *, at_letter: bool = False) -> Result:
+    """Plan an all-or-nothing edit of one file; never follow inputs or expand TeX."""
+    plan = _EditPlan(text)
+    scan_issues: list[tuple[int, str]] = []
+    tokens, visible, _ = _scan(text, at_letter, lambda p, m: scan_issues.append((p, m)))
+    overrides = [token for token in tokens if token.name == _OLD]
+
+    def review(pos: int, reason: str) -> None:
+        plan.issue(pos, f"\\{_OLD} requires manual migration: {reason}; "
+                   f"move the intended targets into \\{_LIST}{{id=target,...}}")
+
+    for token in tokens:
+        reference = _literal_reference(token, visible)
+        if reference == _OLD or (overrides and reference in _LIST_NAMES):
+            review(token.start, f"named control-sequence reference to {reference}")
+    for pos, reason in scan_issues:
+        if overrides or _OLD in text[pos:]:
+            review(pos, reason)
+    if not overrides or plan.diagnostics:
+        return _apply_edit_plans(text, plan)
+
+    lists = [token for token in tokens if token.name in _LIST_NAMES]
+    if len(lists) != 1 or lists[0].name != _LIST:
+        for token in overrides:
+            review(token.start, "expected exactly one ID selection list and no other selection lists in this file")
+        return _apply_edit_plans(text, plan)
+
+    selection = lists[0]
+    group = _group(text, selection.end)
+    if not group or re.search(r"\n[ \t\r]*\n", text[selection.end:group[1]]):
+        review(selection.start, "expected one balanced literal ID list without blank lines")
+        return _apply_edit_plans(text, plan)
+    start, end = group
+    offsets: dict[str, list[int]] = defaultdict(list)
+    pos = _space(text, start)
+    while pos < end:
+        match = _ID.match(text, pos, end)
+        if match:
+            offsets[match[0]].append(match.end())
+            pos = _space(text, match.end())
+            if pos == end:
+                break
+            if text[pos] == ",":
+                pos = _space(text, pos + 1)
+                continue
+        review(pos, "expected literal comma-separated IDs without existing inline targets")
+        return _apply_edit_plans(text, plan)
+
+    targets: dict[str, str] = {}
+    cursor: int | None = None
+    for token in sorted([selection, *overrides], key=lambda token: token.start):
+        line_start = text.rfind("\n", 0, token.start) + 1
+        if text[line_start:token.start].strip(" \t"):
+            review(token.start, "expected a standalone command starting on its own line")
+            break
+        if cursor is None:
+            if not _direct_prefix(text, {t.start: t for t in tokens}, token.start):
+                review(token.start, "selection block is not in a direct initial document position")
+                break
+        elif _space(text, cursor) != token.start:
+            review(token.start, "overrides must be adjacent to the list, separated only by whitespace or comments")
+            break
+
+        match = None if token == selection else _OVERRIDE.match(text, token.start)
+        if token != selection and not match:
+            review(token.start, "expected a one-line override with a literal ID and target key")
+            break
+        cursor = match.end() if match else end + 1
+        line_end = text.find("\n", cursor)
+        line_end = len(text) if line_end < 0 else line_end + 1
+        tail = text[cursor:line_end].lstrip(" \t")
+        if tail.strip("\r\n") and not tail.startswith("%"):
+            review(token.start, "only a trailing comment may follow a standalone command")
+            break
+        if match:
+            song_id, target = match.groups()
+            if song_id in _LAYOUT:
+                review(token.start, f"{song_id!r} is a layout directive, not a song ID")
+            elif song_id not in offsets:
+                review(token.start, f"{song_id!r} does not appear in the selection list")
+            elif song_id in targets:
+                review(token.start, f"{song_id!r} has more than one override")
+            else:
+                targets[song_id] = target
+                # Remove the line rather than creating a new blank (paragraph) line.
+                span = (token.start, cursor) if tail.startswith("%") else (line_start, line_end)
+                plan.edit(*span, "", _OLD)
+
+    if not plan.diagnostics:
+        for song_id, target in targets.items():
+            for offset in offsets[song_id]:
+                plan.edit(offset, offset, "=" + target, _LIST)
+    return _apply_edit_plans(text, plan)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Check, diff, or atomically rewrite validated project source files."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    modes = parser.add_mutually_exclusive_group(required=True)
+    modes.add_argument("--check", action="store_true", help="exit 1 for changes or diagnostics")
+    modes.add_argument("--diff", action="store_true", help="show validated unified diffs")
+    modes.add_argument("--write", action="store_true", help="atomically write validated files")
+    parser.add_argument("paths", nargs="+", metavar="PATH")
+    args = parser.parse_intermixed_args(argv)
+    path_errors: list[OSError] = []
+    try:
+        paths = _paths(args.paths, errors=path_errors)
+    except ValueError as exc:
+        parser.error(str(exc))
+
+    changed = 0
+    review = len(path_errors)
+    for error in path_errors:
+        print(f"source traversal requires review: {error}", file=sys.stderr)
+    for path in paths:
+        try:
+            source = read_source(path)
+            result = migrate_text(source.text, at_letter=path.suffix in {".cls", ".sty"})
+            for diagnostic in result.diagnostics:
+                print(f"{path}:{diagnostic.line}:{diagnostic.column}: {diagnostic.message}",
+                      file=sys.stderr)
+            if not result.safe:
+                review += 1
+            elif result.text != source.text:
+                changed += 1
+                if args.diff:
+                    for line in difflib.unified_diff(
+                        source.text.splitlines(True), result.text.splitlines(True),
+                        fromfile=str(path), tofile=str(path),
+                    ):
+                        sys.stdout.write(line if line.endswith("\n") else
+                                         line + "\n\\ No newline at end of file\n")
+                elif args.write:
+                    source.replace(result.text)
+        except (OSError, ValueError) as exc:
+            print(f"{path}: {exc}", file=sys.stderr)
+            review += 1
+    print(f"Scanned {len(paths) + len(path_errors)} files; {changed} would change; {review} need review.",
+          file=sys.stderr)
+    return int(bool(review or (args.check and changed)))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

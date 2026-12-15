@@ -91,10 +91,7 @@ class LilyPondScoreIntegrationTests(unittest.TestCase):
                 (root / child).mkdir()
             doc = root / 'book.tex'
             (root / 'include/selection.tex').write_text(r'''
-\ulIncludeOnlySongIds{shifted,custom,unchanged}
-\ulSelectionSongKey{shifted}{E&dor}
-\ulSelectionSongKey{custom}{D}
-\ulSelectionSongKey{skipped}{D}
+\ulIncludeOnlySongIds{shifted=E&dor,custom=D,unchanged}
 ''', encoding='utf-8')
             supported = r'''
 \include "ulsbs-include-head.ly"
@@ -181,7 +178,7 @@ theChords = \chordmode { d1:m d1:m }
                                     for item in warnings), warnings)
 
                 # Warm build of the same book without a selection must not reuse dispatch.
-                doc.write_text(source(r'\ulSelectionSongKey{shifted}{E&dor}'), encoding='utf-8')
+                doc.write_text(source(''), encoding='utf-8')
                 build()
                 self.assertFalse(request_path.exists())
                 self.assertFalse(variants_path.exists())
