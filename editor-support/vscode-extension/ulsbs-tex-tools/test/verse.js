@@ -159,6 +159,27 @@ assert.ok(config.brackets.some(([begin, end]) =>
   begin === "\\begin{ulSongs}" && end === "\\end{ulSongs}"));
 assert.ok(completions("\\begin{ulS").some((item) => item.label === "ulSongs"));
 assert.ok(completions("\\begin{ulSongs}{titleidx}\n\\end{ulS").some((item) => item.label === "ulSongs"));
+assert.equal(completions("\\begin{ulChord").find((item) => item.label === "ulChordBoxGrid").insertText.value,
+  "ulChordBoxGrid}\n$0\n\\end{ulChordBoxGrid}");
+assert.ok(completions("\\begin{ulChordBoxGrid}[2pt]\n\\end{ulChord").some((item) => item.label === "ulChordBoxGrid"));
+assert.ok(!completions("\\end{").some((item) => item.label === "ulChordBoxGrid"));
+for (const literalExample of [
+  "\\verb%\\begin{ulChordBoxGrid}%",
+  "\\verb|\\begin{lilypond}|",
+  "\\begin{verbatim}\n\\end {verbatim}\n\\begin{ulChordBoxGrid}\n\\end{verbatim}",
+  "\\begin{% join\n verbatim}\n\\begin{ulChordBoxGrid}\n\\end{verbatim}",
+  "\\lilypond{ \\begin{ulChordBoxGrid} }",
+  "\\begin{lilypond} \\begin{ulChordBoxGrid} \\end{lilypond}",
+  '\\begin{lilypond} "\\begin{lilypond}" \\end{lilypond}'
+]) {
+  assert.ok(completions(literalExample + "\n\\begin{ulChord").some((item) => item.label === "ulChordBoxGrid"));
+}
+assert.ok(completions("\\verb|\\[ \\begin{ulChordBoxGrid}| \\begin{ulChord")
+  .some((item) => item.label === "ulChordBoxGrid"));
+assert.equal(completions("\\gchord").find((item) => item.label.label === "gchordbox").insertText.value,
+  "gchordbox{${1:C}}{${2:X32010:032010}}$0");
+assert.equal(completions("\\beginsong{Test}\n\\beginverse\n\\lyrs").find((item) => item.label.label === "lyrspace").insertText.value,
+  "lyrspace${1|,*|}$0");
 
 const staticSnippets = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "snippets", "latex.json"), "utf8"));
 for (const snippet of Object.values(staticSnippets)) {
@@ -175,7 +196,10 @@ for (const [prefix, body] of [
   ["variants", "variants={default,lyric,charango,bassclef}$0"],
   ["ulLocalShow", `\\ulLocalShow{\${1|${localFeatures.join(",")}|}}{\${2|true,false|}}$0`],
   ["ulIfVariant", "\\ulIfVariant{${1|default,lyric,charango,bassclef|}}{${2:yes}}{${3:no}}$0"],
-  ["ulIfMusical", "\\ulIfMusical{${1:yes}}{${2:no}}$0"]
+  ["ulIfMusical", "\\ulIfMusical{${1:yes}}{${2:no}}$0"],
+  ["lyrspace", "\\lyrspace[${1:1.5}]$0"],
+  ["lyrspace*", "\\lyrspace*$0"],
+  ["gchordbox", "\\gchordbox{${1:C}}{${2:X32010:032010}}$0"]
 ]) {
   const matches = Object.values(staticSnippets).filter((snippet) => snippet.prefix === prefix);
   assert.equal(matches.length, 1, prefix);
@@ -205,6 +229,9 @@ assert.equal(Object.values(staticSnippets).find((entry) => entry.prefix === "ulV
 assert.ok(Object.values(staticSnippets).some((snippet) =>
   Array.isArray(snippet.body) && snippet.body.includes("\\begin{ulSongs}{${1:titleidx,authidx,tagidx}}") &&
   snippet.body.includes("\\end{ulSongs}")));
+assert.ok(Object.values(staticSnippets).some((snippet) =>
+  Array.isArray(snippet.body) && snippet.body.includes("\\begin{ulChordBoxGrid}") &&
+  snippet.body.includes("\\end{ulChordBoxGrid}")));
 assert.equal(completions("\\begin{ulS").find((item) => item.label === "ulSongs").insertText.value,
   "ulSongs}{${1:titleidx,authidx,tagidx}}\n$0\n\\end{ulSongs}");
 assert.equal(completions("\\begin{pass").find((item) => item.label === "passage").insertText.value,

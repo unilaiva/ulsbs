@@ -70,10 +70,15 @@
 \ulFormatAltChordKey{effective key%plain}
 \ulMultikeyAltChordsOriginalOnly{true or false%plain}
 \ac{ending number}{chord%plain}
-\ulSpace
-\ulSpace[factor]
-\ulSpace*
-\ulSpace*[factor]
+\lyrspace
+\lyrspace[factor]
+\lyrspace*
+\lyrspace*[factor]
+\gchordbox{chord%plain}{fingering specification%plain}
+\begin{ulChordBoxGrid}
+\begin{ulChordBoxGrid}[gap]
+\end{ulChordBoxGrid}
+\ulRenderTransposedChordBox{chord%plain}{fingering specification%plain}
 \e
 
 \ulMainChapter{title}{color}#L1

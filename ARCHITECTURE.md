@@ -970,20 +970,20 @@ no ink would overhang the break. Authored spacing constructs, unrecognized word
 boundaries and runs too wide for the current paragraph keep their legacy widths.
 The later geometry passes still own vertical alignment and interline clearance.
 
-`\ulSpace` emits real interword glue, scales its width, stretch and shrink,
+`\lyrspace` emits real interword glue, scales its width, stretch and shrink,
 and marks it when lane-aware spacing is enabled. A marked space can join two
 eligible words in the same pass; ordinary glue remains a boundary. Clearance is
 tested at the glue's minimum width. When ink would protrude at a wrap, a
 discretionary reserves the missing width only on the broken line, while the real
 glue retains its stretch and shrink on an unbroken line.
 
-Unstarred `\ulSpace` also marks its glue as explicit regardless of the lane
+Unstarred `\lyrspace` also marks its glue as explicit regardless of the lane
 policy. The measure renderer checks that marker before removing and restoring
 the trailing glue around its break penalty. Consecutive bars use the fallback
 `\ulMeasureBarGap` only in the absence of explicit glue; bars themselves still
 stop lane-aware runs.
 
-`\ulSpace*` uses the retained lyric advance and intervening lyric-free
+`\lyrspace*` uses the retained lyric advance and intervening lyric-free
 annotation stacks to center an authored hyphen. It replaces only a synthetic
 hyphen at that boundary and makes the starred discretionary the breakpoint.
 Neither marking nor replay is repeated to compute the final width.
@@ -1104,15 +1104,15 @@ and the selected presets, not duplicated numeric tables here.
 
 ### Chord diagrams for guitar
 
-`ulsbs-diagrams.code.tex` owns `\gtab{name}{spec}`, its source-transposition
-fallback and deferred chord-annotation insets. `ulChordDiagramGrid` is a reusable
-layout environment around ordinary `\gtab` calls. Its sole optional argument is
+`ulsbs-diagrams.code.tex` owns `\gchordbox{name}{spec}`, its source-transposition
+fallback and deferred chord-annotation insets. `ulChordBoxGrid` is a reusable
+layout environment around ordinary `\gchordbox` calls. Its sole optional argument is
 the dimension used for the row gap and minimum column gap, defaulting to `1.5pt`:
-`\begin{ulChordDiagramGrid}[1.5pt] ... \end{ulChordDiagramGrid}`. There is no
+`\begin{ulChordBoxGrid}[1.5pt] ... \end{ulChordBoxGrid}`. There is no
 author-facing column-count setting.
 
 The environment consumes input incrementally rather than capturing its whole
-body. Each `\gtab` must establish its accidental catcode scope before reading
+body. Each `\gchordbox` must establish its accidental catcode scope before reading
 the name, and its colon scope before reading the specification; raw `#` and `&`
 therefore retain their ordinary diagram-name meaning inside the grid. Each item
 is measured and rendered exactly once, and its finished box is retained for
@@ -1142,13 +1142,13 @@ Each grid item's baseline is the fretboard's nut/top-fret rule, not its title,
 open/mute marks or overall box edge. Row layout preserves that reference across
 different fret counts and finger-label/title extents, so neighboring fretboards
 do not shift vertically. This alignment is local to the grid; existing
-standalone and inline `\gtab` appearance and annotation-inset behavior remain
+standalone and inline `\gchordbox` appearance and annotation-inset behavior remain
 unchanged.
 
 Source-transposition dispatch is unchanged: offsets congruent to zero modulo
-12 retain the diagram; other offsets invoke `\gtabtrans{name}{spec}`, whose
+12 retain the diagram; other offsets invoke `\ulRenderTransposedChordBox{name}{spec}`, whose
 default emits only the transposed name. The fallback's local direct-draw
-`\gtab` binding still permits a custom replacement without recursive dispatch.
+`\gchordbox` binding still permits a custom replacement without recursive dispatch.
 The grid is layout, not a set of twelve interactive fingerings: diagrams remain
 outside multikey PDF switching.
 
@@ -3317,7 +3317,7 @@ destination. Tag and config path checks are not descriptor-anchored against
 concurrent ancestor replacement. All modes refuse symlink components and
 nonregular leaves; nonblocking opens and descriptor checks reject substituted FIFOs.
 
-### V3 selection keys, verse modifiers, and alternate headings
+### V3 source migration
 
 The [v3 migration tool](README.md#ulsbs-migrate-syntax-v3) replaces standalone
 key commands with inline entries and removes the obsolete `+` verse modifier
@@ -3327,6 +3327,11 @@ TeX execution or infer which lists in other files used to inherit a persistent
 override. Such cases require author review.
 It also lifts a literal `\id` into `\altchords` heading options without
 reserializing the chord body. Multiple headings in a set need manual review.
+
+The final rename pass operates on literal TeX control words and known
+environment arguments, not comments, verbatim, URLs or embedded LilyPond. It
+also handles literal references to the grid and rendering hook. Running it
+after the heading migration lets it rename commands moved into a new label.
 
 ## Testing
 

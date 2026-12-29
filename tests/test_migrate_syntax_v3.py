@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""V3 selection, verse, and alternate heading migration and CLI behavior."""
+"""V3 selection, verse, alternate heading, and authoring name migration."""
 
 from __future__ import annotations
 
@@ -97,6 +97,52 @@ class MigrateSyntaxV3Tests(unittest.TestCase):
         result = migration.migrate_text(source)
         self.assertFalse(result.safe)
         self.assertEqual(result.text, source)
+
+    def test_renames_authoring_commands_and_literal_environment_references(self) -> None:
+        self.assert_conversion(
+            "\\begin% keep\r\n{ulChordDiagramGrid}[2pt]\r\n"
+            r"\gtab{F#}{244222}\ulSpace\ulSpace*[1.5]word\end{ulChordDiagramGrid}"
+            r"\renewcommand{\gtabtrans}[2]{\gtab{#1}{#2}}"
+            r"\let\oldgrid\ulChordDiagramGrid\let\closegrid\endulChordDiagramGrid"
+            r"\AtBeginEnvironment{ulChordDiagramGrid}{}\AddToHook{env/ulChordDiagramGrid/after}{}"
+            r"\csname gtabtrans\endcsname\csname endulChordDiagramGrid\endcsname",
+            "\\begin% keep\r\n{ulChordBoxGrid}[2pt]\r\n"
+            r"\gchordbox{F#}{244222}\lyrspace\lyrspace*[1.5]word\end{ulChordBoxGrid}"
+            r"\renewcommand{\ulRenderTransposedChordBox}[2]{\gchordbox{#1}{#2}}"
+            r"\let\oldgrid\ulChordBoxGrid\let\closegrid\endulChordBoxGrid"
+            r"\AtBeginEnvironment{ulChordBoxGrid}{}\AddToHook{env/ulChordBoxGrid/after}{}"
+            r"\csname ulRenderTransposedChordBox\endcsname\csname endulChordBoxGrid\endcsname",
+        )
+
+    def test_authoring_renames_ignore_literal_text_and_opaque_regions(self) -> None:
+        old = r"\ulSpace* \gtab{C}{X32010} \gtabtrans \begin{ulChordDiagramGrid}"
+        source = (f"% {old}\n\\verb+{old}+\n\\url{{{old}}}\n"
+                  f"\\begin{{lilypond}}\n{old}\n\\end{{lilypond}}\n"
+                  f"\\begin{{verbatim}}\n{old}\n\\end{{verbatim}}\n"
+                  f"\\begin{{% join\n verbatim}}\n{old}\n\\end{{verbatim}}\n"
+                  f"\\begin{{verbatim*}}\n\\end {{verbatim*}}\n{old}\n\\end{{verbatim*}}\n"
+                  f"\\begin{{lily% join\n pond}}\n{old}\n\\end{{lilypond}}\n"
+                  r"\texttt{ulChordDiagramGrid}\begin{ulChordDiagramGridOther}"
+                  r"\gtabOther\gtabtransOther\ulSpaceOther\makeatletter\gtab@private\makeatother")
+        self.assert_conversion(source, source)
+
+    def test_renames_authoring_commands_in_moved_heading(self) -> None:
+        self.assert_conversion(r"\beginverse+\altchords{\id{(C) \gtab{C}{X32010}}|C}\ulSpace*",
+                               r"\beginverse\altchords[label={\gchordbox{C}{X32010}}, key={C}]{|C}\lyrspace*")
+
+    def test_unsafe_rename_prevents_structural_edits(self) -> None:
+        for source, reason in (
+            ("\\beginverse+\n\\csname gt% split\nab\\endcsname", "fragmented control-sequence"),
+            ("\\begin{ulChordDiagram% split\n Grid}\\gtab{C}{X32010}\\end{ulChordDiagramGrid}",
+             "fragmented environment name"),
+            ("\\AddToHook{env/ulChordDiagram% split\n Grid/begin}{}\\ulSpace", "fragmented environment name"),
+            ("\\ulSpace\n\\verb|unterminated\n\\gtab", "unterminated inline verbatim"),
+        ):
+            with self.subTest(source=source):
+                result = migration.migrate_text(source)
+                self.assertFalse(result.safe)
+                self.assertEqual(result.text, source)
+                self.assertIn(reason, result.diagnostics[0].message)
 
     def test_lifts_alternate_headings_without_changing_chord_material(self) -> None:
         for before, after in (

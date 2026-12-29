@@ -210,13 +210,13 @@ Earlier \[<F>Fmaj7]lo\[<E>]ve\[<C>]ly
 \beginverse*
 \spaceskip=5pt plus 2pt minus 1pt\relax
 \MeasureSpace{literal}{ }
-\MeasureSpace{default}{\ulSpace}
-\MeasureSpace{one}{\ulSpace[1]}
-\MeasureSpace{scaled}{\ulSpace[1.5] }
-\MeasureSpace{zero}{\ulSpace[0]}
+\MeasureSpace{default}{\lyrspace}
+\MeasureSpace{one}{\lyrspace[1]}
+\MeasureSpace{scaled}{\lyrspace[1.5] }
+\MeasureSpace{zero}{\lyrspace[0]}
 \meter{}{}\[<*>]|\[C]BarZero
-\meter{}{}\[<*>]\ulSpace|\[C]BarOne
-\meter{}{}\[<*>]\ulSpace[1.5]|\[C]BarWide
+\meter{}{}\[<*>]\lyrspace|\[C]BarOne
+\meter{}{}\[<*>]\lyrspace[1.5]|\[C]BarWide
 \endverse\endsong\end{ulSongs}
 """, r"""
 \newcommand\MeasureSpace[2]{\setbox0=\hbox{X\spacefactor=1000\relax
@@ -240,18 +240,18 @@ Earlier \[<F>Fmaj7]lo\[<E>]ve\[<C>]ly
 \typeout{DEFAULT-BAR-GAP=\the\dimexpr1.2em\relax}
 \meter{}{}blah blah ||Bare
 blah blah | |Ordinary
-blah blah |\ulSpace[0] |Zero
-blah blah |\ulSpace[1] |Single
-blah blah |\ulSpace[5] |Scaled
-blah blah | \ulSpace[5] |Spaced
+blah blah |\lyrspace[0] |Zero
+blah blah |\lyrspace[1] |Single
+blah blah |\lyrspace[5] |Scaled
+blah blah | \lyrspace[5] |Spaced
 {\ulLaneAwareAnnotationSpacing{false}
-blah blah |\ulSpace[0] |DisabledZero
-blah blah |\ulSpace[1] |DisabledSingle
-blah blah |\ulSpace[5] |DisabledScaled
+blah blah |\lyrspace[0] |DisabledZero
+blah blah |\lyrspace[1] |DisabledSingle
+blah blah |\lyrspace[5] |DisabledScaled
 }
 {\renewcommand{\ulMeasureBarGap}{8pt}
 blah blah ||Custom
-blah blah |\ulSpace[5]|CustomScaled
+blah blah |\lyrspace[5]|CustomScaled
 }
 blah blah ||Restored
 \endverse\endsong\end{ulSongs}
@@ -272,13 +272,13 @@ blah blah ||Restored
 \beginverse*
 \[<C>]Tu |luz, \[<E>]tu Control
 {\ulLaneAwareAnnotationSpacing{false}
-\[<C>]Tu |\[Fmaj7]luz,\ulSpace\[<E>]tu Disabled
+\[<C>]Tu |\[Fmaj7]luz,\lyrspace\[<E>]tu Disabled
 }
 \[<C>]Tu |\[Fmaj7]luz, \[<E>]tu Ordinary
-\[<C>]Tu |\[Fmaj7]luz,\ulSpace\[<E>]tu Marked
-\[<C>]Tu |\[Fmaj7]luz,\ulSpace[1.5]\[<E>]tu Scaled
-{\ulMelodyPrimaryPosition{low}\[<C>]Tu |\[Fmaj7]luz,\ulSpace\[<E>]tu Low}
-\[<C>]Tu |\[Fmaj7]luz,\ulSpace\[<E @ 0pt>]tu Offset
+\[<C>]Tu |\[Fmaj7]luz,\lyrspace\[<E>]tu Marked
+\[<C>]Tu |\[Fmaj7]luz,\lyrspace[1.5]\[<E>]tu Scaled
+{\ulMelodyPrimaryPosition{low}\[<C>]Tu |\[Fmaj7]luz,\lyrspace\[<E>]tu Low}
+\[<C>]Tu |\[Fmaj7]luz,\lyrspace\[<E @ 0pt>]tu Offset
 \endverse\endsong\end{ulSongs}
 """)
         words = words_and_geometry((self.book / "book.pdf").read_bytes())
@@ -304,10 +304,10 @@ blah blah ||Restored
 \begin{ulSongs}{}\beginsong{Wrapping spaces}
 \beginverse*
 \hsize=32pt\setlength\ulContentIndentWidth{0pt}
-\[Fmaj7]luz,\ulSpace\[<E>]tu
+\[Fmaj7]luz,\lyrspace\[<E>]tu
 \[Fmaj7]luz, \[<E>]tu
 \hsize=53pt
-Way \[Fmaj7]luz,\ulSpace\[<E>]tu
+Way \[Fmaj7]luz,\lyrspace\[<E>]tu
 \endverse\endsong\end{ulSongs}
 """)
         words = words_and_geometry((self.book / "book.pdf").read_bytes())
@@ -326,23 +326,23 @@ Way \[Fmaj7]luz,\ulSpace\[<E>]tu
 \begin{ulSongs}{}\beginsong{Continuation spaces}[key={C}]
 \beginverse*\memorize
 \ulLaneAwareAnnotationSpacing{false}
-di|\[<C>]vi\[<*>]\ulSpace*na ExplicitBeat
-di|\[<C>]vi\[Fmaj7]\ulSpace*na ExplicitChord
-di|\[<C>]vi\[Fmaj7]\ulSpace*[1.5]na ExplicitWide
-di|\[Fmaj7]vi\[<*>]\ulSpace*na ExplicitSingle
-\[Fmaj7]luz,\ulSpace\[<E>]tu ExplicitGap
-vi\ulSpace*[0]na PlainText
+di|\[<C>]vi\[<*>]\lyrspace*na ExplicitBeat
+di|\[<C>]vi\[Fmaj7]\lyrspace*na ExplicitChord
+di|\[<C>]vi\[Fmaj7]\lyrspace*[1.5]na ExplicitWide
+di|\[Fmaj7]vi\[<*>]\lyrspace*na ExplicitSingle
+\[Fmaj7]luz,\lyrspace\[<E>]tu ExplicitGap
+vi\lyrspace*[0]na PlainText
 \endverse
 \beginverse*\replay
-di|^vi^\ulSpace*na ReplayBeat
-di|^vi^\ulSpace*na ReplayChord
-di|^vi^\ulSpace*[1.5]na ReplayWide
-di|^vi^\ulSpace*na ReplaySingle
-^luz,\ulSpace^tu ReplayGap
+di|^vi^\lyrspace*na ReplayBeat
+di|^vi^\lyrspace*na ReplayChord
+di|^vi^\lyrspace*[1.5]na ReplayWide
+di|^vi^\lyrspace*na ReplaySingle
+^luz,\lyrspace^tu ReplayGap
 \endverse
 \beginverse*
 \hsize=50pt\setlength\ulContentIndentWidth{0pt}
-\[<C>]vi\[Fmaj7]\ulSpace*nana
+\[<C>]vi\[Fmaj7]\lyrspace*nana
 \endverse\endsong\end{ulSongs}
 """)
         words = words_and_geometry((self.book / "book.pdf").read_bytes())

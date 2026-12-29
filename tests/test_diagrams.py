@@ -17,36 +17,36 @@ from test_tex_integration import ROOT, TEX_ASSETS
 
 # Input census from the real technical-information catalogue and song notes.
 CORPUS_DIAGRAMS = r"""
-\gtab{A}{X02220:001230} \gtab{Am}{X02210:002310} \gtab{A7}{X02020:002030}
-\gtab{Am7}{X02010:002010} \gtab{A6}{X02222:001111} \gtab{Am6}{X02212:002314}
-\gtab{Amadd9-}{X02310:002310} \gtab{A\symdim7}{X01212:001324} \gtab{Asus2}{X02200:002300}
-\gtab{Asus4}{X02230:002340} \gtab{A7sus4}{X02233:001234}
-\gtab{B&}{X13331:013331} \gtab{B&7}{X13131:013141} \gtab{B&maj7}{X1323X:013240}
-\gtab{B}{X24442:013331} \gtab{Bm}{X24432:013421} \gtab{B7}{X21202:021304}
-\gtab{Bm7}{X24232:013121} \gtab{B\symdim7}{X20101:030102} \gtab{Bm7&5}{X2323X:013240}
-\gtab{Bm11/D}{XX0200:000100}
-\gtab{C}{X32010:032010} \gtab{Cm}{X35543:013421} \gtab{C7}{X32310:032410}
-\gtab{Cmaj7}{X32000:032000} \gtab{Cadd9}{X3203X:032040} \gtab{C6}{X32210:043210}
-\gtab{Cm6}{X35045:013024}
-\gtab{C#}{X46664:013331} \gtab{C#\symdim7}{XX2323:001324} \gtab{C#m7&5}{022020:023040}
-\gtab{D}{XX0232:000132} \gtab{Dm}{XX0231:000231} \gtab{Dm/F}{XX3231:003241}
-\gtab{D7}{XX0212:000213} \gtab{D7sus4}{XX0213:000214} \gtab{Dm7}{XX0211:000211}
-\gtab{Dmaj7}{XX0222:000111} \gtab{D6}{XX0202:000102} \gtab{Dm6}{XX0201:000201}
-\gtab{D\symdim7}{XX0101:000102}
-\gtab{E&}{X65343:043121} \gtab{E&maj7}{XX1333:001333}
-\gtab{E}{022100:023100} \gtab{Em}{022000:023000} \gtab{E7}{022130:023140}
-\gtab{Em7}{022030:023040} \gtab{E\symdim7}{XX2323:001324} \gtab{Em7&5}{XX2333:001222}
-\gtab{F}{133211:134211} \gtab{Fmaj7}{XX3210:003210} \gtab{Fmaj7&5}{102200:102300}
-\gtab{F6}{100211:200311}
-\gtab{F#}{244322:134211} \gtab{F#m}{244222:134111} \gtab{F#7}{XX4320:003210}
-\gtab{F#m7}{242222:131111} \gtab{F#\symdim7}{XX1212:001324} \gtab{F#m7&5}{XX2212:002314}
-\gtab{F#m11/A}{X02102:002103}
-\gtab{G}{320033:210034} \gtab{Gm}{355333:134111} \gtab{G7}{320001:320001}
-\gtab{Gm7}{353333:131111} \gtab{Gmaj7}{320002:320001} \gtab{Gadd9}{XX5435:003214}
-\gtab{G7sus4}{330011:340011} \gtab{G6}{XX5430:003210} \gtab{Gm6}{312030:312040}
-\gtab{A&7}{464544:131222}
+\gchordbox{A}{X02220:001230} \gchordbox{Am}{X02210:002310} \gchordbox{A7}{X02020:002030}
+\gchordbox{Am7}{X02010:002010} \gchordbox{A6}{X02222:001111} \gchordbox{Am6}{X02212:002314}
+\gchordbox{Amadd9-}{X02310:002310} \gchordbox{A\symdim7}{X01212:001324} \gchordbox{Asus2}{X02200:002300}
+\gchordbox{Asus4}{X02230:002340} \gchordbox{A7sus4}{X02233:001234}
+\gchordbox{B&}{X13331:013331} \gchordbox{B&7}{X13131:013141} \gchordbox{B&maj7}{X1323X:013240}
+\gchordbox{B}{X24442:013331} \gchordbox{Bm}{X24432:013421} \gchordbox{B7}{X21202:021304}
+\gchordbox{Bm7}{X24232:013121} \gchordbox{B\symdim7}{X20101:030102} \gchordbox{Bm7&5}{X2323X:013240}
+\gchordbox{Bm11/D}{XX0200:000100}
+\gchordbox{C}{X32010:032010} \gchordbox{Cm}{X35543:013421} \gchordbox{C7}{X32310:032410}
+\gchordbox{Cmaj7}{X32000:032000} \gchordbox{Cadd9}{X3203X:032040} \gchordbox{C6}{X32210:043210}
+\gchordbox{Cm6}{X35045:013024}
+\gchordbox{C#}{X46664:013331} \gchordbox{C#\symdim7}{XX2323:001324} \gchordbox{C#m7&5}{022020:023040}
+\gchordbox{D}{XX0232:000132} \gchordbox{Dm}{XX0231:000231} \gchordbox{Dm/F}{XX3231:003241}
+\gchordbox{D7}{XX0212:000213} \gchordbox{D7sus4}{XX0213:000214} \gchordbox{Dm7}{XX0211:000211}
+\gchordbox{Dmaj7}{XX0222:000111} \gchordbox{D6}{XX0202:000102} \gchordbox{Dm6}{XX0201:000201}
+\gchordbox{D\symdim7}{XX0101:000102}
+\gchordbox{E&}{X65343:043121} \gchordbox{E&maj7}{XX1333:001333}
+\gchordbox{E}{022100:023100} \gchordbox{Em}{022000:023000} \gchordbox{E7}{022130:023140}
+\gchordbox{Em7}{022030:023040} \gchordbox{E\symdim7}{XX2323:001324} \gchordbox{Em7&5}{XX2333:001222}
+\gchordbox{F}{133211:134211} \gchordbox{Fmaj7}{XX3210:003210} \gchordbox{Fmaj7&5}{102200:102300}
+\gchordbox{F6}{100211:200311}
+\gchordbox{F#}{244322:134211} \gchordbox{F#m}{244222:134111} \gchordbox{F#7}{XX4320:003210}
+\gchordbox{F#m7}{242222:131111} \gchordbox{F#\symdim7}{XX1212:001324} \gchordbox{F#m7&5}{XX2212:002314}
+\gchordbox{F#m11/A}{X02102:002103}
+\gchordbox{G}{320033:210034} \gchordbox{Gm}{355333:134111} \gchordbox{G7}{320001:320001}
+\gchordbox{Gm7}{353333:131111} \gchordbox{Gmaj7}{320002:320001} \gchordbox{Gadd9}{XX5435:003214}
+\gchordbox{G7sus4}{330011:340011} \gchordbox{G6}{XX5430:003210} \gchordbox{Gm6}{312030:312040}
+\gchordbox{A&7}{464544:131222}
 """
-DIAGRAM_PATTERN = r"\\gtab\{([^{}]*)\}\{([^{}]*)\}"
+DIAGRAM_PATTERN = r"\\gchordbox\{([^{}]*)\}\{([^{}]*)\}"
 
 LEGACY_DIAGRAM_DRAW = r"""
 \makeatletter\ExplSyntaxOn
@@ -175,10 +175,10 @@ class DiagramTests(unittest.TestCase):
 
     def test_grid_wraps_at_available_width_with_uniform_columns(self):
         body = r"""
-\begin{ulChordDiagramGrid}
-{\gtab{C}{X32010}} \gtab{D}{XX0232} \gtab{E}{022100}
-\gtab{F}{133211} \gtab{G}{320033} \gtab{A}{X02220}
-\end{ulChordDiagramGrid}
+\begin{ulChordBoxGrid}
+{\gchordbox{C}{X32010}} \gchordbox{D}{XX0232} \gchordbox{E}{022100}
+\gchordbox{F}{133211} \gchordbox{G}{320033} \gchordbox{A}{X02220}
+\end{ulChordBoxGrid}
 \noindent Z
 """
         for width, columns in ((150, 4), (100, 2), (40, 1), (20, 1)):
@@ -203,17 +203,17 @@ class DiagramTests(unittest.TestCase):
 
     def test_grid_aligns_nut_rules_not_titles_markers_or_bottoms(self):
         body = r"""
-\begin{ulChordDiagramGrid}
+\begin{ulChordBoxGrid}
 \\
-\gtab{C}{X32010:032010}
-\gtab{F}{133211:134211}
-\gtab{\Huge D}{4:XX0987:001324}
-\gtab{G}{XXXXXX}
+\gchordbox{C}{X32010:032010}
+\gchordbox{F}{133211:134211}
+\gchordbox{\Huge D}{4:XX0987:001324}
+\gchordbox{G}{XXXXXX}
 \\\\
-{\ulMinFrets=1\gtab{E}{6:111111}}
-\gtab{A}{OOOOOO}
+{\ulMinFrets=1\gchordbox{E}{6:111111}}
+\gchordbox{A}{OOOOOO}
 \\
-\end{ulChordDiagramGrid}
+\end{ulChordBoxGrid}
 \noindent Z
 """
         output, _ = self.compile_checked(body, NUT_POSITION_PROBE)
@@ -228,12 +228,12 @@ class DiagramTests(unittest.TestCase):
 
     def test_grid_spreads_columns_consistently_without_doubling_row_gaps(self):
         entries = r"""
-\gtab{C}{X32010:032010}\gtab{F}{133211:134211}\\
-\gtab{A}{X02220:001230}\\
-\gtab{G}{320033:210034}\gtab{Am}{X02210:002310}
+\gchordbox{C}{X32010:032010}\gchordbox{F}{133211:134211}\\
+\gchordbox{A}{X02220:001230}\\
+\gchordbox{G}{320033:210034}\gchordbox{Am}{X02210:002310}
 """
-        body = (r"\begin{ulChordDiagramGrid}" + entries + r"\end{ulChordDiagramGrid}"
-                + r"\begin{ulChordDiagramGrid}[6pt]" + entries + r"\end{ulChordDiagramGrid}")
+        body = (r"\begin{ulChordBoxGrid}" + entries + r"\end{ulChordBoxGrid}"
+                + r"\begin{ulChordBoxGrid}[6pt]" + entries + r"\end{ulChordBoxGrid}")
         output, pdf = self.compile_checked(body, NUT_POSITION_PROBE + r"\setlength\textwidth{80pt}")
         self.assertNotIn("Overfull", output)
         positions = [tuple(map(int, row)) for row in re.findall(
@@ -262,17 +262,17 @@ class DiagramTests(unittest.TestCase):
 \newcommand\DiagramEffect{\global\advance\DiagramEffects1\relax}
 \let\DiagramPrintChord\ulPrintChord
 \renewcommand\ulPrintChord[1]{\global\advance\DiagramEffects1\relax\DiagramPrintChord{#1}}
-\begin{ulChordDiagramGrid}
-\gtab{\DiagramEffect A6}{X02222:001111}
-{\ulMinFrets=7\gtab{\DiagramEffect C#sus4}{4:XX3341}}
-{\transpose{2}\gtab{\DiagramEffect G}{320033:210034}}
-{\renewcommand\gtabtrans[2]{\gtab{#1}{#2}}\transpose{-3}
- \gtab{\DiagramEffect F}{133211:134211}}
-\end{ulChordDiagramGrid}
-\begin{ulChordDiagramGrid}\gtab{B&}{X13331}\end{ulChordDiagramGrid}
-{\transpose{2}\begin{ulChordDiagramGrid}[0pt]\gtab{}{}\end{ulChordDiagramGrid}}
-\begin{ulChordDiagramGrid}\\\\\end{ulChordDiagramGrid}
-\gtab{C}{X32010}\par
+\begin{ulChordBoxGrid}
+\gchordbox{\DiagramEffect A6}{X02222:001111}
+{\ulMinFrets=7\gchordbox{\DiagramEffect C#sus4}{4:XX3341}}
+{\transpose{2}\gchordbox{\DiagramEffect G}{320033:210034}}
+{\renewcommand\ulRenderTransposedChordBox[2]{\gchordbox{#1}{#2}}\transpose{-3}
+ \gchordbox{\DiagramEffect F}{133211:134211}}
+\end{ulChordBoxGrid}
+\begin{ulChordBoxGrid}\gchordbox{B&}{X13331}\end{ulChordBoxGrid}
+{\transpose{2}\begin{ulChordBoxGrid}[0pt]\gchordbox{}{}\end{ulChordBoxGrid}}
+\begin{ulChordBoxGrid}\\\\\end{ulChordBoxGrid}
+\gchordbox{C}{X32010}\par
 \typeout{DIAGRAM-EFFECTS:\the\DiagramEffects}
 \ExplSyntaxOn
 \int_compare:nNnF {\g__ulsbs_diagram_grid_item_int}={0}{\errmessage{Grid items leaked}}
@@ -290,9 +290,9 @@ class DiagramTests(unittest.TestCase):
         self.assertIn("sus4", text)
 
     def test_grid_rows_can_split_across_pages(self):
-        body = (r"\begin{ulChordDiagramGrid}" + "\n"
-                + "\n".join(r"\gtab{C}{X32010}\\" for _ in range(15))
-                + "\n" + r"\end{ulChordDiagramGrid}\noindent Z")
+        body = (r"\begin{ulChordBoxGrid}" + "\n"
+                + "\n".join(r"\gchordbox{C}{X32010}\\" for _ in range(15))
+                + "\n" + r"\end{ulChordBoxGrid}\noindent Z")
         output, pdf = self.compile_checked(body, r"\setlength\textheight{160pt}")
         self.assertNotIn("Overfull", output)
         words = [row for row in words_and_geometry(pdf) if len(row) == 6]
@@ -303,8 +303,8 @@ class DiagramTests(unittest.TestCase):
         if shutil.which("pdftoppm") is None:
             self.skipTest("pdftoppm is not installed")
         body = r"""
-\gtab{C}{X32010:032010} \gtab{F}{133211:134211} \gtab{D}{4:XX0987}\par
-{\ulMinFrets=1\gtab{Open}{OOOOOO}\gtab{Base}{6:111111}}\par
+\gchordbox{C}{X32010:032010} \gchordbox{F}{133211:134211} \gchordbox{D}{4:XX0987}\par
+{\ulMinFrets=1\gchordbox{Open}{OOOOOO}\gchordbox{Base}{6:111111}}\par
 """ + self.song_body()
         snapshots = []
         for label, preamble in (("current", ""), ("legacy", LEGACY_DIAGRAM_DRAW)):
@@ -314,12 +314,12 @@ class DiagramTests(unittest.TestCase):
 
     def test_grid_rejects_invalid_gap_width_and_nesting(self):
         from test_tex_integration import compile_fixture
-        cases = ((r"\begin{ulChordDiagramGrid}[-1pt]\end{ulChordDiagramGrid}",
+        cases = ((r"\begin{ulChordBoxGrid}[-1pt]\end{ulChordBoxGrid}",
                   "gap cannot be negative"),
-                 (r"\hsize=0pt\begin{ulChordDiagramGrid}\end{ulChordDiagramGrid}",
+                 (r"\hsize=0pt\begin{ulChordBoxGrid}\end{ulChordBoxGrid}",
                   "available width must be positive"),
-                 (r"\begin{ulChordDiagramGrid}\begin{ulChordDiagramGrid}"
-                  r"\end{ulChordDiagramGrid}\end{ulChordDiagramGrid}",
+                 (r"\begin{ulChordBoxGrid}\begin{ulChordBoxGrid}"
+                  r"\end{ulChordBoxGrid}\end{ulChordBoxGrid}",
                   "grids cannot be nested"))
         for body, message in cases:
             with self.subTest(message=message):
@@ -335,9 +335,9 @@ class DiagramTests(unittest.TestCase):
 \documentclass{book}\usepackage{ulsbs}
 \setlength\textwidth{100pt}
 \begin{document}
-\begin{ulChordDiagramGrid}
-\gtab{C#}{X46664}\gtab{B&}{X13331}\gtab{F}{133211}
-\end{ulChordDiagramGrid}
+\begin{ulChordBoxGrid}
+\gchordbox{C#}{X46664}\gchordbox{B&}{X13331}\gchordbox{F}{133211}
+\end{ulChordBoxGrid}
 \noindent Z
 \end{document}
 """
@@ -355,11 +355,11 @@ class DiagramTests(unittest.TestCase):
 \beginverse*
 \[C]BEFOREMARK
 \endverse
-\begin{ulChordDiagramGrid}
-\gtab{\DiagramEffect C}{X32010:032010}
-\gtab{\DiagramEffect F}{133211:134211}
-\gtab{\DiagramEffect A}{X02220:001230}
-\end{ulChordDiagramGrid}
+\begin{ulChordBoxGrid}
+\gchordbox{\DiagramEffect C}{X32010:032010}
+\gchordbox{\DiagramEffect F}{133211:134211}
+\gchordbox{\DiagramEffect A}{X02220:001230}
+\end{ulChordBoxGrid}
 \beginverse*
 \[C]AFTERMARK
 \endverse
@@ -399,21 +399,21 @@ class DiagramTests(unittest.TestCase):
                 current.update(re.findall(DIAGRAM_PATTERN, path.read_text()))
             self.assertEqual(current, diagrams)
         self.assertGreaterEqual(len(diagrams), 70)
-        calls = [rf"\gtab{{{name}}}{{{shape}}}" for name, shape in sorted(diagrams)]
+        calls = [rf"\gchordbox{{{name}}}{{{shape}}}" for name, shape in sorted(diagrams)]
         self.compile_checked("\n".join(" ".join(calls[i:i + 6]) + r"\par\medskip"
                                for i in range(0, len(calls), 6)))
 
     def test_optional_fields_fret_bases_string_counts_and_macros(self):
         self.compile_checked(r"""
-\gtab{A}{X02220:001230} \gtab{B&}{X13331} \gtab{C#sus4}{4:XX3341}\par
-\gtab{Open}{000000} \gtab{Letters}{OOOOOO} \gtab{Muted}{XXXXXX} \gtab{Empty}{}\par
-\gtab{Four}{0123:0123} \gtab{Seven}{X123450:0123410} \gtab{Nine}{9:XX1212:001324}\par
-{\ulMinFrets=1 \gtab{Short}{XX0101} \gtab{Deep}{XX0987}}\par
-{\ulMinFrets=6 \gtab{Tall}{X02220:XO0123}}\par
-{\ulMinFrets=10 \gtab{}{(XOOX00)}}\par
+\gchordbox{A}{X02220:001230} \gchordbox{B&}{X13331} \gchordbox{C#sus4}{4:XX3341}\par
+\gchordbox{Open}{000000} \gchordbox{Letters}{OOOOOO} \gchordbox{Muted}{XXXXXX} \gchordbox{Empty}{}\par
+\gchordbox{Four}{0123:0123} \gchordbox{Seven}{X123450:0123410} \gchordbox{Nine}{9:XX1212:001324}\par
+{\ulMinFrets=1 \gchordbox{Short}{XX0101} \gchordbox{Deep}{XX0987}}\par
+{\ulMinFrets=6 \gchordbox{Tall}{X02220:XO0123}}\par
+{\ulMinFrets=10 \gchordbox{}{(XOOX00)}}\par
 \newcommand\DiagramStrings{X4412X}\newcommand\DiagramFingers{X3412X}
-\gtab{C\shrp}{:\DiagramStrings:\DiagramFingers}
-\gtab{F}{:133211:} \gtab{D}{XX0232:} \gtab{D}{:XX0232:000132}
+\gchordbox{C\shrp}{:\DiagramStrings:\DiagramFingers}
+\gchordbox{F}{:133211:} \gchordbox{D}{XX0232:} \gchordbox{D}{:XX0232:000132}
 """)
 
     def test_chordlocals_and_active_colon_catcode_scopes(self):
@@ -421,12 +421,12 @@ class DiagramTests(unittest.TestCase):
 \newcount\DiagramEffects
 \let\DiagramChordLocals\ulChordLocals
 \renewcommand\ulChordLocals{\DiagramChordLocals\global\advance\DiagramEffects1\relax}
-\gtab{C#/G#}{4:XX3341:003421} \gtab{B&maj7}{X1323X:013240}\par
+\gchordbox{C#/G#}{4:XX3341:003421} \gchordbox{B&maj7}{X1323X:013240}\par
 {\catcode`\:=13
  \def:{\textbf{COLON}}
- \gtab{A6}{X02222:001111}:\par
- \gtab{D6}{:XX0202:000102}:}
-\par \gtab{F#m11/A}{X02102:002103}\par
+ \gchordbox{A6}{X02222:001111}:\par
+ \gchordbox{D6}{:XX0202:000102}:}
+\par \gchordbox{F#m11/A}{X02102:002103}\par
 \typeout{DIAGRAM-EFFECTS:\the\DiagramEffects}
 """, effects=5)
 
@@ -436,11 +436,11 @@ class DiagramTests(unittest.TestCase):
 \newcommand\DiagramEffect{\global\advance\DiagramEffects1 }
 \let\DiagramPrintChord\ulPrintChord
 \renewcommand\ulPrintChord[1]{\global\advance\DiagramEffects1 \DiagramPrintChord{#1}}
-\gtab{\DiagramEffect A6}{X02222:001111}
-\gtab{\DiagramEffect C#sus4}{4:XX3341}\par
-{\transpose{2}\gtab{\DiagramEffect G}{320033:210034}}\par
-{\renewcommand\gtabtrans[2]{\gtab{#1}{#2}}\transpose{-3}
- \gtab{\DiagramEffect F}{133211:134211}}\par
+\gchordbox{\DiagramEffect A6}{X02222:001111}
+\gchordbox{\DiagramEffect C#sus4}{4:XX3341}\par
+{\transpose{2}\gchordbox{\DiagramEffect G}{320033:210034}}\par
+{\renewcommand\ulRenderTransposedChordBox[2]{\gchordbox{#1}{#2}}\transpose{-3}
+ \gchordbox{\DiagramEffect F}{133211:134211}}\par
 \typeout{DIAGRAM-EFFECTS:\the\DiagramEffects}
 """, effects=7)
 
@@ -448,31 +448,31 @@ class DiagramTests(unittest.TestCase):
         self.compile_checked(r"""
 \let\DiagramPrintChord\ulPrintChord
 \renewcommand\ulPrintChord[1]{\rmfamily\bfseries\Large#1}
-\gtab{F#m11/A}{X02102:002103} \gtab{Long heading}{4:XX3341:003421}\par
-\resizebox{!}{30pt}{\gtab{A6}{X02222:001111}}
-\scalebox{.75}{\gtab{F}{[133211]:134211}}
-\raisebox{3pt}{\gtab{D6}{XX0202:000102}}\par
+\gchordbox{F#m11/A}{X02102:002103} \gchordbox{Long heading}{4:XX3341:003421}\par
+\resizebox{!}{30pt}{\gchordbox{A6}{X02222:001111}}
+\scalebox{.75}{\gchordbox{F}{[133211]:134211}}
+\raisebox{3pt}{\gchordbox{D6}{XX0202:000102}}\par
 \let\ulPrintChord\DiagramPrintChord
-\gtab{D}{XX0232:000132}
+\gchordbox{D}{XX0232:000132}
 """)
 
     def test_barres_nested_crossing_custom_and_open_ended(self):
         self.compile_checked(r"""
-\gtab{C7}{X(3535X):013140} \gtab{F}{[133211]:134211}\par
-\gtab{Nested}{([133]211)} \gtab{Crossing}{(1[332)11]}\par
-\gtab{Several}{(13)(32)11} \gtab{Open end}{X(3535X}\par
-\ulBarreDelims<>\gtab{Custom}{X<3535X>:013140} \gtab{Mixed}{X<(353)5X>:013140}\par
-\gtab{Muted end}{(X13331)} \gtab{Open string}{(013331)} \gtab{No frets}{(XOOX00)}
+\gchordbox{C7}{X(3535X):013140} \gchordbox{F}{[133211]:134211}\par
+\gchordbox{Nested}{([133]211)} \gchordbox{Crossing}{(1[332)11]}\par
+\gchordbox{Several}{(13)(32)11} \gchordbox{Open end}{X(3535X}\par
+\ulBarreDelims<>\gchordbox{Custom}{X<3535X>:013140} \gchordbox{Mixed}{X<(353)5X>:013140}\par
+\gchordbox{Muted end}{(X13331)} \gchordbox{Open string}{(013331)} \gchordbox{No frets}{(XOOX00)}
 """)
 
     def test_source_transposition_and_public_override(self):
         self.compile_checked(r"""
-\gtab{C}{X32010:032010}\par
-{\transpose{2}\gtab{C}{X32010:032010} \gtab{F#sus4/C#}{4:XX3341}}\par
-{\transpose{-3}\gtab{C}{X32010:032010}}\par
-{\transpose{12}\gtab{C}{X32010:032010}}\par
-{\renewcommand\gtabtrans[2]{\gtab{#1}{#2}}\transpose{2}\gtab{C}{X32010:032010}}\par
-{\renewcommand\gtabtrans[2]{\gtab{\notrans{#1}}{#2}}\transpose{2}\gtab{C}{X32010:032010}}
+\gchordbox{C}{X32010:032010}\par
+{\transpose{2}\gchordbox{C}{X32010:032010} \gchordbox{F#sus4/C#}{4:XX3341}}\par
+{\transpose{-3}\gchordbox{C}{X32010:032010}}\par
+{\transpose{12}\gchordbox{C}{X32010:032010}}\par
+{\renewcommand\ulRenderTransposedChordBox[2]{\gchordbox{#1}{#2}}\transpose{2}\gchordbox{C}{X32010:032010}}\par
+{\renewcommand\ulRenderTransposedChordBox[2]{\gchordbox{\notrans{#1}}{#2}}\transpose{2}\gchordbox{C}{X32010:032010}}
 """)
 
     def song_body(self):
@@ -484,16 +484,16 @@ class DiagramTests(unittest.TestCase):
 \beginverse*
 \[A]Lyrics before the guitar note.
 \endverse
-\musicnote{\gtab{\DiagramEffect A6}{X02222:001111} \gtab{D6}{XX0202:000102}}
+\musicnote{\gchordbox{\DiagramEffect A6}{X02222:001111} \gchordbox{D6}{XX0202:000102}}
 \beginverse*
-\gtab{D\symdim7}{XX0101:000102} \gtab{Em7&5}{XX2333:001222}
+\gchordbox{D\symdim7}{XX0101:000102} \gchordbox{Em7&5}{XX2333:001222}
 \endverse
 \chordsoff
 \beginverse*
 Hidden chords: \[C]still lyrics.
 \endverse
 \chordson
-\ifulShowChords\musicnote{\gtab{Am6}{X02212:002314} \gtab{A\symdim7}{X01212:001324}}\fi
+\ifulShowChords\musicnote{\gchordbox{Am6}{X02212:002314} \gchordbox{A\symdim7}{X01212:001324}}\fi
 \endsong
 \end{ulSongs}
 \typeout{DIAGRAM-EFFECTS:\the\DiagramEffects}
@@ -512,9 +512,9 @@ Hidden chords: \[C]still lyrics.
         self.compile_checked(r"""
 \begin{ulSongs}{}\beginsong{Diagrams over lyrics}[key={C}]
 \beginverse*
-\[\gtab{C}{X32010}]Word \[G]after.
-\[\gtab{C#sus4}{4:XX3341}]Diagram \[D]after.
-\[\gtab{A}{X02220}\gtab{D}{XX0232}]Two \[G]next- word.
+\[\gchordbox{C}{X32010}]Word \[G]after.
+\[\gchordbox{C#sus4}{4:XX3341}]Diagram \[D]after.
+\[\gchordbox{A}{X02220}\gchordbox{D}{XX0232}]Two \[G]next- word.
 \endverse
 \beginverse*
 ^Word ^after.

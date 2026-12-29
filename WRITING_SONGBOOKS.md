@@ -983,28 +983,28 @@ and replay rather than forming a standalone set.
 
 ### Chord diagrams for guitar
 
-Use `\gtab{name}{spec}` for a guitar chord diagram. The specification lists
+Use `\gchordbox{name}{spec}` for a guitar chord box (a fretboard diagram). The specification lists
 strings from lowest to highest: `X` mutes a string, `0` leaves it open, and
 digits give frets. An optional colon-separated field supplies finger numbers.
 Chord names accept raw `#` for sharps and `&` for flats.
 
-For a collection of diagrams, use `ulChordDiagramGrid`:
+For a collection of chord boxes, use `ulChordBoxGrid`:
 
 ```tex
-\begin{ulChordDiagramGrid}
-  \gtab{C}{X32010:032010}
-  \gtab{Am}{X02210:002310}
+\begin{ulChordBoxGrid}
+  \gchordbox{C}{X32010:032010}
+  \gchordbox{Am}{X02210:002310}
   \\
-  \gtab{F#m}{244222:134111}
-  \gtab{B&}{X13331:013331}
-\end{ulChordDiagramGrid}
+  \gchordbox{F#m}{244222:134111}
+  \gchordbox{B&}{X13331:013331}
+\end{ulChordBoxGrid}
 ```
 
 The grid chooses equal-width columns automatically to fit the available width;
 there is no column-count setting. Plain `\\` starts the next row, useful for
 grouping chord families; empty or repeated breaks do not create empty rows.
 The default row gap and minimum column gap are `1.5pt`. Change them with, for
-example, `\begin{ulChordDiagramGrid}[3pt]`. Columns spread across the available
+example, `\begin{ulChordBoxGrid}[3pt]`. Columns spread across the available
 width. Short rows keep the same column positions, leaving the remaining cells
 empty rather than spreading their diagrams farther apart.
 
@@ -1012,12 +1012,15 @@ Neighboring fretboards align at their nut/top-fret rule even when titles,
 open/mute marks, fret counts or finger labels differ. Rows can break across
 pages. Diagrams keep their normal size unless a diagram is wider than the
 available line, in which case it is proportionally reduced to fit on its own.
-Standalone and inline `\gtab` appearance is unchanged.
+Standalone and inline `\gchordbox` appearance is unchanged.
 
 The grid does not generate alternative fingerings for interactive PDF keys.
-Source `\transpose` keeps the existing `\gtab` behavior: octave-equivalent
-offsets retain the diagram; other offsets use `\gtabtrans`, which by default
+Source `\transpose` keeps the existing `\gchordbox` behavior: octave-equivalent
+offsets retain the diagram; other offsets use `\ulRenderTransposedChordBox`, which by default
 prints only the transposed chord name.
+
+If an older book uses `\gtab`, `\gtabtrans`, or `ulChordDiagramGrid`, run the
+[v3 migration tool](README.md#ulsbs-migrate-syntax-v3) to update those names.
 
 ### Full melodies with LilyPond
 
@@ -1689,7 +1692,7 @@ use the current lyric font.
 Use `\ulLaneAwareAnnotationSpacing{false}` in the preamble to opt out for the
 whole book, or inside a TeX group to opt out locally. Lane-aware spacing only
 compacts consecutive visible annotations within a word or across a marked
-`\ulSpace`; ordinary spaces and measure boundaries keep their existing spacing.
+`\lyrspace`; ordinary spaces and measure boundaries keep their existing spacing.
 Words with explicit hyphens, melody offsets (`@`), zero-advance overlays (`!`),
 or runs of adjacent annotations on a single syllable keep their ordinary spacing.
 Recheck wrapping and readability: in a compact word, a wide chord may extend
@@ -1702,38 +1705,40 @@ whole lyric fragment, even if the fragment contains spaces. For example,
 `\[Fmaj7]{luz todo}` treats `luz todo` as a single lyric unit. Put only lyrics
 inside the braces, not chord or melody annotations, `^` replays, or measure
 bars. If another annotation belongs inside the phrase, leave that boundary
-outside the braces: `\[Fmaj7]luz,\ulSpace\[<E>]tu`.
+outside the braces: `\[Fmaj7]luz,\lyrspace\[<E>]tu`.
 
-`\ulSpace` and `\ulSpace[1]` insert one normal, breakable space in the current
-lyric font. The optional argument multiplies that space: `\ulSpace[1.5]`
-inserts one and a half spaces, and `\ulSpace[0]` is a zero-width break
+`\lyrspace` and `\lyrspace[1]` insert one normal, breakable space in the current
+lyric font. The optional argument multiplies that space: `\lyrspace[1.5]`
+inserts one and a half spaces, and `\lyrspace[0]` is a zero-width break
 opportunity. Use a nonnegative number, not a TeX length.
+Use the [v3 migration tool](README.md#ulsbs-migrate-syntax-v3) to rename the old
+`\ulSpace` and `\ulSpace*` commands in existing books.
 
-Use `\ulSpace` **in place of** the ordinary source space. With lane-aware
+Use `\lyrspace` **in place of** the ordinary source space. With lane-aware
 spacing enabled, a chord may extend across this space if the following
 annotation is on another row. A collision can widen the space, but never adds
 a hyphen between the words. If the line breaks there, the preceding line
 still reserves enough room for the chord.
 
 ```tex
-\[<C>]Tu |\[Fmaj7]luz,\ulSpace\[<E>]tu clari|\[C]dad,
-\[<*>]\ulSpace[1.5]|\[C]Start the next measure
+\[<C>]Tu |\[Fmaj7]luz,\lyrspace\[<E>]tu clari|\[C]dad,
+\[<*>]\lyrspace[1.5]|\[C]Start the next measure
 ```
 
-The second example uses `\ulSpace` just for extra room between the beat mark
+The second example uses `\lyrspace` just for extra room between the beat mark
 and the bar; it also works with lane-aware spacing off.
 
-Between consecutive measure bars, `|\ulSpace[5]|` uses five normal spaces
+Between consecutive measure bars, `|\lyrspace[5]|` uses five normal spaces
 instead of the default bar gap. No literal space is needed next to either bar.
 
-Use `\ulSpace*` for a gap **within** a word. It centers one continuation
+Use `\lyrspace*` for a gap **within** a word. It centers one continuation
 hyphen between the lyric fragments, including any width already reserved by
 an annotation with no lyrics of its own. For example, the second `^` in
-`di|^vi^\ulSpace*na` still replays its annotation before `na`. The explicit
+`di|^vi^\lyrspace*na` still replays its annotation before `na`. The explicit
 gap replaces any automatic hyphen at that boundary. The same syntax works
 after an explicit `\[...]` annotation, in either spacing mode.
 
-`\ulSpace*[1.5]` adds one and a half normal spaces to the gap before centering
+`\lyrspace*[1.5]` adds one and a half normal spaces to the gap before centering
 the hyphen. The gap is never narrower than the hyphen itself. If the line
 breaks there, the hyphen stays on the first line.
 
@@ -1777,7 +1782,7 @@ not update a previously copied `ulLanguageSectionMarkColor`.
 | `\ulColumnBottomGlue` | Renew; `0pt plus .5\textheight`, finite stretch to absorb unused column space |
 | `\ulChordLineBaselineSkip`, `\ulChordLineLineskipLimit`, `\ulChordLineLineskip` | Renew dimension-valued macros, not length registers; 10pt defaults `10.6pt`, `.5pt`, `.5pt`; 11pt `11pt`, `.8pt`, `.8pt`; 12pt `12pt`, `1pt`, `1pt` |
 | `\ulChordWhitespaceMinimumWidth` | Renew; `.8ex` in lyric font; zero disables the source-whitespace minimum |
-| `\ulMeasureBarGap` | Renew; `1.2em` in the current font, between consecutive measure bars unless `\ulSpace` supplies the gap |
+| `\ulMeasureBarGap` | Renew; `1.2em` in the current font, between consecutive measure bars unless `\lyrspace` supplies the gap |
 | `\ulRepeatBarWidth`, `\ulRepeatBarGap` | `\setlength`; `1.4pt`, `2.265pt` |
 | `\ulRepeatBarDepth` | `\setlength`; `.25pt` inline repeat-sign depth, not the verse-left bottom policy |
 | `\ulRepeatBarHeightAdjustmentWithChords`, `\ulRepeatBarHeightAdjustmentNoChords` | `\setlength`; `-2.5pt`, `.5pt`, for standalone repeat signs. The first also sets a minimum height relative to the baseline skip when upper dots are present. |
@@ -1811,7 +1816,7 @@ override after the blocks whose default you want to replace.
 Guitar diagrams use `\ulMinFrets=4\relax` (a count, minimum displayed fret rows).
 `\ulBarreDelims{open}{close}` registers an additional scoped delimiter pair;
 parentheses and square brackets are already registered, and duplicate openers
-are errors. Renew `\gtabtrans` with two arguments, chord name and diagram
+are errors. Renew `\ulRenderTransposedChordBox` with two arguments, chord name and diagram
 specification, to customize non-octave source-transposed diagrams; the default
 prints only the transposed name. Grid gaps are environment options, not global
 column-count settings; see [Chord diagrams](#chord-diagrams-for-guitar).

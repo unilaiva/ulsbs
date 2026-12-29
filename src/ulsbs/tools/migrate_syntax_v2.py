@@ -221,6 +221,11 @@ def _group(text: str, pos: int, opening: str = "{", closing: str = "}") -> tuple
     return None
 
 
+def _without_joining_comments(value: str) -> str:
+    """Remove TeX comments that join literal name fragments across source lines."""
+    return re.sub(r"%[^\n]*\n[ \t]*", "", value)
+
+
 def _lily_end(text: str, pos: int) -> int | None:
     """Balance LilyPond braces without treating quoted strings as TeX."""
     depth = 1
@@ -382,9 +387,10 @@ def _scan(text: str, at_letter: bool, issue) -> tuple[list[Token], str, list[int
             continue
         if not referenced and name == "begin":
             group = _group(text, pos)
-            if group and text[group[0]:group[1]] in VERBATIM_ENVS:
-                env = text[group[0]:group[1]]
-                end = re.search(r"\\end\s*\{" + re.escape(env) + r"\}", text[group[1] + 1:])
+            if group and (env := _without_joining_comments(text[group[0]:group[1]])) in VERBATIM_ENVS:
+                # Standard verbatim matches a literal delimiter, not a TeX command with optional whitespace.
+                gap = "" if env in {"verbatim", "verbatim*"} else r"\s*"
+                end = re.search(r"\\end" + gap + r"\{" + re.escape(env) + r"\}", text[group[1] + 1:])
                 if end is None:
                     issue(start, f"unterminated opaque environment {env}")
                 pos = len(text) if end is None else group[1] + 1 + end.end()

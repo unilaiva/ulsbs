@@ -283,12 +283,12 @@
 % #1/#2 are name/specification. Default non-octave source-transposition fallback
 % prints only the transposed name: the old fingering would represent another
 % sounding chord. Authors may redefine this adapter to choose another diagram.
-\DeclareDocumentCommand \gtabtrans {mm}{\transposehere{#1}}
+\DeclareDocumentCommand \ulRenderTransposedChordBox {mm}{\transposehere{#1}}
 
 % Read the name under accidental/chord typography catcodes, then read the
 % specification under catcode-other colon. These groups must precede argument
 % capture: changing catcodes after xparse has read both arguments is too late.
-\cs_new_protected:Npn \gtab
+\cs_new_protected:Npn \gchordbox
   {\group_begin:\char_set_catcode_active:n {35}\char_set_catcode_active:n {38}
    \char_set_catcode_other:n {58}\ulChordLocals\__ulsbs_diagram_name:n}
 
@@ -298,7 +298,7 @@
   {\group_end:\group_begin:\char_set_catcode_other:n {58}\__ulsbs_diagram_args:nn {#1}}
 
 % #1/#2 are captured name/specification. Octave-equivalent source offsets retain
-% the diagram; otherwise call gtabtrans with a local direct-draw gtab binding so
+% the diagram; otherwise call ulRenderTransposedChordBox with a local direct-draw gchordbox binding so
 % a custom fallback can emit a replacement without recursively testing offsets.
 \cs_new_protected:Npn \__ulsbs_diagram_args:nn #1#2
    {\group_end:
@@ -309,8 +309,8 @@
 \cs_new_protected:Npn \__ulsbs_diagram_dispatch:nn #1#2
    {\int_compare:nNnTF {\int_mod:nn {\l__ulsbs_music_transpose_int}{12}}={0}
      {\__ulsbs_diagram_draw:nn {#1}{#2}}
-     {\group_begin:\cs_set_eq:NN \gtab \__ulsbs_diagram_draw:nn
-       \gtabtrans{#1}{#2}\group_end:}}
+     {\group_begin:\cs_set_eq:NN \gchordbox \__ulsbs_diagram_draw:nn
+       \ulRenderTransposedChordBox{#1}{#2}\group_end:}}
 
 % The global frame survives grouped per-item settings; nested grids are forbidden.
 % Only finished nodes are retained, and the environment clears them after output.
@@ -365,7 +365,7 @@
              {\__ulsbs_diagram_grid_flush:}}}
       \__ulsbs_diagram_grid_flush:}}
 
-\NewDocumentEnvironment {ulChordDiagramGrid} {O{1.5pt}}
+\NewDocumentEnvironment {ulChordBoxGrid} {O{1.5pt}}
   {\bool_if:NT \l__ulsbs_diagram_grid_bool
      {\msg_fatal:nnn {ulsbs-diagrams}{grid}{grids~cannot~be~nested}}
    \par\bool_set_true:N \l__ulsbs_diagram_grid_bool

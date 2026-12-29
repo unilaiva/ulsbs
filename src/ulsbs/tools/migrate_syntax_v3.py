@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Migrate selection keys, verse modifiers, and alternate chord headings (syntax v3)."""
+"""Migrate selection keys, verse modifiers, alternate chord headings, and authoring names (v3)."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from typing import Sequence
 from ..pitch_metadata import MODE_BY_SUFFIX
 from .migrate_syntax_v2 import (
     Result, Token, _EditPlan, _apply_edit_plans, _group, _paths, _scan, _space,
+    _without_joining_comments,
 )
 from .source_edit import read_source
 
@@ -40,19 +41,75 @@ _VERSE_PLUS = re.compile(r"\\beginverse" + _VERSE_GAP + r"(?P<star>\*" + _VERSE_
 _VERSE_NEXT = re.compile(_VERSE_GAP + r"([*+])")
 _ALT_KEY = re.compile(_KEY + r"(?:[ \t]*/[ \t]*" + _KEY + ")*")
 _LABEL_DELIMITERS = re.compile(r"\\(?:[A-Za-z]+|[\s\S])|[{}()]")
+_OLD_GRID = "ulChordDiagramGrid"
+_GRID = "ulChordBoxGrid"
+_AUTHORING_RENAMES = {
+    "ulSpace": "lyrspace",
+    "gtab": "gchordbox",
+    "gtabtrans": "ulRenderTransposedChordBox",
+    _OLD_GRID: _GRID,
+    "end" + _OLD_GRID: "end" + _GRID,
+}
+_AUTHORING_NAMED = re.compile("|".join(
+    r"\s*".join(name) for name in sorted(_AUTHORING_RENAMES, key=len, reverse=True)
+))
+_AUTHORING_CANDIDATE = re.compile(r"\b(?:" + "|".join(_AUTHORING_RENAMES) + r")\b")
+_ENVIRONMENT_ARGUMENT = {
+    "begin", "end", "newenvironment", "renewenvironment", "provideenvironment",
+    "NewDocumentEnvironment", "RenewDocumentEnvironment", "ProvideDocumentEnvironment",
+    "DeclareDocumentEnvironment", "NewEnviron", "RenewEnviron",
+    "AtBeginEnvironment", "AtEndEnvironment", "AfterEndEnvironment", "BeforeBeginEnvironment",
+}
+_ENVIRONMENT_HOOK = {"AddToHook", "AddToHookNext", "RemoveFromHook"}
+_GRID_ARGUMENT = re.compile(r"\s*(" + _OLD_GRID + r")\s*")
+_GRID_HOOK_ARGUMENT = re.compile(r"\s*env/(" + _OLD_GRID + r")/(?:before|begin|end|after)\s*")
 
 
-def _literal_reference(token: Token, visible: str) -> str | None:
+def _literal_reference(token: Token, visible: str, names: re.Pattern[str]) -> re.Match[str] | None:
     """Recognize explicit csname spellings, not computed control sequences."""
     if token.name in {"csname", "ifcsname"}:
-        match = _NAMED.match(visible, _space(visible, token.end))
+        match = names.match(visible, _space(visible, token.end))
         if match and _END_CSNAME.match(visible, match.end()):
-            return "".join(match[0].split())
+            return match
     elif token.name in {"@nameuse", "@namedef", "@ifundefined"}:
         group = _group(visible, token.end)
-        if group and (match := _NAMED.fullmatch(visible[group[0]:group[1]].strip())):
-            return "".join(match[0].split())
+        if group:
+            start = _space(visible, group[0])
+            end = group[1]
+            while end > start and visible[end - 1].isspace():
+                end -= 1
+            return names.fullmatch(visible, start, end)
     return None
+
+
+def _plan_authoring_renames(text: str, visible: str, tokens: list[Token],
+                            scan_issues: list[tuple[int, str]]) -> _EditPlan:
+    """Rename literal control words, environment names, and their supported references."""
+    plan = _EditPlan(text)
+    for token in tokens:
+        if replacement := _AUTHORING_RENAMES.get(token.name):
+            plan.edit(token.start + 1, token.end, replacement, token.name)
+        elif match := _literal_reference(token, visible, _AUTHORING_NAMED):
+            name = "".join(match[0].split())
+            if match[0] == name:
+                plan.edit(*match.span(), _AUTHORING_RENAMES[name], name)
+            else:
+                plan.issue(match.start(), f"fragmented control-sequence name {name} requires manual renaming")
+        elif token.name in _ENVIRONMENT_ARGUMENT | _ENVIRONMENT_HOOK:
+            start = _space(visible, token.end)
+            if visible[start:start + 1] == "*":
+                start += 1
+            if group := _group(visible, start):
+                start, end = group
+                pattern = _GRID_HOOK_ARGUMENT if token.name in _ENVIRONMENT_HOOK else _GRID_ARGUMENT
+                if match := pattern.fullmatch(visible, start, end):
+                    plan.edit(*match.span(1), _GRID, _OLD_GRID)
+                elif pattern.fullmatch(_without_joining_comments(text[start:end])):
+                    plan.issue(start, f"fragmented environment name {_OLD_GRID} requires manual renaming")
+    if scan_issues and (plan.edits or _AUTHORING_CANDIDATE.search(text, scan_issues[0][0])):
+        for pos, reason in scan_issues:
+            plan.issue(pos, f"authoring name migration requires manual review: {reason}")
+    return plan
 
 
 def _direct_prefix(text: str, tokens: dict[int, Token], stop: int) -> bool:
@@ -189,9 +246,30 @@ def _migrate_alt_headings(text: str, visible: str, tokens: list[Token], plan: _E
 
 def migrate_text(text: str, *, at_letter: bool = False) -> Result:
     """Plan an all-or-nothing edit of one file; never follow inputs or expand TeX."""
-    plan = _EditPlan(text)
     scan_issues: list[tuple[int, str]] = []
     tokens, visible, _ = _scan(text, at_letter, lambda p, m: scan_issues.append((p, m)))
+    structural = _migrate_structural(text, visible, tokens, scan_issues)
+    if not structural.safe:
+        return structural
+
+    renames = _plan_authoring_renames(text, visible, tokens, scan_issues)
+    if not renames.diagnostics and structural.text != text:
+        # A legacy heading can move a command into its new label. Rename in the
+        # resulting text so moved tokens are neither missed nor edited twice.
+        scan_issues = []
+        tokens, visible, _ = _scan(structural.text, at_letter, lambda p, m: scan_issues.append((p, m)))
+        renames = _plan_authoring_renames(structural.text, visible, tokens, scan_issues)
+    result = _apply_edit_plans(renames.source, renames)
+    if not result.safe:
+        result.text = text
+    result.converted.update(structural.converted)
+    return result
+
+
+def _migrate_structural(text: str, visible: str, tokens: list[Token],
+                        scan_issues: list[tuple[int, str]]) -> Result:
+    """Plan the v3 changes that remove or move syntax instead of renaming it."""
+    plan = _EditPlan(text)
     overrides = [token for token in tokens if token.name == _OLD]
 
     def review(pos: int, reason: str) -> None:
@@ -199,7 +277,8 @@ def migrate_text(text: str, *, at_letter: bool = False) -> Result:
                    f"move the intended targets into \\{_LIST}{{id=target,...}}")
 
     for token in tokens:
-        reference = _literal_reference(token, visible)
+        named = _literal_reference(token, visible, _NAMED)
+        reference = "".join(named[0].split()) if named else None
         if reference == _OLD or (overrides and reference in _LIST_NAMES):
             review(token.start, f"named control-sequence reference to {reference}")
         if token.name == "beginverse" and (match := _VERSE_PLUS.match(text, token.start)):

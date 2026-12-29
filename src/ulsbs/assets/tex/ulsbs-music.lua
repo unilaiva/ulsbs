@@ -111,7 +111,7 @@ function M.setup(a)
   end
 
   -- Look past the one glue node TeX will remove, unless its width was authored
-  -- with \ulSpace. Check before removal so even an explicit zero is preserved.
+  -- with \lyrspace. Check before removal so even an explicit zero is preserved.
   function M.measure_bar_uses_default_gap()
     local n = tex.nest.top.tail
     if n and n.id == glue then
@@ -171,7 +171,7 @@ function M.setup(a)
   local function check_space_range(scale, width)
     if scale ~= math.huge and width <= 1073741823 then return true end
     tex.error('ulsbs: scaled lyric space exceeds the TeX dimension range',
-      {'Use a smaller multiplier for \\ulSpace.'})
+      {'Use a smaller multiplier for \\lyrspace.'})
   end
 
   function M.scale_space(scale, mark)

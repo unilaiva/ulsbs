@@ -898,13 +898,19 @@ keys become `key=`; bare keys and other text stay in `label=` and are not
 transposed. See [alternate chord sets](WRITING_SONGBOOKS.md#alternate-chord-sets)
 for the new syntax and styling hook.
 
+V3 also renames `\ulSpace` (including `\ulSpace*`) to `\lyrspace`, `\gtab` to
+`\gchordbox`, `\gtabtrans` to `\ulRenderTransposedChordBox`, and the
+`ulChordDiagramGrid` environment to `ulChordBoxGrid`. Arguments and behavior
+are unchanged. Run the migrator on song files and on any classes or styles
+that redefine the old rendering hook. The old names have no runtime aliases.
+
 ```sh
 ./ulsbs/ulsbs-migrate-syntax-v3 --check my-selection_A5.tex include/ content/
 ./ulsbs/ulsbs-migrate-syntax-v3 --diff my-selection_A5.tex include/ content/
 ./ulsbs/ulsbs-migrate-syntax-v3 --write my-selection_A5.tex include/ content/
 ```
 
-The tool converts a single literal ID list near the start of a file and adjacent
+For selection keys, the tool converts a single literal ID list near the start of a file and adjacent
 standalone key commands. Review the diff before writing. If a key was shared
 across lists or declared in a different file, move it manually into each list
 where it used to apply. The tool does not expand TeX or follow imports and

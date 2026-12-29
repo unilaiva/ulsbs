@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Rename `\ulSpace` (and its starred form) to `\lyrspace`, `\gtab` to
+  `\gchordbox`, `\gtabtrans` to `\ulRenderTransposedChordBox`, and
+  `ulChordDiagramGrid` to `ulChordBoxGrid`. The arguments and rendering are
+  unchanged. Use [`ulsbs-migrate-syntax-v3`](README.md#ulsbs-migrate-syntax-v3)
+  to update existing books; there are no runtime aliases.
 - Replace `\id` in standalone alternate chord sets with `label=`, `key=`, and
   `color=` options on `\altchords`. Use a palette number (1 to 6) or any defined
   `xcolor` name. Only explicit keys transpose with the set. Labels stay literal

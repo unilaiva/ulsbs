@@ -121,15 +121,27 @@
   },
 
   "Scaled lyric space (ULSBS)": {
-    "prefix": "ulSpace",
-    "body": "\\ulSpace[${1:1.5}]$0",
+    "prefix": "lyrspace",
+    "body": "\\lyrspace[${1:1.5}]$0",
     "description": "Insert a breakable lyric space, including between adjacent measure bars. Omit the multiplier for one normal space."
   },
 
   "Centered continuation hyphen (ULSBS)": {
-    "prefix": "ulSpace*",
-    "body": "\\ulSpace*$0",
+    "prefix": "lyrspace*",
+    "body": "\\lyrspace*$0",
     "description": "Center one hyphen in a lyric continuation gap, including across an intervening annotation."
+  },
+
+  "Guitar chord box (ULSBS)": {
+    "prefix": "gchordbox",
+    "body": "\\gchordbox{${1:C}}{${2:X32010:032010}}$0",
+    "description": "Draw a guitar fretboard diagram from a chord name and fingering specification."
+  },
+
+  "Chord box grid (ULSBS)": {
+    "prefix": ["begin{ulChordBoxGrid}", "\\begin{ulChordBoxGrid}"],
+    "body": ["\\begin{ulChordBoxGrid}", "\t$0", "\\end{ulChordBoxGrid}"],
+    "description": "Arrange chord boxes in aligned rows. Add an optional dimension to set the gap."
   },
 
   "begin{ulSongs} ... end{ulSongs} (ULSBS)": {

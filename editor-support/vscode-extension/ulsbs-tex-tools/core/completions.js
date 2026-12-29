@@ -151,7 +151,9 @@ function computeCompletionContext(document, position) {
   const linePrefix = document
     .lineAt(position.line)
     .text.slice(0, position.character);
-  const chordCodePrefix = stripComment(linePrefix);
+  // A verbatim example can contain both a literal chord opener and a percent delimiter.
+  const chordCodePrefix = stripComment(linePrefix.replace(/\\\\|\\verb\*?([^A-Za-z\s]).*?\1/g,
+    (token) => token.startsWith("\\verb") ? " " : token));
   const inChordLine = isInsideChordBracket(chordCodePrefix);
 
   return {
@@ -452,6 +454,14 @@ function registerCompletionProvider(vscode, context) {
                 allowEnd: (ctx) => ctx.inTranslation
               },
               {
+                name: "ulChordBoxGrid",
+                title: "Chord box grid (ULSBS)",
+                doc: "Arrange chord boxes in aligned rows. An optional dimension sets the row gap and minimum column gap (default: 1.5pt).",
+                // Insert a matched pair; don't infer grid nesting from arbitrary TeX source.
+                allowBegin: () => true,
+                allowEnd: () => envCtx.typed.toLowerCase().startsWith("ulchord")
+              },
+              {
                 name: "lilywrap",
                 title: "Lilypond wrapper environment (ULSBS)",
                 doc: "Lilywrap wrapper environment. Put lilypond environment within this.",
@@ -619,11 +629,18 @@ function registerCompletionProvider(vscode, context) {
               isAllowed: () => true
             },
             {
-              name: "ulSpace",
+              name: "lyrspace",
               title: "Explicit lyric space (ULSBS)",
-              doc: "Insert a breakable lyric space, including between adjacent measure bars. Use `\\ulSpace*` to center a continuation hyphen within a word. An optional multiplier such as `[1.5]` scales the space.",
-              snippet: "ulSpace${1|,*|}$0",
+              doc: "Insert a breakable lyric space, including between adjacent measure bars. Use `\\lyrspace*` to center a continuation hyphen within a word. An optional multiplier such as `[1.5]` scales the space.",
+              snippet: "lyrspace${1|,*|}$0",
               isAllowed: (ctx) => ctx.inVerse || ctx.inTranslation
+            },
+            {
+              name: "gchordbox",
+              title: "Guitar chord box (ULSBS)",
+              doc: "Draw a guitar fretboard diagram from a chord name and fingering specification, from lowest to highest string.",
+              snippet: "gchordbox{${1:C}}{${2:X32010:032010}}$0",
+              isAllowed: () => true
             },
             {
               name: "ulMelodyAccidentalFit",

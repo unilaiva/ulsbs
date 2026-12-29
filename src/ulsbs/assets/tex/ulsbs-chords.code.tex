@@ -77,7 +77,7 @@
 \providecommand{\ulChordHyphenAllowance}{0.4em}
 \tl_new:N \l__ulsbs_space_scale_tl
 \msg_new:nnn {ulsbs-chords}{state}{Invalid~chord~state:~#1.}
-\msg_new:nnn {ulsbs-chords}{space-scale}{Invalid~\token_to_str:N \ulSpace~multiplier.
+\msg_new:nnn {ulsbs-chords}{space-scale}{Invalid~\token_to_str:N \lyrspace~multiplier.
   ~Use~a~nonnegative~number,~e.g.~1.5.}
 
 % Measure the star's nominal space in the current text context without adding
@@ -92,7 +92,7 @@
      \number\exhyphenpenalty)}
    \group_end:}
 
-\NewDocumentCommand \ulSpace {s O{1}}
+\NewDocumentCommand \lyrspace {s O{1}}
   {\tl_set:Nx \l__ulsbs_space_scale_tl {#2}
    \regex_match:nVTF {\A\s*\+?(\d+(\.\d*)?|\.\d+)\s*\Z} \l__ulsbs_space_scale_tl
      {\mode_if_horizontal:T
@@ -392,7 +392,7 @@
       {\bool_set_true:N \l__ulsbs_chord_word_end_bool}
      \token_if_eq_meaning:NNT \l_peek_token \__ulsbs_verse_line:
        {\bool_set_true:N \l__ulsbs_chord_word_end_bool}
-     \token_if_eq_meaning:NNT \l_peek_token \ulSpace
+     \token_if_eq_meaning:NNT \l_peek_token \lyrspace
        {\bool_set_true:N \l__ulsbs_chord_word_end_bool}
     \token_if_eq_catcode:NNT \l_peek_token .
       {\bool_set_true:N \l__ulsbs_chord_word_end_bool}

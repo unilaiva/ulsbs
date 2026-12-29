@@ -646,7 +646,7 @@
    \tl_gset:Nn \l__ulsbs_music_meter_bottom_tl {#2}}
 
 % Render one enabled bar with pending meter. Preserve surrounding glue except
-% between consecutive bar nodes, where the fallback gap yields to \ulSpace.
+% between consecutive bar nodes, where the fallback gap yields to \lyrspace.
 % Measure meter tokens once into retained boxes, then consume them in the vbox.
 \cs_set_protected:Npn \measurebar
   {\legacy_if:nT {ulShowMeasures}

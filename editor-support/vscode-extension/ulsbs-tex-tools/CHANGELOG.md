@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Rename lyric-space completions and snippets to `\lyrspace` and `\lyrspace*`.
+  Add completions and snippets for `\gchordbox` and `ulChordBoxGrid`.
 - Add completion and snippet for `\altchords` with a structured key heading,
   including help for queuing it with an empty body.
 

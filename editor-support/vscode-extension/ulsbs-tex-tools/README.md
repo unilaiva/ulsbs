@@ -209,7 +209,9 @@ Use Tab to move between a snippet's editable fields.
 | `ulMusicLayoutDiagnostics` | Set `true` before a stanza or in the preamble to explain annotation lifts and extra lyric spacing |
 | `altchords` | Insert an alternate chord line or leave the body empty to queue its `key`, `label`, and `color` for the next visible line |
 | `ulMultikeyAltChordsOriginalOnly` | Set `true` to show standalone alternate chord sets only in the MULTIKEY starting key without changing layout |
-| `ulSpace`, `ulSpace*` | Insert a breakable lyric space (including between measure bars), or center a continuation hyphen within a word; both accept an optional multiplier |
+| `lyrspace`, `lyrspace*` | Insert a breakable lyric space (including between measure bars), or center a continuation hyphen within a word; both accept an optional multiplier |
+| `gchordbox` | Draw a guitar fretboard diagram from a chord name and fingering specification |
+| `begin{ulChordBoxGrid}` | Arrange chord boxes in rows, optionally setting the row gap and minimum column gap |
 | `ulTagFile` | Preamble-only tag filename setter with its required argument |
 | `ulNewIndex`, `ulNewAuthorIndex`, `ulNewTagIndex` | Title/author/tag index declaration with identifier and filename-stem arguments |
 | `ulIndexTagFont` | Tag-index heading font customization |
