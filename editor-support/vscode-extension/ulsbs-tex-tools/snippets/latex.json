@@ -111,7 +111,7 @@
   "Standalone alternate chords (ULSBS)": {
     "prefix": "altchords",
     "body": "\\altchords[key={${1:Am}}]{${2:|Am}}$0",
-    "description": "Set alternate chords. The optional key describes the alternate chords as written. Use label for free text and color for a palette number or an xcolor name."
+    "description": "Set alternate chords. Use key, label, and color for the heading, or leave the body empty to queue those options for the next visible line."
   },
 
   "Original-only MULTIKEY alternate chords (ULSBS)": {

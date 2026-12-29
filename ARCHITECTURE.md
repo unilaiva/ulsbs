@@ -606,9 +606,13 @@ Alternate-set effective visibility reports only its own permission AND request,
 not inline chord state. Standalone `\altchords` lazily requires BOTH effective
 chords and alternate sets before processing heading options or the chord body,
 changing persistent set color, spacing or drawing. Hidden source (including
-unmatched conditional tokens) contributes no geometry or layer requests. The chord
-owner alone implements the standalone collector; the entry only declares its public
-command. Standalone sets stay outside interactive multikey transposition.
+unmatched conditional tokens) contributes no geometry or layer requests and
+never writes or consumes pending alternate options. Empty visible bodies can
+queue unexpanded options for the song without emitting any nodes. A visible
+nonempty body applies them once before its own options; song finish clears any
+unused setup. The chord owner alone implements the standalone collector; the
+entry only declares its public command. Standalone sets stay outside interactive
+multikey transposition.
 `\ulMultikeyAltChordsOriginalOnly{true}` wraps the contents of the existing
 raised box in the song's `t00` marked content, preserving the box metrics and
 evaluating the payload once. The default keeps it shared across keys. Inline

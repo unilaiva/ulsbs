@@ -1330,6 +1330,59 @@ Inline key \altchords[label={\altkey{Dm} with capo}]{|Dm}}
             self.assertEqual([value for key, value in observed_colors if key == name], [colors[name]] * 2)
         self.assertEqual(len({colors[name] for name in ("explicit", "only", "named", "builtin", "heading")}), 5)
 
+    def test_deferred_alternate_heading_uses_next_visible_body_once(self):
+        output = self.compile_checked(r"""
+\begin{ulSongs}{}
+\beginsong{Deferred alternates}[key={D}]
+\ProbeDeferredColor{initial}
+\altchords[label={\input{missing-replaced.tex}}]{}
+\setbox0=\vbox{\altchords[color=3,label={Deferred\typeout{QUEUE-LABEL}},key={Am}]{}}
+\typeout{QUEUE-SETUP-BOX:\the\wd0,\the\ht0,\the\dp0}
+\ProbeDeferredColor{setup}
+\altchords{}
+{\ulLocalShow{altchords}{false}
+ \altchords[unknown={\iffalse}]{}
+ \altchords[unknown={\iffalse}]{\input{missing-hidden.tex}\iftrue}}
+\typeout{QUEUE-BEFORE-LINE}
+\ulTransposeAltChords{true}\transpose{2}
+\beginverse*
+First visible line \altchords{|Am}
+\ProbeDeferredColor{first}
+Continuation \altchords{|Am}
+\ProbeDeferredColor{continuation}
+\endverse
+\altchords[color=2,label={Overridden},key={C}]{}
+\beginverse*
+Another line \altchords[color=violet,label={Direct}]{|C}
+\ProbeDeferredColor{direct}
+\endverse
+\altchords[label={\input{missing-unused.tex}}]{}
+\endsong
+\beginsong{Following song}
+\ProbeDeferredColor{nextsong}
+\beginverse*
+Independent line \altchords{|Am}
+\endverse
+\endsong\end{ulSongs}
+""", r"""
+\makeatletter
+\newcommand\ProbeDeferredColor[1]{\extractcolorspec{ulsbs@currentaltchordcolor}\CurrentColor
+  \typeout{QUEUE-COLOR-#1:\CurrentColor}}
+\makeatother
+""")
+        self.assertIn("QUEUE-SETUP-BOX:0.0pt,0.0pt,0.0pt", output)
+        self.assertEqual(output.count("QUEUE-LABEL"), 1)
+        self.assertLess(output.index("QUEUE-BEFORE-LINE"), output.index("QUEUE-LABEL"))
+        text = " ".join(self.pdf_text().split())
+        self.assertEqual(text.count("Deferred Bm:"), 1)
+        self.assertIn("Direct D:", text)
+        self.assertNotIn("Overridden", text)
+        colors = dict(re.findall(r"QUEUE-COLOR-(\w+):([^\r\n]+)", output))
+        self.assertEqual(colors["initial"], colors["setup"])
+        self.assertEqual(colors["initial"], colors["nextsong"])
+        self.assertEqual(colors["first"], colors["continuation"])
+        self.assertEqual(len({colors[name] for name in ("initial", "first", "direct")}), 3)
+
     def test_alternate_set_policy_has_lazy_zero_geometry_and_independent_inline_ac(self):
         preamble = r"""
 \ulShowKey{false}

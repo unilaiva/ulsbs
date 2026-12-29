@@ -607,7 +607,7 @@ function registerCompletionProvider(vscode, context) {
             {
               name: "altchords",
               title: "Standalone alternate chords (ULSBS)",
-              doc: "Set alternate chords with an optional heading: `key` describes the chords as written, `label` is free text, and `color` accepts palette numbers 1 to 6 or an xcolor name.",
+              doc: "Set alternate chords with an optional heading: `key` describes the chords as written, `label` is free text, and `color` accepts palette numbers 1 to 6 or an xcolor name. An empty body queues the options for the next visible alternate line.",
               snippet: "altchords[key={${1:Am}}]{${2:|Am}}$0",
               isAllowed: () => true
             },

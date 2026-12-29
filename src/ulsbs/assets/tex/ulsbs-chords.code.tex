@@ -551,6 +551,7 @@
 \tl_new:N \l__ulsbs_chord_alt_key_tl
 \tl_new:N \l__ulsbs_chord_alt_color_tl
 \tl_new:N \l__ulsbs_chord_alt_effective_key_tl
+\tl_new:N \g__ulsbs_chord_alt_pending_options_tl
 \keys_define:nn {ulsbs/altchords}
   {
     label .tl_set:N = \l__ulsbs_chord_alt_label_tl,
@@ -571,22 +572,33 @@
 \NewDocumentCommand \__ulsbs_chord_alternates: {O{} m}
   {\group_end:
    \bool_if:nT {\legacy_if_p:n {ulShowChords} && \legacy_if_p:n {ulShowAltChords}}
-   {\group_begin:
-      \bool_set_true:N \l__ulsbs_chord_in_altchords_bool\ulsbs@pdfchordfalse\ulsbs@keytransposefalse
-      \tl_clear:N \l__ulsbs_chord_alt_label_tl
-      \tl_clear:N \l__ulsbs_chord_alt_key_tl
-      \tl_clear:N \l__ulsbs_chord_alt_color_tl
-      \keys_set:nn {ulsbs/altchords}{#1}
-      \tl_if_empty:NTF \l__ulsbs_chord_alt_color_tl
-        {\__ulsbs_chord_if_alt_heading:T {\ulsbs@setaltchordscolor{1}}}
-        {\exp_args:NV \ulsbs@setaltchordscolor \l__ulsbs_chord_alt_color_tl}
-      \cs_set:Npn \ulMeterFont {\color{ulChordColor}\normalfont\tiny\sffamily\upshape}
-      \cs_set:Npn \e {\ifulShowMeasures-\fi}
-      \vspaceifnotinverse{.618034\baselineskip}\hfill
-      \ulPrintChord{\raisebox{.5ex}{\ulAltChordsStyle\color{ulsbs@currentaltchordcolor}
-        \__ulsbs_chord_alt_ink:n {\__ulsbs_chord_if_alt_heading:T {\__ulsbs_chord_alt_heading:}
-          \ulsbs@transposealtchord{#2}}}}
-     \group_end:}}
+     {\tl_if_blank:nTF {#2}
+        {\bool_if:NT \g__ulsbs_song_active_bool
+           {\tl_if_blank:nF {#1}{\tl_gset:Nn \g__ulsbs_chord_alt_pending_options_tl {#1}}}}
+        {\__ulsbs_chord_alternate_line:nn {#1}{#2}}}}
+
+% Apply the queued options at the chord line's visibility and transposition,
+% not at setup. Line-local options override them and the queue is used once.
+\cs_new_protected:Npn \__ulsbs_chord_alternate_line:nn #1#2
+  {\group_begin:
+   \bool_set_true:N \l__ulsbs_chord_in_altchords_bool\ulsbs@pdfchordfalse\ulsbs@keytransposefalse
+   \tl_clear:N \l__ulsbs_chord_alt_label_tl
+   \tl_clear:N \l__ulsbs_chord_alt_key_tl
+   \tl_clear:N \l__ulsbs_chord_alt_color_tl
+   \tl_if_empty:NF \g__ulsbs_chord_alt_pending_options_tl
+     {\exp_args:NnV \keys_set:nn {ulsbs/altchords}\g__ulsbs_chord_alt_pending_options_tl
+      \tl_gclear:N \g__ulsbs_chord_alt_pending_options_tl}
+   \keys_set:nn {ulsbs/altchords}{#1}
+   \tl_if_empty:NTF \l__ulsbs_chord_alt_color_tl
+     {\__ulsbs_chord_if_alt_heading:T {\ulsbs@setaltchordscolor{1}}}
+     {\exp_args:NV \ulsbs@setaltchordscolor \l__ulsbs_chord_alt_color_tl}
+   \cs_set:Npn \ulMeterFont {\color{ulChordColor}\normalfont\tiny\sffamily\upshape}
+   \cs_set:Npn \e {\ifulShowMeasures-\fi}
+   \vspaceifnotinverse{.618034\baselineskip}\hfill
+   \ulPrintChord{\raisebox{.5ex}{\ulAltChordsStyle\color{ulsbs@currentaltchordcolor}
+     \__ulsbs_chord_alt_ink:n {\__ulsbs_chord_if_alt_heading:T {\__ulsbs_chord_alt_heading:}
+       \ulsbs@transposealtchord{#2}}}}
+   \group_end:}
 
 \prg_new_conditional:Npnn \__ulsbs_chord_if_alt_heading: {T}
   {\bool_lazy_and:nnTF {\tl_if_blank_p:V \l__ulsbs_chord_alt_label_tl}
@@ -622,6 +634,7 @@
      {#1}}
 
 \AddToHook{ulsbs/song/begin}{\__ulsbs_chord_reset:}
+\AddToHook{ulsbs/song/finish}{\tl_gclear:N \g__ulsbs_chord_alt_pending_options_tl}
 \AddToHook{ulsbs/stanza/start}{\__ulsbs_chord_stanza:}
 \ExplSyntaxOff
 \makeatother

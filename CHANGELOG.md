@@ -8,6 +8,8 @@
   and print in regular weight. Keys are bold without parentheses by default;
   redefine `\ulFormatAltChordKey` to restyle them. Run
   [`ulsbs-migrate-syntax-v3`](README.md#ulsbs-migrate-syntax-v3) on existing books.
+- Use `\altchords[...]{}` to set up a heading or color without printing anything.
+  The first visible alternate chord line in the same song uses the setup.
 - Use `\ulMultikeyAltChordsOriginalOnly{true}` to hide standalone alternate
   chord sets in MULTIKEY transposed layers without changing layout or ordinary PDFs.
 - Set selection-specific keys directly with `\ulIncludeOnlySongIds{song-id=D}`.

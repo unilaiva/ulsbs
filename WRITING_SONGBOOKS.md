@@ -924,6 +924,24 @@ another color is selected or the song ends. A heading without `color=` selects
 color 1; a line with neither a heading nor a color inherits the current color.
 To change the color without printing a heading, specify `color=` on its own.
 
+To set up an alternate heading before its chord line, give `\altchords` an empty
+body anywhere earlier in the same song. The setup call prints nothing and adds
+no space:
+
+```tex
+\altchords[color=2, label={simplified}, key={Am}]{}
+\beginverse
+  First line \altchords{|Am |E |Am}
+\endverse
+```
+
+The next visible alternate line with a nonempty body uses the heading once,
+with any `\transpose` in effect on that line. Its own options override the
+corresponding setup options. A new setup replaces the old one; an empty call
+without options does nothing. Hidden calls neither set nor consume a heading,
+and unused setups are discarded at the end of the song. Once used, the color
+carries forward as usual.
+
 The old `\id` command inside `\altchords` was removed. Use the
 [v3 migration tool](README.md#ulsbs-migrate-syntax-v3) to update existing books.
 
