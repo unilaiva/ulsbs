@@ -13,6 +13,7 @@ from unittest.mock import patch
 import test_song_lifecycle as helpers
 from test_tex_integration import ROOT, compile_fixture
 from ulsbs.diagnostics import JobDiagnostics, MusicLayoutRecord, ToolLog, parse_tool_warnings
+from ulsbs.multikey_ranges import check_pdf_property_resources
 
 
 ADAPTER = r"""
@@ -1508,17 +1509,20 @@ ENABLE
                     source = (rf"\def\ulPdfTranspositionLayers{{{str(multikey).lower()}}}"
                               + helpers.document(body.replace("ENABLE", setting), preamble))
                     # Mirror the compiler's sidecar handoff in ordinary mode.
-                    # MULTIKEY resolves layer references on its second pass;
-                    # use that branch to exercise direct LuaLaTeX without a sidecar.
+                    # In MULTIKEY mode, exercise direct LuaLaTeX without a sidecar.
+                    # Outlines enter on pass two, shifting object numbers cached
+                    # in the aux file. Pass three uses the updated layer references.
                     with patch.dict(os.environ, {"ULSBS_MUSIC_LAYOUT_FILE": "layout.jsonl"} if not multikey else {}):
                         stdout = self.compile_source(source, label=f"layout-{multikey}-{enabled}",
-                                                     passes=2 if multikey else 1)
+                                                          passes=3 if multikey else 1)
                     log_path = self.book / "book.log"
                     log = log_path.read_text(encoding="utf-8")
                     layout_path = self.book / "layout.jsonl"
                     self.assertEqual(layout_path.exists(), enabled and not multikey)
                     self.assertNotIn(marker, stdout)
                     warnings = parse_tool_warnings(log, "TeX")
+                    if multikey:
+                        check_pdf_property_resources(self.book / "book.pdf")
                     output = (self.pdf_text(), warnings)
                     if not enabled:
                         self.assertNotIn(marker, log)
