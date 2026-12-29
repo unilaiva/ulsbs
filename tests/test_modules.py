@@ -633,7 +633,7 @@ class ModulePackagingSmoke:
 {\measuresoff\meter{\input{must-not-be-read.tex}\iftrue}{\iffalse}\measurebar}
 \meter{}{}
 \lrep \[<* E>C]Installed annotation. \rrep
-\altchords{\id[1]{Installed alternate}|C |\ac{2}{G}}
+\altchords[color=1,label={Installed alternate}]{|C |\ac{2}{G}}
 \endverse
 \musicnote{\global\advance\InstalledCommentEffects1 Installed general comment.}
 \musicnoteforprev{\global\advance\InstalledCommentEffects1 Installed previous comment.}

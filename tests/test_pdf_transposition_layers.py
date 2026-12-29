@@ -311,7 +311,8 @@ class PdfTranspositionLayerIntegrationTests(unittest.TestCase):
 
     def test_original_only_standalone_altchords_preserve_layout(self) -> None:
         fixture = "pdf-transposition-altchords"
-        opt_in = r"\AddToHook{class/ulsbs-songbook/after}{\ulMultikeyAltChordsOriginalOnly{true}}" + "\n"
+        opt_in = (r"\AddToHook{class/ulsbs-songbook/after}{\ulMultikeyAltChordsOriginalOnly{true}"
+                  r"\renewcommand\ulFormatAltChordKey[1]{\typeout{ULSBS-TEST-ALT-ONCE}\textbf{#1}}}" + "\n")
         # Two full passes resolve optional-content resources, even after a draft.
         _, shared_pdf = compile_fixture(fixture, passes=3)
         output, original_only_pdf = compile_fixture(fixture, preamble=opt_in, passes=3, draft_passes=1)
@@ -327,7 +328,7 @@ class PdfTranspositionLayerIntegrationTests(unittest.TestCase):
         shared = PdfStructure(shared_pdf)
         original_only = PdfStructure(original_only_pdf)
         self.assertEqual(set(original_only.names.values()), set(shared.names.values()))
-        for offsets, hidden in (({1: 2}, ["SetLabel:", "Dmaj7", "Am7", "4", "4"]),
+        for offsets, hidden in (({1: 2}, ["SetLabel", "D:", "Dmaj7", "Am7", "4", "4"]),
                                 ({2: 11}, ["C7sus4", "4", "4"])):
             with self.subTest(offsets=offsets):
                 selected = original_only.selected_pdf(original_only_pdf, offsets)

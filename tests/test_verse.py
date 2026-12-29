@@ -697,7 +697,7 @@ end}
         ):
             first = r"|First.\hfil\break |Wrapped." if label == "wrap" else "|First."
             last = r"|\[C]Last." if label == "late" else "|Last."
-            alt = (r" \altchords{|\id{G}|\id{C}|}"
+            alt = (r" \altchords[key={G/C}]{|||}"
                    if label == "alternate" else "")
             body.extend((r"{\SpacingCase{" + label + "}" + controls, r"\beginverse*\meter{}{}",
                          first, "|" + middle + "Middle." + alt,

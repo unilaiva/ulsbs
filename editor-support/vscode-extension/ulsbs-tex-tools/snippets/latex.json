@@ -108,6 +108,12 @@
     "description": "Explain annotation lifts and extra lyric spacing. Set before a stanza or in the preamble."
   },
 
+  "Standalone alternate chords (ULSBS)": {
+    "prefix": "altchords",
+    "body": "\\altchords[key={${1:Am}}]{${2:|Am}}$0",
+    "description": "Set alternate chords. The optional key describes the alternate chords as written. Use label for free text and color for a palette number or an xcolor name."
+  },
+
   "Original-only MULTIKEY alternate chords (ULSBS)": {
     "prefix": "ulMultikeyAltChordsOriginalOnly",
     "body": "\\ulMultikeyAltChordsOriginalOnly{${1|true,false|}}",

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Migrate standalone selection keys and remove obsolete verse modifiers (syntax v3)."""
+"""Migrate selection keys, verse modifiers, and alternate chord headings (syntax v3)."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import argparse
 import difflib
 import re
 import sys
+from bisect import bisect_left
 from collections import defaultdict
 from typing import Sequence
 
@@ -22,10 +23,11 @@ _OLD = "ulSelectionSongKey"
 _LIST = "ulIncludeOnlySongIds"
 _LAYOUT = {"brk", "hardbrk", "forcebrk", "nextcol", "sclearpage", "scleardpage", "sclearoddpage"}
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]*")
-_TARGET = (
-    r"(?:\\?~)?[A-G](?:[#&]|\\(?:shrp|flt)(?:\{\}|[ \t]+|(?![A-Za-z])))?(?:"
+_KEY = (
+    r"[A-G](?:[#&]|\\(?:shrp|flt)(?:\{\}|[ \t]+|(?![A-Za-z])))?(?:"
     + "|".join(MODE_BY_SUFFIX) + ")"
 )
+_TARGET = r"(?:\\?~)?" + _KEY
 _OVERRIDE = re.compile(
     r"\\" + _OLD + r"[ \t]*\{(" + _ID.pattern + r")\}[ \t]*\{(" + _TARGET + r")\}"
 )
@@ -36,6 +38,8 @@ _END_CSNAME = re.compile(r"\s*\\endcsname(?![A-Za-z])")
 _VERSE_GAP = r"[ \t]*(?:\r?\n[ \t]*)?(?:%[^\r\n]*\r?\n[ \t]*)*"
 _VERSE_PLUS = re.compile(r"\\beginverse" + _VERSE_GAP + r"(?P<star>\*" + _VERSE_GAP + r")?(?P<plus>\+)")
 _VERSE_NEXT = re.compile(_VERSE_GAP + r"([*+])")
+_ALT_KEY = re.compile(_KEY + r"(?:[ \t]*/[ \t]*" + _KEY + ")*")
+_LABEL_DELIMITERS = re.compile(r"\\(?:[A-Za-z]+|[\s\S])|[{}()]")
 
 
 def _literal_reference(token: Token, visible: str) -> str | None:
@@ -86,6 +90,103 @@ def _direct_prefix(text: str, tokens: dict[int, Token], stop: int) -> bool:
     return pos == stop
 
 
+def _alt_label_keys(label: str, visible: str) -> list[tuple[int, int]]:
+    """Find complete parenthesized keys in prose, not inside TeX arguments."""
+    groups = []
+    braces = parentheses = start = 0
+    for token in _LABEL_DELIMITERS.finditer(visible):
+        if token[0] == "{":
+            braces += 1
+        elif token[0] == "}":
+            braces -= 1
+        elif not braces:
+            if token[0] == "(":
+                if not parentheses:
+                    start = token.start()
+                parentheses += 1
+            elif token[0] == ")" and parentheses:
+                parentheses -= 1
+                if not parentheses and _ALT_KEY.fullmatch(label[start + 1:token.start()].strip()):
+                    groups.append((start, token.end()))
+    return groups
+
+
+def _migrate_alt_headings(text: str, visible: str, tokens: list[Token], plan: _EditPlan) -> None:
+    """Lift one literal heading per alternate set without rewriting the chord body."""
+    ids = [token for token in tokens if token.name == "id"]
+    positions = [token.start for token in ids]
+    previous_tokens = {token.end: token for token in tokens}
+    for token in tokens:
+        if token.name != "altchords":
+            continue
+        pos = _space(text, token.end)
+        option = _group(visible, pos, "[", "]")
+        body = _group(visible, option[1] + 1 if option else pos)
+        first = bisect_left(positions, body[0] if body else pos)
+        if not body:
+            if first < len(ids) and text[pos:pos + 1] in ("{", "["):
+                plan.issue(token.start, r"\altchords requires a balanced argument; review its legacy heading")
+            continue
+        last = bisect_left(positions, body[1], lo=first)
+        if first == last:
+            continue
+        if last - first != 1 or option:
+            plan.issue(token.start, r"\altchords accepts one heading; review multiple \id commands or existing options")
+            continue
+        heading = ids[first]
+        pos = _space(text, heading.end)
+        palette = _group(visible, pos, "[", "]")
+        label_pos = _space(text, palette[1] + 1) if palette else pos
+        argument = _group(visible, label_pos)
+        if not argument or argument[1] >= body[1]:
+            plan.issue(heading.start, r"\id requires a balanced heading argument")
+            continue
+        color = text[palette[0]:palette[1]].strip() if palette else None
+        if color is not None and not re.fullmatch(r"[1-6]", color):
+            plan.issue(heading.start, r"\id requires a literal palette number from 1 to 6")
+            continue
+        label = text[argument[0]:argument[1]]
+        keys = _alt_label_keys(label, visible[argument[0]:argument[1]])
+        if len(keys) > 1:
+            plan.issue(heading.start, r"\id has multiple parenthesized keys; combine them explicitly in key={...}")
+            continue
+        key = None
+        if keys:
+            start, end = keys[0]
+            key = label[start + 1:end - 1].strip()
+            left, right = label[:start], label[end:]
+            space = " " if left.endswith((" ", "\t")) or right.startswith((" ", "\t")) else ""
+            label = (left.rstrip(" \t") + space + right.lstrip(" \t")).strip(" \t")
+            # Trimming an explicit control-space can leave a backslash that escapes the closing brace.
+            if (len(label) - len(label.rstrip("\\"))) % 2:
+                plan.issue(heading.start, r"Extracting the key from \id would break a TeX control-space (\ ); migrate this heading manually")
+                continue
+        fields = []
+        if color is not None or not (label.strip() or key):
+            fields.append(f"color={color or '1'}")
+        if label:
+            fields.append(f"label={{{label}}}")
+        if key:
+            fields.append(f"key={{{key}}}")
+        plan.edit(token.end, token.end, "[" + ", ".join(fields) + "]", "altchords")
+
+        # Retain comments between arguments and don't turn an ID-only line into
+        # a paragraph break. Leave all source outside the ID span untouched.
+        gaps = [text[heading.end:pos]]
+        if palette:
+            gaps.append(text[palette[1] + 1:label_pos])
+        replacement = "".join(gap for gap in gaps if "%" in gap)
+        end = argument[1] + 1
+        line_prefix = (text[text.rfind("\n", 0, heading.start) + 1:heading.start] + replacement)
+        if not line_prefix.rsplit("\n", 1)[-1].strip() and re.match(r"[ \t]*(?:\r?\n|\Z)", text[end:]):
+            replacement += "%"
+        elif not replacement and (previous := previous_tokens.get(heading.start)) and (
+            previous.name[0:1] in previous.letters and text[end:end + 1] in previous.letters
+        ):
+            replacement = " "  # Delimit the previous control word without adding visible space.
+        plan.edit(heading.start, end, replacement, "id")
+
+
 def migrate_text(text: str, *, at_letter: bool = False) -> Result:
     """Plan an all-or-nothing edit of one file; never follow inputs or expand TeX."""
     plan = _EditPlan(text)
@@ -118,11 +219,14 @@ def migrate_text(text: str, *, at_letter: bool = False) -> Result:
                 # Deleting a modifier on its own line must not introduce \par.
                 replacement = "%"
             plan.edit(start, end, replacement, "beginverse+")
+    _migrate_alt_headings(text, visible, tokens, plan)
     for pos, reason in scan_issues:
         if overrides or _OLD in text[pos:]:
             review(pos, reason)
         elif plan.converted["beginverse+"] or _VERSE_PLUS.search(text, pos):
             plan.issue(pos, f"verse modifier migration requires manual review: {reason}")
+        if plan.converted["id"] or (r"\altchords" in text and r"\id" in text):
+            plan.issue(pos, f"alternate chord heading migration requires manual review: {reason}")
     if not overrides or plan.diagnostics:
         return _apply_edit_plans(text, plan)
 

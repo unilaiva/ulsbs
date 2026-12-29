@@ -1268,13 +1268,67 @@ Third echo source line.}
 \beginsong{Alternates}[key={C}]
 \transpose{2}
 \beginverse*
-\[\ac{1}{C} \ac{2}{Am}]Main \[G]line \altchords{\id[2]{Peter (D) \capo{2}}|D |A |\ac{2}{Bm} |\notrans{G}}
+\[\ac{1}{C} \ac{2}{Am}]Main \[G]line \altchords[color=2,label={Peter \altkey{D} \capo{2}}]{|D |A |\ac{2}{Bm} |\notrans{G}}
 \endverse
 \musicnote{Inline \ac{1}{C} and \ac{2}{G}.}
 \endsong
 \end{ulSongs}
 """)
         self.assertIn("capo 2", " ".join(self.pdf_text().split()))
+
+    def test_alternate_heading_keys_and_colors(self):
+        output = self.compile_checked(r"""
+\begin{ulSongs}{}
+\beginsong{Alternate headings}[key={D}]
+\transpose{2}
+\beginverse*
+Default \altchords[color=3,label={Version A},key={Am}]{|Am}
+\ProbeAltColor{explicit}
+Inherited \altchords{|Am}
+\ProbeAltColor{inherited}
+Only color \altchords[color=2]{|Am}
+\ProbeAltColor{only}
+{\definecolor{EveningPurple}{rgb}{0.42,0.24,0.60}%
+\ExpectAltColor{named}{EveningPurple}
+Named selection \altchords[color=EveningPurple,label={Custom}]{|Am}
+\ProbeAltColor{named}}
+\endverse
+\beginverse*
+Named inheritance \altchords{|Am}
+\ProbeAltColor{named-inherited}
+\ExpectAltColor{builtin}{violet}
+Built-in selection \altchords[color=violet]{|Am}
+\ProbeAltColor{builtin}
+\ulTransposeAltChords{true}
+Shifted \altchords[label={Version A},key={Am}]{|Am}
+\ProbeAltColor{heading}
+{\UseDecoratedAltKey
+Styled \altchords[label={Pair},key={C/Am}]{|C}
+Inline key \altchords[label={\altkey{Dm} with capo}]{|Dm}}
+\endverse
+\endsong
+\ProbeAltColor{reset}
+\end{ulSongs}
+""", r"""
+\makeatletter
+\newcommand\UseDecoratedAltKey{\renewcommand\ulFormatAltChordKey[1]{\typeout{EFFECTIVE-ALT-KEY:##1}(##1)}}
+\newcommand\ProbeAltColor[1]{\ExpectAltColor{#1}{ulsbs@currentaltchordcolor}}
+\newcommand\ExpectAltColor[2]{\extractcolorspec{#2}\CurrentColor
+  \typeout{ALT-COLOR-#1:\CurrentColor}}
+\makeatother
+""")
+        text = " ".join(self.pdf_text().split())
+        for heading in ("Version A Am:", "Version A Bm:", "Pair (D/Bm):", "(Em) with capo:"):
+            self.assertIn(heading, text)
+        self.assertIn("EFFECTIVE-ALT-KEY:D/Bm", output)
+        observed_colors = re.findall(r"ALT-COLOR-([\w-]+):([^\r\n]+)", output)
+        colors = dict(observed_colors)
+        self.assertEqual(colors["explicit"], colors["inherited"])
+        self.assertEqual(colors["heading"], colors["reset"])
+        self.assertEqual(colors["named"], colors["named-inherited"])
+        for name in ("named", "builtin"):
+            self.assertEqual([value for key, value in observed_colors if key == name], [colors[name]] * 2)
+        self.assertEqual(len({colors[name] for name in ("explicit", "only", "named", "builtin", "heading")}), 5)
 
     def test_alternate_set_policy_has_lazy_zero_geometry_and_independent_inline_ac(self):
         preamble = r"""
@@ -1285,7 +1339,6 @@ Third echo source line.}
 \def\NumberEffect{\global\advance\NumberEffects1 2}
 \def\ChordEffect{\global\advance\ChordEffects1 D}
 \makeatletter
-\newcommand\DirectId[2]{\ulsbs@altchordsid[#1]{#2}}
 \newcommand\ProbeColor[1]{\extractcolorspec{ulsbs@currentaltchordcolor}\CurrentColor
   \typeout{COLOR-#1:\CurrentColor}}
 \makeatother
@@ -1304,16 +1357,15 @@ Third echo source line.}
                         for chords in ("true", "false"):
                             label = f"{request}-{chords}"
                             visible = permission == request == chords == "true"
-                            payload = (r"\id[2]{\IdEffect}|\SetEffect |\ac{\NumberEffect}{\ChordEffect}"
-                                       if visible else
-                                       r"\id[\input{missing-id.tex}\iftrue]{\iffalse}"
+                            options = (r"color=2,label={\IdEffect}" if visible else
+                                       r"color={\input{missing-id.tex}\iftrue},label={\iffalse}")
+                            payload = (r"|\SetEffect |\ac{\NumberEffect}{\ChordEffect}" if visible else
                                        r"\input{missing-set.tex}\iftrue")
                             cases.append("{" + rf"\ulLocalShow{{altchords}}{{{request}}}"
                                          + rf"\ulLocalShow{{chords}}{{{chords}}}" + "\n"
-                                         + rf"\SetMetrics{{{label}}}{{\altchords{{{payload}}}}}" + "\n"
+                                         + rf"\SetMetrics{{{label}}}{{\altchords[{options}]{{{payload}}}}}" + "\n"
                                          + ("" if visible else r"""
-\Metrics{direct-hidden}{\DirectId{\input{missing-number.tex}\iftrue}{\iffalse}}
-\Metrics{vertical-hidden}{\vbox{\altchords{\input{missing-vertical.tex}\iftrue}}}
+\Metrics{vertical-hidden}{\vbox{\altchords[key={\input{missing-key.tex}\iftrue}]{\input{missing-vertical.tex}\iftrue}}}
 """) + "}")
                     body = r"""
 \begin{ulSongs}{}
@@ -1354,7 +1406,6 @@ StandaloneAnchor.
                                 self.assertGreater(dimensions[1], 0)
                             else:
                                 self.assertEqual(dimensions, (0, 0, 0))
-                    self.assertEqual(metrics["direct-hidden"], (0, 0, 0))
                     self.assertEqual(metrics["vertical-hidden"], (0, 0, 0))
                     self.assertEqual(metrics["spaces"], metrics["control"])
                     visible_sets = int(permission == "true")
@@ -1461,10 +1512,10 @@ Healer, a thousand kisses to you
                 body = (r"\begin{ulSongs}{}\beginsong{Italic accidentals}[key={Am}]"
                         + f"\\transpose{{{offset}}}\n" + r"""
 \beginverse*
-\[Am]Anchor \altchords{\id[1]{(Bm)}|G |F#m/C# |B&maj7}
+\[Am]Anchor \altchords[key={Bm}]{|G |F#m/C# |B&maj7}
 \[C]Tail \altchords{|Gmaj7 |F#m7 |B&7}
 \endverse
-\altchords{\id[2]{(Dm)}|B& |Am}
+\altchords[color=2,key={Dm}]{|B& |Am}
 \musicnote{\textit{F\shrp{}m and B\flt{}.}}
 \endsong\end{ulSongs}
 """)

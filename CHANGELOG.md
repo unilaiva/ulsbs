@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Replace `\id` in standalone alternate chord sets with `label=`, `key=`, and
+  `color=` options on `\altchords`. Use a palette number (1 to 6) or any defined
+  `xcolor` name. Only explicit keys transpose with the set. Labels stay literal
+  and print in regular weight. Keys are bold without parentheses by default;
+  redefine `\ulFormatAltChordKey` to restyle them. Run
+  [`ulsbs-migrate-syntax-v3`](README.md#ulsbs-migrate-syntax-v3) on existing books.
 - Use `\ulMultikeyAltChordsOriginalOnly{true}` to hide standalone alternate
   chord sets in MULTIKEY transposed layers without changing layout or ordinary PDFs.
 - Set selection-specific keys directly with `\ulIncludeOnlySongIds{song-id=D}`.

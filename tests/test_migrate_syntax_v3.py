@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Selection key and verse modifier migration, source preservation, and CLI behavior."""
+"""V3 selection, verse, and alternate heading migration and CLI behavior."""
 
 from __future__ import annotations
 
@@ -97,6 +97,53 @@ class MigrateSyntaxV3Tests(unittest.TestCase):
         result = migration.migrate_text(source)
         self.assertFalse(result.safe)
         self.assertEqual(result.text, source)
+
+    def test_lifts_alternate_headings_without_changing_chord_material(self) -> None:
+        for before, after in (
+            (r"\altchords{\id{(Am)}|Am |\notrans{E}}",
+             r"\altchords[key={Am}]{|Am |\notrans{E}}"),
+            (r"\altchords{|\id[5]{MK (C/Am)}C |\ac{2}{G}}",
+             r"\altchords[color=5, label={MK}, key={C/Am}]{|C |\ac{2}{G}}"),
+            (r"\altchords{\id[2]{(B&m) \capo{5}}|B&m}",
+             r"\altchords[color=2, label={\capo{5}}, key={B&m}]{|B&m}"),
+            (r"\altchords{\id{alt. (F\shrp{}dor) (capo, [2])}|F#}",
+             r"\altchords[label={alt. (capo, [2])}, key={F\shrp{}dor}]{|F#}"),
+            (r"\altchords{\id{Am \emph{(C)} (take 2)}|Am}",
+             r"\altchords[label={Am \emph{(C)} (take 2)}]{|Am}"),
+            (r"\altchords{\id{One\ two\\ (C)}|C}",
+             r"\altchords[label={One\ two\\}, key={C}]{|C}"),
+            (r"\altchords{|C\id{} |G}", r"\altchords[color=1]{|C |G}"),
+            (r"\altchords{|\e\id{(C)}C}", r"\altchords[key={C}]{|\e C}"),
+            ("\\altchords% outside\r\n{\r\n  \\id% keep\r\n  {(Am)}\r\n  |Am\r\n}",
+             "\\altchords[key={Am}]% outside\r\n{\r\n  % keep\r\n  %\r\n  |Am\r\n}"),
+        ):
+            with self.subTest(before=before):
+                self.assert_conversion(before, after)
+
+    def test_alternate_headings_respect_opaque_regions_and_reject_ambiguous_edits(self) -> None:
+        legacy = r"\altchords{\id{(C)}|C}"
+        source = (f"% {legacy}\n\\verb+{legacy}+\n"
+                  f"\\lilypond{{ {legacy} }}\n" + r"\id{unrelated}")
+        self.assert_conversion(source, source)
+        for source in (r"\altchords{\id{(C)}|C\id[2]{(G)}}",
+                       r"\altchords{\id{(C) (G)}|C}",
+                       r"\altchords[color=5]{\id{(C)}|C}",
+                       r"\altchords{\id[7]{(C)}|C}"):
+            with self.subTest(source=source):
+                result = migration.migrate_text(source)
+                self.assertFalse(result.safe)
+                self.assertEqual(result.text, source)
+
+    def test_write_refuses_to_break_explicit_control_space_in_alternate_heading(self) -> None:
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "book.tex"
+            original = b"\\beginverse+\r\n\\altchords{\\id{Foo\\ (C)}|C}\r\n"
+            path.write_bytes(original)
+            with redirect_stderr(StringIO()) as errors:
+                self.assertEqual(migration.main(["--write", str(path)]), 1)
+            self.assertIn(f"{path}:2:12:", errors.getvalue())
+            self.assertIn("control-space", errors.getvalue())
+            self.assertEqual(path.read_bytes(), original)
 
     def test_scanner_error_does_not_allow_partial_verse_migration(self) -> None:
         source = "\\beginverse+\n\\verb|unterminated\n\\beginverse*+[2]"

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add completion and snippet for `\altchords` with a structured key heading.
+
 - Add completion and snippet for `\ulMultikeyAltChordsOriginalOnly`.
 - Suggest modal key suffixes after the tonic in song metadata and same-line
   `id=key` entries in `\ulIncludeOnlySongIds`. The separate `\ulSelectionSongKey`

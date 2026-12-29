@@ -891,6 +891,13 @@ For example, replace
 `\ulIncludeOnlySongIds{morning-song=D,evening-song}`. There is no runtime alias
 for the old command.
 
+The tool also moves `\id` headings into `\altchords[...]`, regardless of where
+they appeared in the chord body. For example, `\id[2]{simplified (Am)}` becomes
+`[color=2, label={simplified}, key={Am}]`. Only recognizable parenthesized
+keys become `key=`; bare keys and other text stay in `label=` and are not
+transposed. See [alternate chord sets](WRITING_SONGBOOKS.md#alternate-chord-sets)
+for the new syntax and styling hook.
+
 ```sh
 ./ulsbs/ulsbs-migrate-syntax-v3 --check my-selection_A5.tex include/ content/
 ./ulsbs/ulsbs-migrate-syntax-v3 --diff my-selection_A5.tex include/ content/

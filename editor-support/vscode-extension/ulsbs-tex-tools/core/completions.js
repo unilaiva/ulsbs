@@ -605,6 +605,13 @@ function registerCompletionProvider(vscode, context) {
               isAllowed: (ctx) => !ctx.inVerse && !ctx.inTranslation
             },
             {
+              name: "altchords",
+              title: "Standalone alternate chords (ULSBS)",
+              doc: "Set alternate chords with an optional heading: `key` describes the chords as written, `label` is free text, and `color` accepts palette numbers 1 to 6 or an xcolor name.",
+              snippet: "altchords[key={${1:Am}}]{${2:|Am}}$0",
+              isAllowed: () => true
+            },
+            {
               name: "ulMultikeyAltChordsOriginalOnly",
               title: "Original-only MULTIKEY alternate chords (ULSBS)",
               doc: "Set `true` to show standalone alternate chord sets only in the MULTIKEY starting key, without changing layout. The default is `false`.",

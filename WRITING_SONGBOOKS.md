@@ -876,7 +876,7 @@ works in ordinary chord and melody blocks, `\altchords`, `\beginsong`'s
 \beginsong{Example}[id={key-example},key={C#m},gk={B&m, Am--C#m}]
   \audio[key={F#m}]{https://example.test/recording}
   \beginverse
-    |\[C#m]Example line \altchords{\id[1]{alt. (B&m)}|B&m |F#7}
+    |\[C#m]Example line \altchords[label={alt.}, key={B&m}]{|B&m |F#7}
   \endverse
 \endsong
 ```
@@ -895,12 +895,37 @@ spelling instead if you need that transposed score.
 
 ### Alternate chord sets
 
-Use `\altchords{...}` for a standalone alternate chord set; `\id[<n>]{...}`
-labels it, and `\ac{<n>}{<chord>}` identifies a repetition-specific chord:
+Use `\altchords{...}` for a standalone alternate chord set. Give its first line
+a heading with optional `label={...}` for free text and `key={...}` for the key.
+Use `\ac{<n>}{<chord>}` in the body for a repetition-specific chord:
 
 ```tex
-\altchords{\id[1]{alt. (C)}|C |\ac{2}{D} |E}
+\altchords[color=2, label={simplified}, key={C}]{|C |\ac{2}{D} |E}
 ```
+
+The heading prints the label first and the key second, followed by a colon.
+Either field can be omitted. Write compound keys as `key={C/Am}`. If you need a
+key somewhere else in the label, write `label={\altkey{Em} \capo{5}}` instead.
+The label is regular weight. The key is bold by default, without parentheses.
+You can restyle the key in the preamble; `#1` is the key after any source
+transposition:
+
+```tex
+\renewcommand{\ulFormatAltChordKey}[1]{(\textbf{#1})}
+```
+
+Use `color=1` through `color=6` for the built-in palette, or supply an `xcolor`
+name, such as `color=violet`. You can define your own color in the preamble
+after `\documentclass` (for example, `\definecolor{EveningPurple}{HTML}{6A3D9A}`)
+and select it with `\altchords[color=EveningPurple]{...}`.
+
+A selected color applies to this line and subsequent alternate lines until
+another color is selected or the song ends. A heading without `color=` selects
+color 1; a line with neither a heading nor a color inherits the current color.
+To change the color without printing a heading, specify `color=` on its own.
+
+The old `\id` command inside `\altchords` was removed. Use the
+[v3 migration tool](README.md#ulsbs-migrate-syntax-v3) to update existing books.
 
 Standalone alternate sets never transpose with MULTIKEY PDF layers. By
 default they stay visible in every key. Set
@@ -919,20 +944,22 @@ Displaying a standalone set requires both `chords` and `altchords` visibility.
 Hiding `altchords` alone does not hide repetition-specific `\ac` chords inside
 ordinary inline annotations.
 
-When enabled, plain chords and chord-like content inside `\id` and `\ac` follow
-the current interval. Write accidentals as `#` and `&`; `\shrp` and `\flt` are
-not part of the supported transposable `\altchords` syntax. Protect content that
-must remain unchanged with `\notrans{...}`:
+When enabled, `key=` (or `\altkey`), plain chords, and chords inside `\ac` follow
+the current interval. The `key=` in `\beginsong` is different: it declares the
+main song's intended destination and is not shifted by source `\transpose`.
+In `\altchords`, `key=` describes the alternate chords **as written**, so the
+heading moves with them. Free-text labels are not transposed. Write accidentals
+as `#` and `&`, and protect any chord-body content that must stay unchanged with
+`\notrans{...}`:
 
 ```tex
 \transpose{2}
 \ulTransposeAltChords{true}
-\altchords{\id[1]{alt. (C)}|C |\ac{2}{D} |\notrans{E}}
+\altchords[label={Version A}, key={C}]{|C |\ac{2}{D} |\notrans{E}}
 ```
 
-The alternate `C` and `D`, including the key in `\id`, follow the two-semitone
-transposition; `E` stays unchanged. Put descriptive text in `\notrans{...}` when
-an uppercase `A`--`G` could be read as a note. Do not put ordinary `\[ ... ]`
+The heading reads `Version A D:`; the first two chords shift to `D` and `E`,
+and the final `E` stays unchanged. Do not put ordinary `\[ ... ]`
 blocks inside `\altchords`: they participate in chord placement, memorization,
 and replay rather than forming a standalone set.
 
@@ -1708,7 +1735,7 @@ colors. A color name is not a command to renew:
 | `ulChordColor` | Chords, meter and chord-colored musical prose |
 | `ulTransposedKeyColor` | Non-original multikey prelude keys |
 | `ulAltInlineChordColor` | Inline repetition-specific alternate chords |
-| `ulAltChordColorA` through `ulAltChordColorF` | Standalone alternate-set palette, selected with `\id[1]` through `[6]` |
+| `ulAltChordColorA` through `ulAltChordColorF` | Standalone alternate-set palette, selected with `color=1` through `color=6` in `\altchords[...]` |
 | `ulMeasureBarColor`, `ulRepetitionSignColor` | Measure bars; repeat signs/counts |
 | `ulMelodyNoteColor`, `ulMelodyNoteAltColor` | Normal/alternate melody styles |
 | `ulPlayoutMarkColor` | Playout mark |

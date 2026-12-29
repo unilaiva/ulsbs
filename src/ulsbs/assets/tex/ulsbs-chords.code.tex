@@ -547,27 +547,72 @@
   {\ifulTransposeAltChords\group_begin:\ulsbs@keytransposefalse\transposehere{#1}\group_end:
    \else#1\fi}
 
-% Install accidental catcodes before reading the alternate-set argument, then
-% render only when both chord and alternate-set visibility permit it.
+\tl_new:N \l__ulsbs_chord_alt_label_tl
+\tl_new:N \l__ulsbs_chord_alt_key_tl
+\tl_new:N \l__ulsbs_chord_alt_color_tl
+\tl_new:N \l__ulsbs_chord_alt_effective_key_tl
+\keys_define:nn {ulsbs/altchords}
+  {
+    label .tl_set:N = \l__ulsbs_chord_alt_label_tl,
+    label .value_required:n = true,
+    key .tl_set:N = \l__ulsbs_chord_alt_key_tl,
+    key .value_required:n = true,
+    color .tl_set:N = \l__ulsbs_chord_alt_color_tl,
+    color .value_required:n = true,
+  }
+
+% Install accidental catcodes before reading options and body, but do not parse
+% the options or execute their contents when the set is hidden.
 \cs_set_protected:Npn \altchords
   {\group_begin:\char_set_catcode_active:n {35}\char_set_catcode_active:n {38}
-   \__ulsbs_chord_alternates:n}
+   \__ulsbs_chord_alternates:}
 
-% #1 is the captured alternate-set source. Local id, meterfont, and e definitions
-% adapt common formatting; disable PDF chord/key policy for this standalone set.
-\cs_new_protected:Npn \__ulsbs_chord_alternates:n #1
+% #1 is the captured heading options, #2 the untouched alternate chord body.
+\NewDocumentCommand \__ulsbs_chord_alternates: {O{} m}
   {\group_end:
    \bool_if:nT {\legacy_if_p:n {ulShowChords} && \legacy_if_p:n {ulShowAltChords}}
    {\group_begin:
-     \bool_set_true:N \l__ulsbs_chord_in_altchords_bool\ulsbs@pdfchordfalse\ulsbs@keytransposefalse
-     \cs_set_protected:Npn \id {\@ifnextchar[\__ulsbs_chord_alt_id:w
-       {\__ulsbs_chord_alt_id:w [1]}}
-     \cs_set:Npn \ulMeterFont {\color{ulChordColor}\normalfont\tiny\sffamily\upshape}
+      \bool_set_true:N \l__ulsbs_chord_in_altchords_bool\ulsbs@pdfchordfalse\ulsbs@keytransposefalse
+      \tl_clear:N \l__ulsbs_chord_alt_label_tl
+      \tl_clear:N \l__ulsbs_chord_alt_key_tl
+      \tl_clear:N \l__ulsbs_chord_alt_color_tl
+      \keys_set:nn {ulsbs/altchords}{#1}
+      \tl_if_empty:NTF \l__ulsbs_chord_alt_color_tl
+        {\__ulsbs_chord_if_alt_heading:T {\ulsbs@setaltchordscolor{1}}}
+        {\exp_args:NV \ulsbs@setaltchordscolor \l__ulsbs_chord_alt_color_tl}
+      \cs_set:Npn \ulMeterFont {\color{ulChordColor}\normalfont\tiny\sffamily\upshape}
       \cs_set:Npn \e {\ifulShowMeasures-\fi}
-     \vspaceifnotinverse{.618034\baselineskip}\hfill
-     \ulPrintChord{\raisebox{.5ex}{\ulAltChordsStyle\color{ulsbs@currentaltchordcolor}
-       \__ulsbs_chord_alt_ink:n {\ulsbs@transposealtchord{#1}}}}
-    \group_end:}}
+      \vspaceifnotinverse{.618034\baselineskip}\hfill
+      \ulPrintChord{\raisebox{.5ex}{\ulAltChordsStyle\color{ulsbs@currentaltchordcolor}
+        \__ulsbs_chord_alt_ink:n {\__ulsbs_chord_if_alt_heading:T {\__ulsbs_chord_alt_heading:}
+          \ulsbs@transposealtchord{#2}}}}
+     \group_end:}}
+
+\prg_new_conditional:Npnn \__ulsbs_chord_if_alt_heading: {T}
+  {\bool_lazy_and:nnTF {\tl_if_blank_p:V \l__ulsbs_chord_alt_label_tl}
+      {\tl_if_blank_p:V \l__ulsbs_chord_alt_key_tl}
+      {\prg_return_false:}{\prg_return_true:}}
+
+\cs_new_protected:Npn \__ulsbs_chord_alt_heading:
+  {\makebox[0pt][r]{\raisebox{3.75ex}[0pt][0pt]{\tiny
+    \ulsbs@altchordidbox{\color{ulsbs@currentaltchordcolor}\normalfont
+      \cs_set_protected:Npn \capo ##1 {{\normalfont (capo~##1)}}
+      \cs_set_eq:NN \altkey \__ulsbs_chord_alt_key:n
+      \tl_if_blank:VF \l__ulsbs_chord_alt_label_tl
+        {{\tl_use:N \l__ulsbs_chord_alt_label_tl}
+         \tl_if_blank:VF \l__ulsbs_chord_alt_key_tl {\space}}
+      \tl_if_blank:VF \l__ulsbs_chord_alt_key_tl
+        {\exp_args:NV \__ulsbs_chord_alt_key:n \l__ulsbs_chord_alt_key_tl}
+      :\ulsbs@vphantommaxtext}}}}
+
+% #1 is only key notation. Scan it separately from prose and chords so the
+% formatter receives the effective, printable tokens, even at zero offset.
+\cs_new_protected:Npn \__ulsbs_chord_alt_key:n #1
+  {\group_begin:
+   \ifulTransposeAltChords\else\int_zero:N \l__ulsbs_music_transpose_int\fi
+   \__ulsbs_music_transpose:nN {#1}\l__ulsbs_chord_alt_effective_key_tl
+   \exp_args:NV \ulFormatAltChordKey \l__ulsbs_chord_alt_effective_key_tl
+   \group_end:}
 
 % Mark inside the existing raised box: its metrics and source execution are
 % identical whether or not its ink is gated by the song's original layer.
@@ -576,9 +621,6 @@
      {\__ulsbs_pdf_mark:nn {0}{#1}}
      {#1}}
 
-% [#1] is an alternate-set identifier and #2 its chord; reuse common ID styling.
-\cs_new_protected:Npn \__ulsbs_chord_alt_id:w [#1]#2
-  {\ulsbs@altchordsid[#1]{\ulsbs@transposealtchord{#2}}}
 \AddToHook{ulsbs/song/begin}{\__ulsbs_chord_reset:}
 \AddToHook{ulsbs/stanza/start}{\__ulsbs_chord_stanza:}
 \ExplSyntaxOff

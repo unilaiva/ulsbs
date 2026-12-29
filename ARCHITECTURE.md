@@ -603,9 +603,9 @@ Environment scope restores font and local visibility requests; the existing in-s
 block counter and global end-fill effects intentionally persist until song end.
 
 Alternate-set effective visibility reports only its own permission AND request,
-not inline chord state. Standalone `\altchords` and its ID helper lazily require
-BOTH effective chords and alternate sets before evaluating payloads, ID numbers or
-labels, changing persistent set color, spacing or drawing. Hidden source (including
+not inline chord state. Standalone `\altchords` lazily requires BOTH effective
+chords and alternate sets before processing heading options or the chord body,
+changing persistent set color, spacing or drawing. Hidden source (including
 unmatched conditional tokens) contributes no geometry or layer requests. The chord
 owner alone implements the standalone collector; the entry only declares its public
 command. Standalone sets stay outside interactive multikey transposition.
@@ -616,6 +616,9 @@ evaluating the payload once. The default keeps it shared across keys. Inline
 requires only effective chords and participates in stanza PDF layers even when
 alternate sets are suppressed. Neither alternate visibility nor its local request
 changes `\ulTransposeAltChords`, which remains independent, grouped configuration.
+Only explicit heading keys and the chord body use that offset. Heading prose
+does not pass through the music scanner; the key formatter receives effective
+printable tokens and no interactive offset.
 Lyric/bass-clef deny alternate sets; charango permits them and resets inherited
 suppression; default preserves class policy and requests. The musical aggregate
 does not query alternate-set visibility.
@@ -3310,7 +3313,7 @@ destination. Tag and config path checks are not descriptor-anchored against
 concurrent ancestor replacement. All modes refuse symlink components and
 nonregular leaves; nonblocking opens and descriptor checks reject substituted FIFOs.
 
-### V3 selection keys and verse modifiers
+### V3 selection keys, verse modifiers, and alternate headings
 
 The [v3 migration tool](README.md#ulsbs-migrate-syntax-v3) replaces standalone
 key commands with inline entries and removes the obsolete `+` verse modifier
@@ -3318,6 +3321,8 @@ from scanned TeX, leaving v1 and v2 unchanged. It can merge a single literal ID
 list and adjacent standalone overrides in the same file. It does not interpret
 TeX execution or infer which lists in other files used to inherit a persistent
 override. Such cases require author review.
+It also lifts a literal `\id` into `\altchords` heading options without
+reserializing the chord body. Multiple headings in a set need manual review.
 
 ## Testing
 

@@ -255,10 +255,10 @@ class AccidentalContextIntegrationTests(unittest.TestCase):
 
     def test_contextual_accidentals_and_optional_alt_transposition_compile(self) -> None:
         output, pdf = compile_fixture("accidental-contexts")
-        self.assertIn("ULSBS-ALT-TRANSPOSE-COUNT:3", output)
-        # One pass handles the plain body, then the opaque \id and \ac
-        # arguments each get their own pass. \notrans deliberately adds none.
-        self.assertEqual(output.count("ULSBS-TRANSPOSED-"), 3)
+        self.assertIn("ULSBS-ALT-TRANSPOSE-COUNT:2", output)
+        # Only the body and \ac use the chord formatter; headings style their
+        # effective key separately. \notrans deliberately adds no pass.
+        self.assertEqual(output.count("ULSBS-TRANSPOSED-"), 2)
         self.assertTrue(pdf.startswith(b"%PDF"))
 
 

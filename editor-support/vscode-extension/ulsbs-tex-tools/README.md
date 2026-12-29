@@ -207,6 +207,7 @@ Use Tab to move between a snippet's editable fields.
 | `ulMelodyAccidentalFit` | Set `false` to opt out of default accidental fitting for four circled melody notes |
 | `ulLaneAwareAnnotationSpacing` | Set `false` to opt out of default lane-aware annotation spacing |
 | `ulMusicLayoutDiagnostics` | Set `true` before a stanza or in the preamble to explain annotation lifts and extra lyric spacing |
+| `altchords` | Insert a standalone alternate chord line with optional `key`, `label`, and `color` (palette number or `xcolor` name) |
 | `ulMultikeyAltChordsOriginalOnly` | Set `true` to show standalone alternate chord sets only in the MULTIKEY starting key without changing layout |
 | `ulSpace`, `ulSpace*` | Insert a breakable lyric space (including between measure bars), or center a continuation hyphen within a word; both accept an optional multiplier |
 | `ulTagFile` | Preamble-only tag filename setter with its required argument |
