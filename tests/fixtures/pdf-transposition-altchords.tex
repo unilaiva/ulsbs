@@ -1,0 +1,29 @@
+\documentclass[paper={a5paper},maintitle={Alternate Chord Test}]{ulsbs-songbook}
+\begin{document}
+\begin{ulSongs}{}
+\beginsong{Layered song}[id={fixture-alt}]
+  \transpose{2}
+  \ulTransposeAltChords{true}
+  \beginverse
+    \[C]Opening \ac{1}{G} words
+    \meter{4}{4}
+    \altchords{\id[2]{\notrans{SetLabel\typeout{ULSBS-TEST-ALT-ONCE}}}|Cmaj7 |\notrans{Am7}|}
+  \endverse
+  \ulMultikeyAltChordsOriginalOnly{false}
+  \beginverse
+    \[G]Following words \altchords{|\notrans{G7sus4}|}
+  \endverse
+\endsong
+\beginsong{Another layered song}[id={fixture-other}]
+  \beginverse
+    \meter{4}{4}
+    \[G]Independent words \altchords{|C7sus4|}
+  \endverse
+\endsong
+\beginsong{Song without an ID}
+  \beginverse
+    Unlayered words \altchords{|Fmaj7|}
+  \endverse
+\endsong
+\end{ulSongs}
+\end{document}

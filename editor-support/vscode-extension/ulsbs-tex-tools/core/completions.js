@@ -605,6 +605,13 @@ function registerCompletionProvider(vscode, context) {
               isAllowed: (ctx) => !ctx.inVerse && !ctx.inTranslation
             },
             {
+              name: "ulMultikeyAltChordsOriginalOnly",
+              title: "Original-only MULTIKEY alternate chords (ULSBS)",
+              doc: "Set `true` to show standalone alternate chord sets only in the MULTIKEY starting key, without changing layout. The default is `false`.",
+              snippet: "ulMultikeyAltChordsOriginalOnly{${1|true,false|}}",
+              isAllowed: () => true
+            },
+            {
               name: "ulSpace",
               title: "Explicit lyric space (ULSBS)",
               doc: "Insert a breakable lyric space, including between adjacent measure bars. Use `\\ulSpace*` to center a continuation hyphen within a word. An optional multiplier such as `[1.5]` scales the space.",

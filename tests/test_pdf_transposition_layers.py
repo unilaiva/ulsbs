@@ -309,6 +309,36 @@ class PdfTranspositionLayerIntegrationTests(unittest.TestCase):
             with self.subTest(mode=mode):
                 pdf_command(pdf, ["qpdf", "--check", "{pdf}"])
 
+    def test_original_only_standalone_altchords_preserve_layout(self) -> None:
+        fixture = "pdf-transposition-altchords"
+        opt_in = r"\AddToHook{class/ulsbs-songbook/after}{\ulMultikeyAltChordsOriginalOnly{true}}" + "\n"
+        # Two full passes resolve optional-content resources, even after a draft.
+        _, shared_pdf = compile_fixture(fixture, passes=3)
+        output, original_only_pdf = compile_fixture(fixture, preamble=opt_in, passes=3, draft_passes=1)
+        _, ordinary_pdf = compile_fixture(fixture, preamble=opt_in, passes=3, multikey=False)
+        self.assertEqual(output.count("ULSBS-TEST-ALT-ONCE"), 1)
+        original_words = Counter(words_and_geometry(original_only_pdf))
+        self.assertEqual(original_words, Counter(words_and_geometry(shared_pdf)))
+        self.assertEqual(original_words, Counter(words_and_geometry(ordinary_pdf)))
+        self.assertEqual(rendered_pages(original_only_pdf), rendered_pages(shared_pdf))
+        self.assertEqual(rendered_pages(original_only_pdf), rendered_pages(ordinary_pdf))
+        pdf_command(original_only_pdf, ["qpdf", "--check", "{pdf}"])
+
+        shared = PdfStructure(shared_pdf)
+        original_only = PdfStructure(original_only_pdf)
+        self.assertEqual(set(original_only.names.values()), set(shared.names.values()))
+        for offsets, hidden in (({1: 2}, ["SetLabel:", "Dmaj7", "Am7", "4", "4"]),
+                                ({2: 11}, ["C7sus4", "4", "4"])):
+            with self.subTest(offsets=offsets):
+                selected = original_only.selected_pdf(original_only_pdf, offsets)
+                selected_shared = shared.selected_pdf(shared_pdf, offsets)
+                shared_words = Counter(words_and_geometry(selected_shared))
+                selected_words = Counter(words_and_geometry(selected))
+                self.assertLessEqual(selected_words, shared_words)
+                self.assertCountEqual([word[1] for word in (shared_words - selected_words).elements()], hidden)
+                self.assertLessEqual({"G7sus4", "Fmaj7"}, {word[1] for word in selected_words})
+                self.assertNotEqual(rendered_pages(selected), rendered_pages(selected_shared))
+
     def test_prelude_keys_follow_song_layers_without_source_retransposition(self) -> None:
         output, enabled = compile_fixture("pdf-transposition-keys", passes=3)
         self.assertNotIn("Missing character", output)

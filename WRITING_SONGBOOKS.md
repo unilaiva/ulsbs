@@ -902,10 +902,18 @@ labels it, and `\ac{<n>}{<chord>}` identifies a repetition-specific chord:
 \altchords{\id[1]{alt. (C)}|C |\ac{2}{D} |E}
 ```
 
-Standalone alternate sets do not switch with multikey PDF layers and do not
-follow source `\transpose` by default. Enable source transposition explicitly
-with `\ulTransposeAltChords{true}`; restore the default with
-`\ulTransposeAltChords{false}`.
+Standalone alternate sets never transpose with MULTIKEY PDF layers. By
+default they stay visible in every key. Set
+`\ulMultikeyAltChordsOriginalOnly{true}` in the preamble or inside a song
+before its alternate sets to show them only in the starting key (`t00`).
+Switching keys leaves their space in place, so line and page breaks do not
+change. Set `false` to restore visibility in every key. Ordinary PDFs and
+songs without a valid MULTIKEY song ID are unaffected.
+
+Separately, standalone alternate sets do not follow source `\transpose` by
+default. Enable that with `\ulTransposeAltChords{true}`; restore the default
+with `\ulTransposeAltChords{false}`. The MULTIKEY visibility setting does not
+change the pitches printed in the starting key.
 
 Displaying a standalone set requires both `chords` and `altchords` visibility.
 Hiding `altchords` alone does not hide repetition-specific `\ac` chords inside
@@ -1335,6 +1343,7 @@ Other scoped boolean controls are independent of visibility permissions:
 | Setter | Baseline | Purpose |
 |---|---|---|
 | `\ulTransposeAltChords{true\|false}` | `false` | Make standalone alternate sets follow source transposition |
+| `\ulMultikeyAltChordsOriginalOnly{true\|false}` | `false` | Show standalone alternate sets only in the MULTIKEY starting layer, without changing layout |
 | `\ulTransposeCapos{true\|false}` | `false` | Interpret `\capo{n}` as source transposition instead of a printed instruction |
 | `\ulNoLyrics{true\|false}` | `false` | Suppress lyric payload in chord/lyric processing; not a lyrics-only preset |
 | `\ulSlides{true\|false}` | `false` | Select the slide-style song heading/title font behavior; does not configure a slide page size |

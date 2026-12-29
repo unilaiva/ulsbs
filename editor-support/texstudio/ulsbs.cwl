@@ -65,6 +65,7 @@
 \ulMelodyAccidentalFit{true or false%plain}
 \ulMusicLayoutDiagnostics{true or false%plain}
 \altchords{chord line%plain}
+\ulMultikeyAltChordsOriginalOnly{true or false%plain}
 \ac{ending number}{chord%plain}
 \ulSpace
 \ulSpace[factor]

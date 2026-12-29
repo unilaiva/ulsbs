@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Use `\ulMultikeyAltChordsOriginalOnly{true}` to hide standalone alternate
+  chord sets in MULTIKEY transposed layers without changing layout or ordinary PDFs.
 - Set selection-specific keys directly with `\ulIncludeOnlySongIds{song-id=D}`.
   The ordinary PDF and MULTIKEY starting layer use the same target. This replaces
   `\ulSelectionSongKey`, which is no longer defined. Use

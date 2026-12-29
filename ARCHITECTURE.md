@@ -608,7 +608,10 @@ BOTH effective chords and alternate sets before evaluating payloads, ID numbers 
 labels, changing persistent set color, spacing or drawing. Hidden source (including
 unmatched conditional tokens) contributes no geometry or layer requests. The chord
 owner alone implements the standalone collector; the entry only declares its public
-command. Standalone sets stay outside interactive multikey transposition. Inline
+command. Standalone sets stay outside interactive multikey transposition.
+`\ulMultikeyAltChordsOriginalOnly{true}` wraps the contents of the existing
+raised box in the song's `t00` marked content, preserving the box metrics and
+evaluating the payload once. The default keeps it shared across keys. Inline
 `\ac` is a repetition-specific chord reference, not a standalone set: it still
 requires only effective chords and participates in stanza PDF layers even when
 alternate sets are suppressed. Neither alternate visibility nor its local request
@@ -2674,8 +2677,9 @@ against the curated CWL entries in the fixture, not the VS Code recognition list
 
 Layers transpose verse chords, inline `\ac` references, pitched melody hints and
 the declared `key=` badge. Recommended singing keys (`gk=`), standalone
-`\altchords`, prose and chord diagrams do not switch. LilyPond notation switches
-only with the separate score opt-in. The stock bass-clef setup hides inline
+`\altchords`, prose and chord diagrams do not transpose. Standalone alternate
+sets can be restricted to `t00`; LilyPond notation switches only with the
+separate score opt-in. The stock bass-clef setup hides inline
 chords and pitches; enabled key badges or opted-in scores can still supply
 transposable ink. Original notation determines layout and
 default viewing/printing; hidden notation may still appear in search, copy/paste
@@ -2959,12 +2963,12 @@ badge. Beat marks and unpitched markers remain shared. General prose, explanatio
 chord diagrams, `gk=` recommendations, standalone `\altchords`, and LilyPond
 scores remain outside interactive transposition by default; the opt-in score
 layers described above reuse the same occurrence-specific OCGs. Standalone
-alternate chord sets retain their existing authoring/transposition API.
+alternate chord sets can use the same `t00` OCG for visibility only.
 
 The bass-clef preset disables inline chords and pitches but preserves authored
 key-badge policy and permits whole scores. Visible key badges or opt-in score
 layers can therefore supply transposable ink without inline annotations. An
-occurrence with no transposable ink allocates no OCG family and is omitted from
+occurrence with no layer-marked ink allocates no OCG family and is omitted from
 `songs`. More generally, discarded boxes can allocate unused OCGs
 without creating manifest entries. Do not confuse such unused declarations with
 dangling resource references.

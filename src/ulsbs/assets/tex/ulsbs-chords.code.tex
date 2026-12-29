@@ -565,8 +565,16 @@
      \cs_set:Npn \ulMeterFont {\color{ulChordColor}\normalfont\tiny\sffamily\upshape}
       \cs_set:Npn \e {\ifulShowMeasures-\fi}
      \vspaceifnotinverse{.618034\baselineskip}\hfill
-     \ulPrintChord{\raisebox{.5ex}{\ulAltChordsStyle\color{ulsbs@currentaltchordcolor}\ulsbs@transposealtchord{#1}}}
+     \ulPrintChord{\raisebox{.5ex}{\ulAltChordsStyle\color{ulsbs@currentaltchordcolor}
+       \__ulsbs_chord_alt_ink:n {\ulsbs@transposealtchord{#1}}}}
     \group_end:}}
+
+% Mark inside the existing raised box: its metrics and source execution are
+% identical whether or not its ink is gated by the song's original layer.
+\cs_new_protected:Npn \__ulsbs_chord_alt_ink:n #1
+  {\bool_if:nTF {\legacy_if_p:n {ulMultikeyAltChordsOriginalOnly} && \legacy_if_p:n {ulsbs@pdfsong}}
+     {\__ulsbs_pdf_mark:nn {0}{#1}}
+     {#1}}
 
 % [#1] is an alternate-set identifier and #2 its chord; reuse common ID styling.
 \cs_new_protected:Npn \__ulsbs_chord_alt_id:w [#1]#2

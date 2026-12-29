@@ -569,7 +569,9 @@ snippets and selected named-variable score layouts, not arbitrary LilyPond code.
 For each alternate key, a score's systems on the same page shrink together to
 fit their original space. Switching keys does not move system or page breaks.
 Recommended singing keys (`gk=`), standalone `\altchords`, prose, and chord
-diagrams do not switch. See the [writing guide](WRITING_SONGBOOKS.md#keys-and-accidentals)
+diagrams do not transpose when switching keys. Standalone alternate sets can
+optionally be shown [only in the starting key](WRITING_SONGBOOKS.md#alternate-chord-sets)
+without changing layout. See the [writing guide](WRITING_SONGBOOKS.md#keys-and-accidentals)
 for key metadata and source transposition.
 
 Multikey builds take longer, especially with score transposition. Successful

@@ -191,7 +191,7 @@ assert.match(ifVariant.description, /immutable variant identity.*not feature vis
 const ifMusical = Object.values(staticSnippets).find((snippet) => snippet.prefix === "ulIfMusical");
 assert.match(ifMusical.description, /effective chords OR inline pitches OR whole scores/i);
 assert.match(ifMusical.description, /excludes beats and measures/i);
-for (const name of ["ulLocalShow", "ulIfVariant", "ulIfMusical", "ulVerseBaseline",
+for (const name of ["ulLocalShow", "ulIfVariant", "ulIfMusical", "ulMultikeyAltChordsOriginalOnly", "ulVerseBaseline",
   "ulVerseSeparation", "ulVerseBaselineToTopGap", "ulVerseMinimumGap", "ulVerseSpacingScale"]) {
   const snippet = Object.values(staticSnippets).find((entry) => entry.prefix === name);
   const item = completions(`\\beginsong{Test}\n\\${name}`).find((entry) => entry.label.label === name);
