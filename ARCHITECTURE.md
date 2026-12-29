@@ -1034,7 +1034,11 @@ and `\ulRepeatBarTop` choose a reference and scalar for each level. References u
 lyric A (0), chord-font A at its annotation baseline (1), or a melody circle's
 bottom and diameter (2/3); target top is `reference bottom + base * scale`.
 Missing selected melody references use nominal lane positions and retained circle
-metrics, not another rendering. `\altchords` bars use level-zero policy.
+metrics, not another rendering. `\altchords` bars are tagged separately and
+keep their TeX-set reach rather than participating in the physical-line fit.
+Their initial reach uses the level-zero scale with the current alternate chord
+font's capital-A height, at the chord baseline. With meter labels, the stroke
+is at least half that cap height or the plain target, whichever is smaller.
 
 `\ulUseVerseAnnotationMinimum` can promote zero-level lines of an annotated verse
 to a one-level minimum without adding chord labels. Entirely zero-level

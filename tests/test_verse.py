@@ -604,10 +604,16 @@ end}
 \ulUseVerseAnnotationMinimum{true}
 \newcommand\SpacingCase[1]{\directlua{spacing_case = '#1'}}
 \directlua{
- local finish = ulsbs_music.finish_verse
+ local tag, finish = ulsbs_music.tag_measure, ulsbs_music.finish_verse
  local hlist, vlist, rule, glue, kern = node.id('hlist'), node.id('vlist'), node.id('rule'), node.id('glue'), node.id('kern')
  local measure = \number\csname c__ulsbs_music_measure_attribute_int\endcsname
  local repetition = \csname ulsbs@rep@attribute\endcsname
+ local alternate_expected
+ ulsbs_music.tag_measure = function(id)
+   tag(id)
+   local box = tex.box[id]
+   if node.has_attribute(box, measure) == 2 then alternate_expected = box.height end
+ end
  ulsbs_music.finish_verse = function(id)
    finish(id)
    if not spacing_case then return end
@@ -623,7 +629,7 @@ end}
         end
       end
     end
-    local repeat_depth, alternate_expected
+     local repeat_depth
     local function inspect(list, baseline)
      local bars, alternates = 0, 0
      for n in node.traverse(list) do
@@ -637,7 +643,7 @@ end}
        elseif n.id == vlist and node.has_attribute(n, measure) then
          if node.has_attribute(n, measure) == 1 then bars = math.max(bars, n.height)
          else
-           assert(n.height == alternate_expected, 'altchords bar must retain annotation-free height')
+            assert(n.height == alternate_expected, 'altchords bar must retain its pre-fit height')
            alternates = math.max(alternates, n.height)
          end
        end
@@ -650,10 +656,8 @@ end}
         local bars, alternates = 0, 0
         local data = (node.getproperty(n) or {}).ulsbs_music
         if data then
-           repeat_depth = math.floor(data.references[0].base *
-             tonumber(token.get_macro('ulsbs@repeat@bottomscale')) + .5)
-           alternate_expected = math.floor(data.references[0].base *
-             tonumber(token.get_macro('ulsbs@measure@scale@0')) + .5)
+            repeat_depth = math.floor(data.references[0].base *
+              tonumber(token.get_macro('ulsbs@repeat@bottomscale')) + .5)
         end
         if n.id == hlist then bars, alternates = inspect(n.list, baseline) end
         if data then

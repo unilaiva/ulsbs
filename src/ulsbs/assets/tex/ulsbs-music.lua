@@ -97,9 +97,9 @@ function M.setup(a)
     return configs[node.has_attribute(n, a.config)] or configs[M.capture_config()]
   end
   -- Seed measure/repetition ink from level-zero policy before line breaking.
-  -- lyric_a and returned dimensions are in scaled points.
-  function M.initial_height(kind, lyric_a)
-    return rounded(configs[M.capture_config()][kind][0].scale * lyric_a)
+  -- The capital-A reference (lyric or alternate chord font) and result are in sp.
+  function M.initial_height(kind, reference_a)
+    return rounded(configs[M.capture_config()][kind][0].scale * reference_a)
   end
   -- Seed repeat low hang from the retained lyric capital-A height.
   function M.initial_depth(lyric_a)

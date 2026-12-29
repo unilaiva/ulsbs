@@ -979,7 +979,8 @@ as `#` and `&`, and protect any chord-body content that must stay unchanged with
 The heading reads `Version A D:`; the first two chords shift to `D` and `E`,
 and the final `E` stays unchanged. Do not put ordinary `\[ ... ]`
 blocks inside `\altchords`: they participate in chord placement, memorization,
-and replay rather than forming a standalone set.
+and replay rather than forming a standalone set. Melody hints belong in the
+ordinary verse, not in an alternate chord set.
 
 ### Chord diagrams for guitar
 
@@ -1896,6 +1897,12 @@ plain or beat-only lines in a verse containing visible chords or melody hints;
 `{false}` disables it. It never reserves multiple absent melody rows, and a wholly
 beat-only verse stays compact. Meter labels and actual ink bounds remain protected
 even when a shorter bar top is requested.
+
+Inside `\altchords`, measure bars use the capital-`A` height of the styled
+alternate chord font and the level-0 `\ulMeasureBarTop` scale. They do not grow
+to match headings or melody hints. If meter labels would leave too little room
+for the stroke, the bar keeps up to half a chord cap height below the labels,
+without exceeding the stroke height of a plain alternate bar.
 
 `\ulRepeatBarBottomScale{scale}` controls the repeat bar's extension below the
 lyric baseline in multiples of the lyric capital-`A` height.

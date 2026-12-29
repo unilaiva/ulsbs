@@ -17,6 +17,8 @@
   The first visible alternate chord line in the same song uses the setup.
 - Use `\ulMultikeyAltChordsOriginalOnly{true}` to hide standalone alternate
   chord sets in MULTIKEY transposed layers without changing layout or ordinary PDFs.
+- Size measure bars in `\altchords` to the alternate chord font, keeping a
+  visible stroke below meter labels without changing ordinary verse bars.
 - Set selection-specific keys directly with `\ulIncludeOnlySongIds{song-id=D}`.
   The ordinary PDF and MULTIKEY starting layer use the same target. This replaces
   `\ulSelectionSongKey`, which is no longer defined. Use

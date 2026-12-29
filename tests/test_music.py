@@ -450,6 +450,91 @@ Text.
                          ["0", "0", "0"])
         self.assertEqual(set(re.findall(r"MEASURE:\w+:([^\n]+)", denied)), {"0.0pt/0.0pt/0.0pt"})
 
+    def test_altchords_measure_bars_use_local_chord_metrics_without_affecting_melody(self):
+        preamble = r"""
+\ulShowChords{true}\ulShowNotes{true}\ulShowMeasures{true}
+\ulMeasureBarTop{0}{0}{1.3}\ulMeasureBarTop{2}{2}{3}
+\newcount\MeterEffects
+\newcommand\MeterDigit[1]{\global\advance\MeterEffects1 #1}
+\directlua{
+  local measure = (\number\csname c__ulsbs_music_measure_attribute_int\endcsname)
+  local hlist, vlist, rule = node.id('hlist'), node.id('vlist'), node.id('rule')
+  local tag, finish = ulsbs_music.tag_measure, ulsbs_music.finish_verse
+  local function stroke(box)
+    local last
+    for row in node.traverse_id(hlist, box.list) do last = row end
+    for ink in node.traverse_id(rule, last.list) do return ink.height end
+  end
+  function ulsbs_music.tag_measure(id)
+    tag(id)
+    local box = tex.box[id]
+    if node.has_attribute(box, measure) == 2 then
+      local cap = math.floor(font.getfont(font.current()).characters[65].height + .5)
+      texio.write_nl('ALT:' .. token.get_macro('MeasureCase') .. ':'
+        .. cap .. '/' .. box.height .. '/' .. stroke(box))
+    end
+  end
+  local function collect(list, ordinary, alternate)
+    for n in node.traverse(list) do
+      if n.id == vlist and node.has_attribute(n, measure) == 1 then
+        table.insert(ordinary, stroke(n))
+      elseif n.id == vlist and node.has_attribute(n, measure) == 2 then
+        table.insert(alternate, stroke(n))
+      elseif n.id == hlist then collect(n.list, ordinary, alternate) end
+    end
+  end
+  function ulsbs_music.finish_verse(id)
+    finish(id)
+    for line in node.traverse_id(hlist, tex.box[id].list) do
+      local ordinary, alternate = {}, {}
+      collect(line.list, ordinary, alternate)
+      if next(ordinary) then
+        texio.write_nl('FITTED:' .. table.concat(ordinary, ',') .. '/' .. table.concat(alternate, ','))
+      end
+    end
+  end
+}
+"""
+        output = self.compile_source(helpers.document(r"""
+\begin{ulSongs}{}\beginsong{Alternate measure geometry}[key={C}]
+\beginverse*
+\meter{}{}|\[<E>]Word
+|\[<E>]Word \def\MeasureCase{plain}\altchords[label={A heading}]{|C |}
+\def\MeasureCase{meter}\altchords{\mbar{\MeterDigit{3}}{\MeterDigit{4}}C}
+\def\MeasureCase{empty}\altchords{|}
+{\renewcommand\ulAltChordsStyle{\Large\itshape}
+ \ulMeasureBarTop{0}{0}{1.1}\def\MeasureCase{custom}\altchords{|C}}
+{\ulMeasureBarTop{0}{0}{0}\def\MeasureCase{zero}\altchords{\mbar{3}{4}C}}
+\endverse
+\typeout{METER-EFFECTS:\the\MeterEffects}
+\endsong\end{ulSongs}
+""", preamble))
+        rows = {}
+        for case, cap, height, ink in re.findall(r"ALT:(\w+):(\d+)/(\d+)/(\d+)", output):
+            rows.setdefault(case, []).append(tuple(map(int, (cap, height, ink))))
+        self.assertEqual(set(rows), {"plain", "meter", "empty", "custom", "zero"})
+        cap, height, ink = rows["plain"][0]
+        self.assertEqual(height, ink)
+        self.assertAlmostEqual(height, round(cap * 1.3), delta=1)  # scaled points
+        self.assertEqual(rows["plain"], [(cap, height, ink)] * 2)
+        self.assertEqual(rows["empty"], [(cap, height, ink)])  # no meter left pending
+        (meter_cap, metered_height, metered_ink), = rows["meter"]
+        self.assertEqual(meter_cap, cap)
+        self.assertGreater(metered_height - metered_ink, height)  # meter would erase the stroke
+        self.assertAlmostEqual(metered_ink, cap / 2, delta=1)
+        self.assertIn("METER-EFFECTS:2", output)
+        (custom_cap, custom_height, custom_ink), = rows["custom"]
+        self.assertGreater(custom_cap, cap)
+        self.assertEqual(custom_height, custom_ink)
+        self.assertAlmostEqual(custom_height, round(custom_cap * 1.1), delta=1)
+        (zero_cap, zero_height, zero_ink), = rows["zero"]
+        self.assertEqual((zero_cap, zero_height, zero_ink), (cap, metered_height - metered_ink, 0))
+        (plain_verse, plain_alt), (mixed_verse, mixed_alt) = re.findall(r"FITTED:(\d+)/([\d,]*)", output)
+        self.assertEqual(plain_verse, mixed_verse)
+        self.assertGreater(int(mixed_verse), height)
+        self.assertEqual(plain_alt, "")
+        self.assertEqual(mixed_alt, f"{ink},{ink}")
+
     def test_measure_bars_follow_actual_annotations_on_each_wrapped_line(self):
         preamble = r"""
 \newcount\ChordEffects

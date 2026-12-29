@@ -634,6 +634,9 @@
 \tl_new:N \l__ulsbs_music_meter_bottom_tl
 \box_new:N \l__ulsbs_music_meter_top_box
 \box_new:N \l__ulsbs_music_meter_bottom_box
+\dim_new:N \l__ulsbs_music_measure_base_dim
+\dim_new:N \l__ulsbs_music_measure_target_dim
+\dim_new:N \l__ulsbs_music_meter_gap_dim
 \newattribute\__ulsbs_music_measure_attribute
 \int_const:Nn \c__ulsbs_music_measure_attribute_int {\allocationnumber}
 % Fallback gap for consecutive bars, resolved in the current font.
@@ -666,24 +669,36 @@
     \dim_set:Nn \l_tmpa_dim {\dim_max:nn {.5pt}
       {\dim_max:nn {\box_wd:N \l__ulsbs_music_meter_top_box}
         {\box_wd:N \l__ulsbs_music_meter_bottom_box}}}
-    \__ulsbs_music_lyric_a:
-    \dim_set:Nn \l_tmpb_dim {\dim_max:nn {0pt}
-      {\directlua{tex.sprint(ulsbs_music.initial_height('measure',\number\l__ulsbs_music_lyric_a_dim))}sp
-       -\box_ht:N \l__ulsbs_music_meter_top_box
-       -\box_dp:N \l__ulsbs_music_meter_top_box
-       -\box_ht:N \l__ulsbs_music_meter_bottom_box
-       -\box_dp:N \l__ulsbs_music_meter_bottom_box
-       -\tl_if_empty:NTF \l__ulsbs_music_meter_top_tl
-         {\tl_if_empty:NTF \l__ulsbs_music_meter_bottom_tl {0pt}{.75pt}}{.75pt}}}
-    \setbox\l__ulsbs_music_measure_box=\vbox~attr~\c__ulsbs_music_measure_attribute_int~
-      \bool_if:NTF \l__ulsbs_chord_in_altchords_bool {2}{1}~{\offinterlineskip
-      \hbox to\l_tmpa_dim{\hfil\box_use_drop:N \l__ulsbs_music_meter_top_box\hfil}
-      \hbox to\l_tmpa_dim{\hfil\box_use_drop:N \l__ulsbs_music_meter_bottom_box\hfil}
-      \tl_if_empty:NTF \l__ulsbs_music_meter_top_tl
-        {\tl_if_empty:NF \l__ulsbs_music_meter_bottom_tl {\kern.75pt}}
-        {\kern.75pt}
-      \hbox to\l_tmpa_dim{\hfil\color{ulMeasureBarColor}
-         \vrule width.5pt height\l_tmpb_dim\hfil}}
+     \bool_if:NTF \l__ulsbs_chord_in_altchords_bool
+       {\dim_set:Nn \l__ulsbs_music_measure_base_dim {\fontcharht\font`A}}
+       {\__ulsbs_music_lyric_a:
+        \dim_set_eq:NN \l__ulsbs_music_measure_base_dim \l__ulsbs_music_lyric_a_dim}
+     \dim_set:Nn \l__ulsbs_music_measure_target_dim
+       {\directlua{tex.sprint(ulsbs_music.initial_height('measure',\number\l__ulsbs_music_measure_base_dim))}sp}
+     \dim_set:Nn \l__ulsbs_music_meter_gap_dim
+       {\tl_if_empty:NTF \l__ulsbs_music_meter_top_tl
+          {\tl_if_empty:NTF \l__ulsbs_music_meter_bottom_tl {0pt}{.75pt}}{.75pt}}
+     \dim_set:Nn \l_tmpb_dim {\dim_max:nn {0pt}
+       {\l__ulsbs_music_measure_target_dim
+        -\box_ht:N \l__ulsbs_music_meter_top_box
+        -\box_dp:N \l__ulsbs_music_meter_top_box
+        -\box_ht:N \l__ulsbs_music_meter_bottom_box
+        -\box_dp:N \l__ulsbs_music_meter_bottom_box
+        -\l__ulsbs_music_meter_gap_dim}}
+     % A compact alternate target can be shorter than its meter. Keep a stroke
+     % below the labels, but respect a request for a shorter or zero stroke.
+     \bool_if:NT \l__ulsbs_chord_in_altchords_bool
+       {\dim_compare:nNnT {\l__ulsbs_music_meter_gap_dim}>{0pt}
+          {\dim_set:Nn \l_tmpb_dim {\dim_max:nn {\l_tmpb_dim}
+             {\dim_min:nn {\l__ulsbs_music_measure_target_dim}{.5\l__ulsbs_music_measure_base_dim}}}}}
+     \setbox\l__ulsbs_music_measure_box=\vbox~attr~\c__ulsbs_music_measure_attribute_int~
+       \bool_if:NTF \l__ulsbs_chord_in_altchords_bool {2}{1}~{\offinterlineskip
+       \hbox to\l_tmpa_dim{\hfil\box_use_drop:N \l__ulsbs_music_meter_top_box\hfil}
+       \hbox to\l_tmpa_dim{\hfil\box_use_drop:N \l__ulsbs_music_meter_bottom_box\hfil}
+       \dim_compare:nNnT {\l__ulsbs_music_meter_gap_dim}>{0pt}
+         {\kern\l__ulsbs_music_meter_gap_dim}
+       \hbox to\l_tmpa_dim{\hfil\color{ulMeasureBarColor}
+          \vrule width.5pt height\l_tmpb_dim\hfil}}
     \directlua{ulsbs_music.tag_measure(\number\l__ulsbs_music_measure_box)}
     \box_use_drop:N\l__ulsbs_music_measure_box
     \meter{}{}
