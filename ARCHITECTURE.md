@@ -22,7 +22,7 @@ customization, use [Writing Songbooks](WRITING_SONGBOOKS.md).
 - [Performance Optimizations](#performance-optimizations)
   - [2026-11-17 performance pass](#2026-11-17-performance-pass)
   - [2026-12-14 performance pass](#2026-12-14-performance-pass)
-- [Key Spelling and the Circle of Fifths](#key-spelling)
+- [Key Spelling](#key-spelling)
   - [Future possibilities](#future-possibilities)
 - [Multikey Books](#multikey-books)
   - [Build jobs and publication](#build-jobs-and-publication)
@@ -40,6 +40,7 @@ customization, use [Writing Songbooks](WRITING_SONGBOOKS.md).
 - [Syntax Migration](#syntax-migration)
   - [V1 melody syntax](#v1-melody-syntax)
   - [V2 naming and semantics](#v2-naming-and-semantics)
+  - [V3 source migration](#v3-source-migration)
 - [Testing](#testing)
 
 ## Developer Navigation

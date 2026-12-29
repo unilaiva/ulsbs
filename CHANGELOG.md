@@ -2,30 +2,42 @@
 
 ## Unreleased
 
+## v0.5.0 - 2026-12-29
+
+> [!IMPORTANT]
+> **Migrate affected TeX sources before rebuilding.** Follow the
+> [v3 migration guide](README.md#ulsbs-migrate-syntax-v3) to preview changes with
+> `--diff`, resolve any reported issues, and apply supported changes with `--write`.
+> Include shared TeX files and custom classes or styles in the input paths; the
+> migrator does not follow TeX imports. If you skipped earlier upgrades, apply
+> any needed [v1](README.md#ulsbs-migrate-syntax-v1) and
+> [v2](README.md#ulsbs-migrate-syntax-v2) migrations in order before v3.
+
+### Source migration (v3)
+
 - Rename `\ulSpace` (and its starred form) to `\lyrspace`, `\gtab` to
   `\gchordbox`, `\gtabtrans` to `\ulRenderTransposedChordBox`, and
   `ulChordDiagramGrid` to `ulChordBoxGrid`. The arguments and rendering are
-  unchanged. Use [`ulsbs-migrate-syntax-v3`](README.md#ulsbs-migrate-syntax-v3)
-  to update existing books; there are no runtime aliases.
+  unchanged. There are no runtime aliases for the old names.
 - Replace `\id` in standalone alternate chord sets with `label=`, `key=`, and
   `color=` options on `\altchords`. Use a palette number (1 to 6) or any defined
   `xcolor` name. Only explicit keys transpose with the set. Labels stay literal
   and print in regular weight. Keys are bold without parentheses by default;
-  redefine `\ulFormatAltChordKey` to restyle them. Run
-  [`ulsbs-migrate-syntax-v3`](README.md#ulsbs-migrate-syntax-v3) on existing books.
+  redefine `\ulFormatAltChordKey` to restyle them.
+- Replace `\ulSelectionSongKey{song-id}{D}` with an inline target key in the ID
+  list, as in `\ulIncludeOnlySongIds{song-id=D}`. The ordinary PDF and MULTIKEY
+  starting layer use the same target.
+- Remove the `+` modifier from verse openers. Melody hints already get automatic
+  spacing; numbering and indentation are unchanged.
+
+### Other changes
+
 - Use `\altchords[...]{}` to set up a heading or color without printing anything.
   The first visible alternate chord line in the same song uses the setup.
 - Use `\ulMultikeyAltChordsOriginalOnly{true}` to hide standalone alternate
   chord sets in MULTIKEY transposed layers without changing layout or ordinary PDFs.
 - Size measure bars in `\altchords` to the alternate chord font, keeping a
   visible stroke below meter labels without changing ordinary verse bars.
-- Set selection-specific keys directly with `\ulIncludeOnlySongIds{song-id=D}`.
-  The ordinary PDF and MULTIKEY starting layer use the same target. This replaces
-  `\ulSelectionSongKey`, which is no longer defined. Use
-  [`ulsbs-migrate-syntax-v3`](README.md#ulsbs-migrate-syntax-v3) for existing books.
-- Remove the `+` modifier from verse openers. Melody hints already get automatic
-  spacing; run [`ulsbs-migrate-syntax-v3`](README.md#ulsbs-migrate-syntax-v3)
-  on existing song sources to remove the modifier without changing numbering or indentation.
 - Keep chords and melody hints in `\[...]` independent of surrounding lyric
   formatting, including `\emph` and `\echo`.
 - Support modal song keys and optional uncertainty markers such as `~Am`.
@@ -53,7 +65,7 @@
   Use `\ulShowBeats{true}` in the preamble to opt back in.
 - In VS Code, keep New Songbook creation inside the selected workspace folder
   and apply exclusion globs consistently to discovery and editing features.
-  See the [extension changelog](editor-support/vscode-extension/ulsbs-tex-tools/CHANGELOG.md#unreleased).
+  See the [extension changelog](editor-support/vscode-extension/ulsbs-tex-tools/CHANGELOG.md#v050---2026-12-29).
 - Preserve sharps, flats, and modal key declarations from Dutch and English
   LilyPond input in `ulsbs-ly2tex`.
   Warn and omit unsupported keys, and escape literal song titles and composers

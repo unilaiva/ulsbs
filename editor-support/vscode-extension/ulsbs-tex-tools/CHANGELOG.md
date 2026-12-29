@@ -2,16 +2,16 @@
 
 ## Unreleased
 
+## v0.5.0 - 2026-12-29
+
 - Rename lyric-space completions and snippets to `\lyrspace` and `\lyrspace*`.
   Add completions and snippets for `\gchordbox` and `ulChordBoxGrid`.
 - Add completion and snippet for `\altchords` with a structured key heading,
   including help for queuing it with an empty body.
-
 - Add completion and snippet for `\ulMultikeyAltChordsOriginalOnly`.
 - Suggest modal key suffixes after the tonic in song metadata and same-line
   `id=key` entries in `\ulIncludeOnlySongIds`. The separate `\ulSelectionSongKey`
   snippet has been removed; use `\ulIncludeOnlySongIds` instead.
-
 - Add completions and snippets for `\ulMelodyAccidentalFit` and
   `\ulMusicLayoutDiagnostics`.
 - Remove editing support for the obsolete `+` verse modifier, matching ULSBS.
