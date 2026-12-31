@@ -22,6 +22,8 @@ local M = {}
 function M.setup(a)
   local hlist, vlist, rule, glue = node.id('hlist'), node.id('vlist'), node.id('rule'), node.id('glue')
   local glyph, kern, whatsit = node.id('glyph'), node.id('kern'), node.id('whatsit')
+  local penalty, disc = node.id('penalty'), node.id('disc')
+  local color_stack = node.subtype('pdf_colorstack')
   local glue_types, configs, config_ids = {}, {}, {}
   for id, name in pairs(node.subtypes('glue')) do glue_types[name] = id end
   -- Round scaled-point geometry, diagnosing nonfinite or out-of-range results.
@@ -59,6 +61,9 @@ function M.setup(a)
       if value and value > 0 then return value end
       if (n.id == hlist or n.id == vlist) and visible_box(n) then
         value = find_attribute(n.list, attribute)
+        if value then return value end
+      elseif n.id == disc and n.replace then
+        value = find_attribute(n.replace, attribute)
         if value then return value end
       end
     end
@@ -159,7 +164,6 @@ function M.setup(a)
     M.tag_spacing_part(id, box.width, top or 0, bottom or 0)
   end
 
-  local penalty, disc = node.id('penalty'), node.id('disc')
   local function continuation(n)
     return n and n.id == penalty and node.has_attribute(n, a.spacing)
   end
@@ -174,6 +178,42 @@ function M.setup(a)
       {'Use a smaller multiplier for \\lyrspace.'})
   end
 
+  local function fixed_kern(width)
+    local n = node.new(kern, 1)
+    n.kern = width
+    return n
+  end
+
+  local function with_dash(dash, left, right)
+    local before, after = fixed_kern(left), fixed_kern(right)
+    local ink = node.copy(dash)
+    node.insert_after(before, before, ink)
+    node.insert_after(before, ink, after)
+    return before
+  end
+
+  -- A zero advance alone does not distinguish an empty lyric from a visible
+  -- overprint (including inside a dimensionless \smash or \rlap).
+  local function empty_lyrics(list)
+    for n in node.traverse(list) do
+      if n.id == hlist or n.id == vlist then
+        if not empty_lyrics(n.list) then return false end
+      elseif n.id == disc then
+        if not (empty_lyrics(n.pre) and empty_lyrics(n.post) and empty_lyrics(n.replace)) then return false end
+      -- Struts and scoped color changes do not print lyric ink. Treat opaque
+      -- PDF operations as boundaries rather than assuming they are invisible.
+      elseif n.id == glyph or (n.id == rule and n.width ~= 0)
+          or (n.id == whatsit and n.subtype ~= color_stack) then
+        return false
+      end
+    end
+    return true
+  end
+
+  function M.lyric_box_is_empty(id)
+    return empty_lyrics(tex.box[id].list)
+  end
+
   function M.scale_space(scale, mark)
     local space = tex.nest.top.tail
     if not space or space.id ~= glue then return end
@@ -182,6 +222,13 @@ function M.setup(a)
       if not check_space_range(scale, math.max(math.abs(w), math.abs(stretch), math.abs(shrink))) then return end
       node.setglue(space, math.floor(w + .5), math.floor(stretch + .5), math.floor(shrink + .5),
         space.stretch_order, space.shrink_order)
+    end
+    local anchor = space.prev
+    if anchor and anchor.id == vlist and node.has_attribute(anchor, a.lyric_free) then
+      -- Keep the anchor's advance for wraps. Only the remaining glue may
+      -- shrink, so the following text never moves into the annotation's width.
+      space.width = math.max(0, space.width - anchor.width)
+      if space.shrink > space.width then space.shrink, space.shrink_order = space.width, 0 end
     end
     node.set_attribute(space, a.explicit_space, 1)
     if mark then node.set_attribute(space, a.spacing, 0) end
@@ -234,22 +281,182 @@ function M.setup(a)
     end
     for _, guard in ipairs(guards) do guard.penalty = 10000 end
 
-    local function with_dash(left, right)
-      local before, after = node.new('kern', 1), node.new('kern', 1)
-      before.kern, after.kern = left, right
-      local glyph = node.copy(dash)
-      node.insert_after(before, before, glyph)
-      node.insert_after(before, glyph, after)
-      return before
-    end
     local width = math.max(gap + space, dash.width)
     local left = math.floor((width - dash.width) / 2)
     local wrap = node.new(disc)
     wrap.penalty = break_cost
-    wrap.replace = with_dash(left - gap, width - left - dash.width)
+    wrap.replace = with_dash(dash, left - gap, width - left - dash.width)
     -- At a break, use the already reserved end of the line if the glyph fits.
-    wrap.pre = with_dash(-math.min(dash.width, gap), 0)
+    wrap.pre = with_dash(dash, -math.min(dash.width, gap), 0)
+    node.set_attribute(wrap, a.star_space, space)
+    node.set_attribute(wrap, a.star_gap, gap)
     node.write(wrap)
+  end
+
+  -- The only transparent nodes are retained lyric-free annotations, a measure
+  -- box, and the zero-width scaffolding installed by those two renderers.
+  local function star_separator(n)
+    local annotation = node.has_attribute(n, a.lyric_advance) == 0
+    local synthetic = node.has_attribute(n, a.star_separator)
+    if n.id == vlist then
+      if node.has_attribute(n, a.lyric_free) then return 'box' end
+      if node.has_attribute(n, a.measure) == 1 then return 'bar' end
+    elseif (n.id == penalty and (annotation or synthetic)) or
+        (n.id == glue and synthetic and n.width == 0 and n.stretch == 0 and n.shrink == 0) then
+      return 'guard'
+    end
+  end
+
+  local function measure_rule(bar)
+    local row
+    for item in node.traverse_id(hlist, bar.list) do row = item end
+    return assert(first_of(rule, row.list), 'measure bar must contain its retained rule'), row
+  end
+
+  -- The initial rule may be flat even if a line with notation (or stanza
+  -- minimum) will draw it. Reserve clearance only for reachable line levels.
+  local function measure_may_draw(bar, paragraph_info)
+    local config = configuration(bar)
+    local lyric_a = node.has_attribute(bar, a.lyric_a)
+    if not lyric_a or lyric_a <= 0 then lyric_a = capital_a() end
+    local meter = bar.height - measure_rule(bar).height
+    local threshold = meter - bar.shift + .5
+    local function draws(policy)
+      if policy.level == 0 then return policy.scale * lyric_a >= threshold end
+      -- A promoted lyric line can get its chord reference from a later
+      -- paragraph in the stanza, which is not yet available to the breaker.
+      if config.minimum and policy.level == 1 then return true end
+      local ref = paragraph_info().refs[policy.level]
+      return not ref or ref.bottom + policy.scale * ref.base >= threshold
+    end
+    if draws(config.measure[0]) then return true end
+    local info = paragraph_info()
+    for level = 1, math.max(info.level, config.minimum and 1 or 0) do
+      if draws(config.measure[level]) then return true end
+    end
+    return false
+  end
+
+  -- Select the dash's left edge before line breaking. The rule is centered in
+  -- its retained box even when a meter label makes the box wider than the ink.
+  local function star_position(width, dash, gap, bar, bar_x, paragraph_info)
+    local center = math.floor((width - gap - dash.width) / 2)
+    if not bar or dash.width == 0 or not measure_may_draw(bar, paragraph_info) then
+      return math.max(center, -gap), math.max(0, dash.width - width - gap), 0
+    end
+    local stroke = measure_rule(bar).width
+    local padding = math.ceil(dash.width / 4)
+    local left = math.floor(bar_x + (bar.width - stroke) / 2) - padding - dash.width
+    local right = math.ceil(bar_x + (bar.width + stroke) / 2) + padding
+    local left_extra = math.max(0, -gap - left)
+    local right_extra = math.max(0, right + dash.width - width)
+    if left_extra > 0 and right_extra > 0 then
+      if left_extra <= right_extra then return -gap, left_extra, 0 end
+      return right, 0, right_extra
+    end
+    local on_left, on_right = math.min(center, left), math.max(center, right)
+    if left_extra == 0 and (right_extra > 0 or center - on_left <= on_right - center) then
+      return on_left, 0, 0
+    end
+    return on_right, 0, 0
+  end
+
+  -- Replace a matched run with one discretionary. Its no-break list keeps the
+  -- authored spacing; its broken lists keep the existing box advances without
+  -- that spacing, with the bar (if any) on the following line. Copy retained
+  -- boxes, not musical source: only one of the alternatives is ever printed.
+  local function merge_star_run(head, first, last, paragraph_info)
+    local gap = node.has_attribute(first, a.star_gap)
+    local dash = first.pre.next
+    local width, bar, bar_x = 0
+    for n in node.traverse(first) do
+      local space = node.has_attribute(n, a.star_space)
+      local kind = not space and star_separator(n)
+      if kind == 'bar' then bar, bar_x = n, width end
+      width = width + (space or ((kind == 'box' or kind == 'bar') and n.width) or 0)
+      if n == last then break end
+    end
+    local x, left_extra, right_extra = star_position(width, dash, gap, bar, bar_x, paragraph_info)
+    if not check_space_range(1, width + left_extra + right_extra) then return head end
+
+    local broken_left, broken_right, unbroken = {}, {}, {}
+    local function append(list, n)
+      local tail = list.tail
+      if tail then tail.next, n.prev = n, tail else list.head = n end
+      list.tail = node.tail(n)
+    end
+    local advance, trailing = 0, gap
+    local side = broken_left
+    for n in node.traverse(first) do
+      local space = node.has_attribute(n, a.star_space)
+      local kind = not space and star_separator(n)
+      if kind == 'bar' then side = broken_right end
+      if kind == 'box' or kind == 'bar' then
+        append(unbroken, node.copy(n))
+        append(side, node.copy(n))
+        advance = advance + n.width
+        if side == broken_left then trailing = trailing + n.width end
+      elseif space then
+        if n == first then space = space + left_extra end
+        if n == last then space = space + right_extra end
+        if space > 0 then append(unbroken, fixed_kern(space)); advance = advance + space end
+      end
+      if n == last then break end
+    end
+    -- Place the zero-advance dash before the following lyric; the negative
+    -- kern can reach back across annotation boxes and the authored spaces.
+    append(unbroken, with_dash(dash, x - advance, advance - x - dash.width))
+    append(broken_left, with_dash(dash, -math.min(dash.width, trailing), 0))
+
+    local wrap = node.new(disc)
+    wrap.penalty = first.penalty
+    wrap.pre, wrap.post, wrap.replace = broken_left.head, broken_right.head, unbroken.head
+    -- If the final physical line ends up with no bar ink, recenter the dash
+    -- without changing the horizontal advance used by the line breaker.
+    local center = math.floor((advance - gap - dash.width) / 2)
+    if bar and center ~= x then node.set_attribute(wrap, a.star_center, center - x) end
+    head = node.insert_before(head, first, wrap)
+    local n, stop = first, last.next
+    while n ~= stop do
+      local next_node = n.next
+      head = node.remove(head, n)
+      node.flush_node(n)
+      n = next_node
+    end
+    return head
+  end
+
+  local function merge_star_spaces(head, paragraph_bounds)
+    local bounds
+    local function paragraph_info()
+      if not bounds then bounds = paragraph_bounds(head) end
+      return bounds
+    end
+    local current = head
+    while current do
+      if current.id == disc and node.has_attribute(current, a.star_space) then
+        local last, bars, crossed = current, 0, 0
+        local n = current.next
+        while n do
+          if n.id == disc and node.has_attribute(n, a.star_space) then
+            last, bars = n, crossed
+          else
+            local kind = star_separator(n)
+            if not kind then break end
+            if kind == 'bar' then crossed = crossed + 1 end
+          end
+          n = n.next
+        end
+        local next_node = last.next
+        if last ~= current and bars <= 1 then
+          head = merge_star_run(head, current, last, paragraph_info)
+        end
+        current = next_node
+      else
+        current = current.next
+      end
+    end
+    return head
   end
 
   -- Read a candidate's two retained rows and actual bands relative to the
@@ -417,6 +624,7 @@ function M.setup(a)
     end
   end
 
+  local paragraph_bounds
   luatexbase.add_to_callback('pre_linebreak_filter', function(head)
     local available, current = nil, head
     while current do
@@ -453,20 +661,24 @@ function M.setup(a)
       end
       current = current.next
     end
-    return head
+    return merge_star_spaces(head, paragraph_bounds)
   end, 'ulsbs-annotation-spacing')
 
   -- Walk horizontal material at its final positions, including justified glue
   -- in the line and glue/kerns inside overlays. Broken discretionary material
   -- is already in the line; unbroken discretionaries use their replacement.
-  local function walk_at(box, x, baseline, visit, list)
+  local function walk_at(box, x, baseline, visit, list, all_branches)
     for n, id in node.traverse(list or box.list) do
       if id == glue then
         x = x + node.effective_glue(n, box)
       elseif id == kern then
         x = x + n.kern
       elseif id == disc then
-        if n.replace then x = walk_at(box, x, baseline, visit, n.replace) end
+        if all_branches then
+          if n.pre then walk_at(box, x, baseline, visit, n.pre, true) end
+          if n.post then walk_at(box, x, baseline, visit, n.post, true) end
+        end
+        if n.replace then x = walk_at(box, x, baseline, visit, n.replace, all_branches) end
       elseif id == hlist or id == vlist then
         visit(n, id, x, baseline - n.shift, n.width)
         x = x + n.width
@@ -498,7 +710,7 @@ function M.setup(a)
   -- separate annotation baselines, but a horizontal overhang can still reach
   -- neighboring lyrics. Raw no-lyrics runs retain their authored placement.
   -- If reporting, return the strongest ink-driven lift on the line (in sp).
-  local function align_line(line, report)
+  local function align_line(line, report, upper_lifts)
     local groups, highest = {}, -math.huge
     local collect
     collect = function(n, id, x, y)
@@ -515,25 +727,30 @@ function M.setup(a)
           limit = lyric and node.has_attribute(lyric, a.clearance_limit),
           gap = lyric and node.has_attribute(lyric, a.clearance_gap)}
       elseif lyric_material(n, id) then
-        if id == hlist and n.list then walk_at(n, x, y, collect)
+        if id == hlist and n.list then walk_at(n, x, y, collect, nil, upper_lifts)
         elseif n.width > 0 then highest = math.max(highest, y + n.height) end
       end
     end
     -- Plain lines skip the ink pass entirely. The first walk records only the
     -- maximum lyric height and retained stack positions, not glyph intervals.
-    walk_at(line, 0, 0, collect)
+    walk_at(line, 0, 0, collect, nil, upper_lifts)
     if not next(groups) then return end
 
     local lyrics
-    local function add_lyric(n, id, x, y, width)
+  local function add_lyric(n, id, x, y, width)
       if id == vlist and node.has_attribute(n, a.annotation) then
         local row = first_of(hlist, n.list)
         local lyric = row and first_of(hlist, row.next)
-        if lyric then walk_at(lyric, x + lyric.shift, y, add_lyric) end
+        if lyric then walk_at(lyric, x + lyric.shift, y, add_lyric, nil, upper_lifts) end
       elseif lyric_material(n, id) then
-        if id == hlist and n.list then walk_at(n, x, y, add_lyric)
+        if id == hlist and n.list then walk_at(n, x, y, add_lyric, nil, upper_lifts)
         elseif width > 0 then lyrics[#lyrics + 1] = {x, x + width, y + n.height} end
       end
+    end
+    if upper_lifts then
+      lyrics = {}
+      walk_at(line, 0, 0, add_lyric, nil, true)
+      for _, ink in ipairs(lyrics) do highest = math.max(highest, ink[3]) end
     end
     local strongest
     for y, group in pairs(groups) do
@@ -545,6 +762,12 @@ function M.setup(a)
           local function compare(left, right, bottom, kind)
             -- The tallest lyric anywhere on the line is an upper bound. Only
             -- material that fails this quick test needs horizontal intervals.
+            if upper_lifts then
+              -- Any line may contain the tallest lyric and may align this ink
+              -- with it. Ignore horizontal positions to bound the possible lift.
+              target = math.max(target, highest + entry.gap - bottom)
+              return
+            end
             if nominal + bottom - highest >= entry.limit then return end
             if not lyrics then
               lyrics = {}
@@ -577,14 +800,14 @@ function M.setup(a)
                 compare(middle - radius, middle + radius, baseline + center - radius, 'melody_note')
               elseif drop or chord then
                 compare(x, x + width, baseline - (drop or n.depth), drop and 'beat_mark' or 'chord')
-              elseif n.list then walk_at(n, x, baseline, annotation_ink) end
+              elseif n.list then walk_at(n, x, baseline, annotation_ink, nil, upper_lifts) end
             elseif (id == glyph or id == rule or id == vlist) and width > 0 then
               -- Includes visible custom note tags. Intentionally smashed
               -- alternates have zero dimensions and never reach this branch.
               compare(x, x + width, baseline - n.depth, 'annotation_ink')
             end
           end
-          walk_at(entry.row, entry.x + entry.row.shift, 0, annotation_ink)
+          walk_at(entry.row, entry.x + entry.row.shift, 0, annotation_ink, nil, upper_lifts)
         end
       end
       if cause then
@@ -598,7 +821,9 @@ function M.setup(a)
       end
       for _, entry in ipairs(group.rows) do
         local extra = math.ceil(target - y - entry.baseline)
-        if extra > 0 then
+        if upper_lifts then
+          upper_lifts[node.direct.todirect(entry.box)] = math.max(0, extra)
+        elseif extra > 0 then
           -- Grow both the gap and outer height so only the annotation row
           -- moves. Lyric baseline, depth, and horizontal advance stay fixed.
           local gap = node.new(kern)
@@ -615,20 +840,22 @@ function M.setup(a)
   -- Logical levels are lyrics (0), chords (1), normal melody (2) and high melody
   -- (3), independent of visual placement. References retain bottom and base
   -- separately: capital-A height for text, actual circle diameter for melody.
-  local function inspect_line(line)
+  local function inspect_line(line, upper_lifts)
     local info = {level = 0, refs = {}, bars = {}, repetitions = {}, inline_repeats = {}, preps = {}}
     local notes = {}
     -- Keep the reference with the highest unscaled top at this logical level.
     local function reference(level, bottom, base)
       local old = info.refs[level]
-      if base > 0 and (not old or bottom + base > old.bottom + old.base) then
+      if base > 0 and upper_lifts and old then
+        old.bottom, old.base = math.max(old.bottom, bottom), math.max(old.base, base)
+      elseif base > 0 and (not old or bottom + base > old.bottom + old.base) then
         info.refs[level] = {bottom = bottom, base = base}
       end
     end
     -- Actual visible chords supersede nominal chord anchors supplied by notes.
     local function chord_reference(bottom, base, actual)
-      if actual and not info.chord then info.refs[1] = nil; info.chord = true end
-      if actual or not info.chord then reference(1, bottom, base) end
+      if actual and not info.chord and not upper_lifts then info.refs[1] = nil; info.chord = true end
+      if upper_lifts or actual or not info.chord then reference(1, bottom, base) end
     end
     -- Recover circle ink and nominal lane raises through visible hbox wrappers;
     -- anchor is the annotation baseline and baseline tracks nested box shifts.
@@ -644,6 +871,14 @@ function M.setup(a)
           normal = node.has_attribute(n, a.normal_raise), high = node.has_attribute(n, a.high_raise)}
         notes[#notes + 1] = circle
         if level >= 2 then reference(level, circle.bottom, circle.base) end
+        if upper_lifts then
+          -- Either melody reference can be supplied by a nominal fallback on
+          -- a line where this circle is visible but the selected lane is not.
+          for lane = 2, 3 do
+            local raise = lane == 2 and circle.normal or circle.high
+            if raise then reference(lane, chord_base + raise + center - radius, circle.base) end
+          end
+        end
       end)
     end
     -- Read an annotation's visible chord metric and any retained melody circles.
@@ -670,7 +905,22 @@ function M.setup(a)
     -- annotations so multikey alternatives cannot enlarge original geometry.
     local function collect(list, baseline)
       for n in node.traverse(list) do
-        if n.id == rule and node.has_attribute(n, a.repetition) then
+        if n.id == disc then
+          if upper_lifts then
+            collect(n.pre, baseline)
+            collect(n.post, baseline)
+          end
+          local bar_index = #info.bars + 1
+          collect(n.replace, baseline)
+          local shift = not upper_lifts and n.replace and node.has_attribute(n, a.star_center)
+          if shift then
+            -- merge_star_run ends the unbroken alternative with kern/dash/kern.
+            local after = node.tail(n.replace)
+            local before = after.prev.prev
+            info.bars[bar_index].dash = {before = before, after = after, shift = shift,
+              left = before.kern, right = after.kern}
+          end
+        elseif n.id == rule and node.has_attribute(n, a.repetition) then
           info.repetitions[#info.repetitions + 1] = {box = n, baseline = baseline}
         elseif n.id == hlist or n.id == vlist then
           local raised = baseline - n.shift
@@ -683,7 +933,8 @@ function M.setup(a)
           elseif node.has_attribute(n, a.annotation) then
             if n.id == vlist then
               for row in node.traverse_id(hlist, n.list) do
-                run(row.list, raised + n.height - row.height)
+                local extra = upper_lifts and upper_lifts[node.direct.todirect(n)] or 0
+                run(row.list, raised + n.height - row.height + extra)
                 break
               end
             else raw_anchor(n, raised) end
@@ -711,6 +962,19 @@ function M.setup(a)
     end
     return info
   end
+
+  -- Borrow the paragraph solely to bound reachable bar strokes before breaking.
+  -- No branches are selected and no geometry is mutated by this estimate.
+  paragraph_bounds = function(head)
+    local box = node.new(hlist)
+    box.list = head
+    local lifts = {}
+    align_line(box, false, lifts)
+    local info = inspect_line(box, lifts)
+    box.list = nil
+    node.free(box)
+    return info
+  end
   -- Select policy by the line's logical level, then compute bottom + base * scale
   -- from its chosen reference. A stanza chord minimum can promote lyric-only
   -- lines without inventing visible chords or changing their recorded level.
@@ -725,15 +989,17 @@ function M.setup(a)
   -- Resize only the retained measure rule and its wrappers; preserve the meter's
   -- measured contribution above it, even when that leaves no room for bar ink.
   local function measure_geometry(entry, target_top)
-    local bar, row = entry.box
-    for item in node.traverse_id(hlist, bar.list) do row = item end
-    local ink
-    for item in node.traverse_id(rule, row.list) do ink = item end
-    assert(ink, 'measure bar must contain its retained rule')
+    local bar = entry.box
+    local ink, row = measure_rule(bar)
     local meter = bar.height - ink.height
     ink.height = math.max(0, target_top - entry.baseline - meter)
     row.height = ink.height
     bar.height = meter + ink.height
+    local dash = entry.dash
+    if dash then
+      local shift = ink.height == 0 and dash.shift or 0
+      dash.before.kern, dash.after.kern = dash.left + shift, dash.right - shift
+    end
   end
   -- The upper colon follows visible annotations or the stanza's chord minimum.
   local function inline_repeat_geometry(entry, info, minimum)

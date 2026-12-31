@@ -69,6 +69,10 @@
 \int_const:Nn \c__ulsbs_chord_explicit_space_attribute_int {\allocationnumber}
 \newattribute\__ulsbs_chord_lyric_advance_attribute
 \int_const:Nn \c__ulsbs_chord_lyric_advance_attribute_int {\allocationnumber}
+\newattribute\__ulsbs_chord_lyric_free_attribute
+\int_const:Nn \c__ulsbs_chord_lyric_free_attribute_int {\allocationnumber}
+\newattribute\__ulsbs_star_separator_attribute
+\int_const:Nn \c__ulsbs_star_separator_attribute_int {\allocationnumber}
 \newattribute\__ulsbs_chord_clearance_limit_attribute
 \int_const:Nn \c__ulsbs_chord_clearance_limit_attribute_int {\allocationnumber}
 \newattribute\__ulsbs_chord_clearance_gap_attribute
@@ -469,9 +473,12 @@
 % the nominal annotation-to-lyric baseline or a blank first hbox.
 \cs_new_protected:Npn \__ulsbs_chord_stack_visible:
    {\dim_compare:nNnT {\box_wd:N \l__ulsbs_chord_lyric_box}={0pt}
-      {\skip_set:Nn \l_tmpa_skip {\tex_lastskip:D}\unskip
+      {\skip_set:Nn \l_tmpa_skip {\tex_lastskip:D}
        \group_begin:
-       % The star can pass through this separator, but never across real glue.
+       % A restored skip, even an authored zero, separates paired stars.
+       \int_compare:nNnF {\tex_lastnodetype:D}={11}
+         {\tex_attribute:D \c__ulsbs_star_separator_attribute_int=1\relax}
+       \unskip
        \tex_attribute:D \c__ulsbs_chord_lyric_advance_attribute_int=0\relax
        \penalty200\hskip\l_tmpa_skip
        \group_end:}
@@ -485,8 +492,14 @@
       \fi\fi
       \bool_if:nT {\l__ulsbs_chord_spacing_candidate_bool || \l__ulsbs_chord_broken_bool}
         {\dim_set:Nn \l__ulsbs_chord_hyphen_allowance_dim {\ulChordHyphenAllowance}}
-      \vbox~attr~\c__ulsbs_chord_annotation_attribute_int~1~
+       \vbox~attr~\c__ulsbs_chord_annotation_attribute_int~1~
        attr~\c__ulsbs_chord_lyric_advance_attribute_int~\number\wd\l__ulsbs_chord_lyric_box
+       \dim_compare:nNnT {\box_wd:N \l__ulsbs_chord_lyric_box}={0pt}
+         {\int_compare:nNnT {\l__ulsbs_chord_hyphens_int}={0}
+           {\ifnum\directlua{tex.sprint(ulsbs_music.lyric_box_is_empty(
+             \number\l__ulsbs_chord_lyric_box)~and~1~or~0)}=1\relax
+              attr~\c__ulsbs_chord_lyric_free_attribute_int~1~
+            \fi}}
        \bool_if:NT \l__ulsbs_chord_spacing_candidate_bool
          {attr~\c__ulsbs_chord_spacing_attribute_int~\number\l__ulsbs_chord_hyphen_allowance_dim}
       {\bool_if:NTF \l__ulsbs_chord_full_clearance_bool

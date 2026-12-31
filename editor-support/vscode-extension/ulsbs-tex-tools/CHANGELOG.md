@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Explain how `\lyrspace` supplies width under a lyric-free annotation and when
+  paired `\lyrspace*` markers share one continuation hyphen.
+
 ## v0.5.0 - 2026-12-29
 
 - Rename lyric-space completions and snippets to `\lyrspace` and `\lyrspace*`.

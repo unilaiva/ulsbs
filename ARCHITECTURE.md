@@ -978,6 +978,12 @@ tested at the glue's minimum width. When ink would protrude at a wrap, a
 discretionary reserves the missing width only on the broken line, while the real
 glue retains its stretch and shrink on an unbroken line.
 
+After a lyric-free annotation, the scaled glue supplies only the remainder
+beyond the annotation's own advance. Shrink is capped at that remainder so
+the annotation still has room when the space shrinks or is discarded at a
+wrap. A separate retained marker distinguishes a truly empty lyric box from
+a zero-advance box containing authored ink.
+
 Unstarred `\lyrspace` also marks its glue as explicit regardless of the lane
 policy. The measure renderer checks that marker before removing and restoring
 the trailing glue around its break penalty. Consecutive bars use the fallback
@@ -987,7 +993,18 @@ stop lane-aware runs.
 `\lyrspace*` uses the retained lyric advance and intervening lyric-free
 annotation stacks to center an authored hyphen. It replaces only a synthetic
 hyphen at that boundary and makes the starred discretionary the breakpoint.
-Neither marking nor replay is repeated to compute the final width.
+The pre-linebreak callback coalesces consecutive marked discretionaries when
+only lyric-free annotation nodes or one measure bar intervene. The unbroken
+alternative retains the requested advances and avoids the measure rule's
+horizontal extent, not the width of its meter labels. Before breaking, it
+reserves stroke clearance only if the retained meter leaves room under a
+reachable reference height. Paragraph-wide bounds include possible annotation
+lift and melody fallbacks; stanza minima may still depend on later paragraphs.
+If the fitted line has no stroke, it
+recenters the dash without changing the line's fitted width. The broken
+alternatives drop the requested advances and put the dash before the break
+and the measure on the next line. Neither marking nor replay is repeated to
+compute the final width.
 
 Empty annotation runs emit lyrics directly. Beat-only runs use actual ink extents
 and the collision gap rather than a full annotation row. Chord/pitch runs keep

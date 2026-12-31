@@ -214,9 +214,8 @@ Earlier \[<F>Fmaj7]lo\[<E>]ve\[<C>]ly
 \MeasureSpace{one}{\lyrspace[1]}
 \MeasureSpace{scaled}{\lyrspace[1.5] }
 \MeasureSpace{zero}{\lyrspace[0]}
-\meter{}{}\[<*>]|\[C]BarZero
-\meter{}{}\[<*>]\lyrspace|\[C]BarOne
-\meter{}{}\[<*>]\lyrspace[1.5]|\[C]BarWide
+\meter{}{}\[<*>]\lyrspace[3]|\[C]BarOne
+\meter{}{}\[<*>]\lyrspace[3.5]|\[C]BarWide
 \endverse\endsong\end{ulSongs}
 """, r"""
 \newcommand\MeasureSpace[2]{\setbox0=\hbox{X\spacefactor=1000\relax
@@ -227,10 +226,59 @@ Earlier \[<F>Fmaj7]lo\[<E>]ve\[<C>]ly
                                   "default": "5.0pt plus 2.0pt minus 1.0pt",
                                   "one": "5.0pt plus 2.0pt minus 1.0pt",
                                   "scaled": "7.5pt plus 3.0pt minus 1.5pt", "zero": "0.0pt"})
-        bar_zero, bar_one, bar_wide = (self.word_box(label)[2]
-                                      for label in ("BarZero", "BarOne", "BarWide"))
-        self.assertAlmostEqual(bar_one - bar_zero, 5 * 72 / 72.27, delta=.03)
-        self.assertAlmostEqual(bar_wide - bar_zero, 7.5 * 72 / 72.27, delta=.03)
+        bar_one, bar_wide = (self.word_box(label)[2] for label in ("BarOne", "BarWide"))
+        self.assertAlmostEqual(bar_wide - bar_one, 2.5 * 72 / 72.27, delta=.03)
+
+    def test_unstarred_space_supplies_width_under_empty_annotation(self):
+        output = self.compile_checked(r"""
+\begin{ulSongs}{}\beginsong{Room under a chord}
+\beginverse*\memorize
+\spaceskip=5pt plus 2pt minus 4pt\relax
+vi\[Fmaj7]\lyrspace[0]EmptyZero
+vi\[Fmaj7]\lyrspace\directlua{
+  local n = tex.nest.top.tail
+  texio.write_nl('SHORT-GLUE:' .. n.width .. '/' .. n.stretch .. '/' .. n.shrink)
+}EmptyShort
+{\spaceskip=0pt plus 2pt minus 4pt\relax
+vi\[Fmaj7]\lyrspace\directlua{
+  local n = tex.nest.top.tail
+  texio.write_nl('ZERO-GLUE:' .. n.width .. '/' .. n.stretch .. '/' .. n.shrink)
+}EmptyNaturalZero
+}
+vi\[Fmaj7]\lyrspace[10]EmptyWide
+vi\[Fmaj7]{\strut}\lyrspace[10]StrutWide
+vi\[Fmaj7]{\color{red}}\lyrspace[10]ColorWide
+vi\lyrspace[10]PlainWide
+\[Fmaj7]vi\lyrspace[0]LyricZero
+\[Fmaj7]vi\lyrspace[10]LyricWide
+vi\[Fmaj7]{\smash{\rlap{X}}}\lyrspace[0]OverprintZero
+vi\[Fmaj7]{\smash{\rlap{X}}}\lyrspace[10]OverprintWide
+\endverse
+\beginverse*\replay
+\spaceskip=5pt plus 2pt minus 4pt\relax
+{\ulLaneAwareAnnotationSpacing{false}
+vi^\lyrspace[10]ReplayWide
+}
+\endverse
+\beginverse*
+\hsize=65pt\setlength\ulContentIndentWidth{0pt}
+\spaceskip=5pt\relax
+First\[Fmaj7]\lyrspace[10]Second
+\endverse\endsong\end{ulSongs}
+""")
+        self.assertIn("SHORT-GLUE:0/131072/0", output)
+        self.assertIn("ZERO-GLUE:0/131072/0", output)
+
+        def x(label):
+            return self.word_box(label)[2]
+        self.assertAlmostEqual(x("EmptyShort"), x("EmptyZero"), delta=.04)
+        self.assertAlmostEqual(x("EmptyNaturalZero"), x("EmptyZero"), delta=.04)
+        for label in ("EmptyWide", "StrutWide", "ColorWide", "ReplayWide"):
+            self.assertAlmostEqual(x(label), x("PlainWide"), delta=.04)
+        self.assertAlmostEqual(x("LyricWide") - x("LyricZero"), 50 * 72 / 72.27, delta=.04)
+        self.assertAlmostEqual(x("OverprintWide") - x("OverprintZero"), 50 * 72 / 72.27, delta=.04)
+        self.assertLess(self.word_box("First")[3], self.word_box("Second")[3])
+        self.assertNotIn("Overfull \\hbox", output)
 
     def test_ul_space_overrides_the_consecutive_measure_bar_gap(self):
         output = self.compile_checked(r"""
@@ -376,6 +424,148 @@ di|^vi^\lyrspace*na ReplaySingle
         prior_lyric = max(w[3] for w in words if w[1] == "vi" and w[3] < wrapped_y)
         self.assertTrue(any(w[1] == "-" and w[3] == prior_lyric for w in words))
         self.assertNotIn("Overfull \\hbox", output)
+
+    def test_paired_starred_spaces_share_one_hyphen(self):
+        output = self.compile_checked(r"""
+\begin{ulSongs}{}\beginsong{Paired continuation spaces}
+\beginverse*\memorize
+\spaceskip=5pt\relax
+\[C]vi\lyrspace*[2]\[Fmaj7]\lyrspace*[1]\[G]na Chord
+\[C]vi\lyrspace*[2]\[<*>]\lyrspace*[2]\[G]na Beat
+\meter{}{}\[C]vi\lyrspace*[2]|\lyrspace*[2]\[G]na EqualBar
+\[C]vi\[Fmaj7]\lyrspace*[2]|\lyrspace*[2]\[G]na AnnotatedBar
+vi\lyrspace*[0]|\lyrspace*[1]na RightBar
+vi\lyrspace*[0]|\lyrspace*[0]na TightBar
+vi\lyrspace*[1]\[Fmaj7]{middle}\lyrspace*[1]na TextBoundary
+vi\lyrspace*[3]\[C]-\lyrspace*[3]na HyphenBoundary
+vi\lyrspace*[3]\[C]{\smash{\rlap{X}}}\lyrspace*[3]na OverprintBoundary
+vi\lyrspace*[3]\[C]{\strut}\lyrspace*[3]na Strut
+vi\lyrspace*[3]\[C]{\color{red}}\lyrspace*[3]na Color
+vi\lyrspace*[1]\lyrspace[0]|\lyrspace*[1]na BarBoundary
+vi\lyrspace*[1]\lyrspace[0]\[<C>]\lyrspace*[1]na AnnotationBoundary
+{\ulLocalShow{measures}{false}
+vi\lyrspace*[2]|\lyrspace*[2]na HiddenBar
+}
+\endverse
+\beginverse*\replay
+\spaceskip=5pt\relax
+^vi\lyrspace*[2]^\lyrspace*[1]^na ReplayedChord
+^vi\lyrspace*[2]^\lyrspace*[2]^na ReplayedBeat
+\meter{}{}^vi\lyrspace*[2]|\lyrspace*[2]^na ReplayedBar
+\endverse\endsong\end{ulSongs}
+""")
+        words = words_and_geometry((self.book / "book.pdf").read_bytes())
+
+        def row(label):
+            y = self.word_box(label)[3]
+            return [w for w in words if w[1] not in {"page", label} and abs(w[3] - y) < .1]
+
+        def joined(label):
+            left, dash, right = row(label)
+            self.assertEqual([w[1] for w in (left, dash, right)], ["vi", "-", "na"])
+            return left, dash, right
+
+        for label in ("Chord", "Beat", "ReplayedChord", "ReplayedBeat", "HiddenBar", "Strut", "Color"):
+            left, dash, right = joined(label)
+            self.assertAlmostEqual((dash[2] + dash[4]) / 2, (left[4] + right[2]) / 2, delta=.04)
+        for label in ("EqualBar", "ReplayedBar"):
+            left, dash, right = joined(label)
+            self.assertLess(dash[4], (left[4] + right[2]) / 2)
+        for label in ("RightBar", "TightBar", "AnnotatedBar"):
+            # At these widths Poppler can group the dash with a lyric fragment.
+            self.assertEqual("".join(w[1] for w in row(label)), "vi-na")
+        self.assertEqual("".join(w[1] for w in row("TextBoundary")), "vi-middle-na")
+        self.assertEqual("".join(w[1] for w in row("HyphenBoundary")), "vi---na")
+        self.assertEqual("".join(w[1] for w in row("OverprintBoundary")), "vi-X-na")
+        for label in ("BarBoundary", "AnnotationBoundary"):
+            self.assertEqual("".join(w[1] for w in row(label)), "vi--na")
+        self.assertNotIn("Overfull \\hbox", output)
+
+    def test_paired_starred_space_wrap_keeps_bar_with_following_lyric(self):
+        output = self.compile_checked(r"""
+\begin{ulSongs}{}\beginsong{Wrapped continuation space}
+\beginverse*
+\hsize=72pt\setlength\ulContentIndentWidth{0pt}
+\spaceskip=5pt\relax
+\[Fmaj7]first\lyrspace*[5]\mbar{7}{8}\lyrspace*[5]\[G]second
+\endverse\endsong\end{ulSongs}
+""")
+        first = self.word_box("first")
+        self.assertAlmostEqual(self.word_box("-")[3], first[3], delta=.04)
+        second = self.word_box("second")
+        self.assertLess(first[3], second[3])
+        self.assertLess(self.word_box("8")[3], second[3])
+        self.assertGreater(self.word_box("8")[3], first[3])
+        self.assertNotIn("Overfull \\hbox", output)
+
+    def test_paired_starred_space_preserves_final_measure_geometry(self):
+        output = self.compile_checked(r"""
+\begin{ulSongs}{}\beginsong{Bar geometry}
+\beginverse*
+\spaceskip=5pt\relax
+\meter{}{}vi\lyrspace*[3]|\lyrspace*[3]na FlatBar
+\[C]vi\lyrspace*[3]|\lyrspace*[3]na RaisedBar
+\[C]vi\lyrspace*[3]|na SingleControl
+vi\lyrspace*[3]\[C]\lyrspace*[3]na| FarBar
+vi\lyrspace*[0]|\lyrspace*[0]na TightFlat
+vi\lyrspace*[0]\lyrspace*[0]na TightNoBar
+{\hsize=29pt\setlength\ulContentIndentWidth{0pt}
+vi\lyrspace*[0]|\lyrspace*[0]na
+}
+{\hsize=26pt\setlength\ulContentIndentWidth{0pt}\ulMeasureBarTop{0}{0}{0.25}
+xi\lyrspace*[0]\mbar{7}{8}\lyrspace*[0]lo
+}
+{\ulMeasureBarTop{1}{1}{0}
+\[C]xi\lyrspace*[0]\mbar{\rule{1pt}{35pt}}{}\lyrspace*[0]lo ChordMeter
+}
+{\ulMeasureBarTop{1}{0}{0}
+\[C]xi\lyrspace*[0]\mbar{\rule{1pt}{35pt}}{}\lyrspace*[0]lo LyricMeter
+}
+\endverse\endsong\end{ulSongs}
+""", r"""
+\ulMeasureBarTop{0}{0}{0}\ulMeasureBarTop{1}{1}{2}
+\ulUseVerseAnnotationMinimum{false}
+\directlua{
+local finish = ulsbs_music.finish_verse
+local measure = \number\csname c__ulsbs_music_measure_attribute_int\endcsname
+local disc, vlist, hlist, rule = node.id('disc'), node.id('vlist'), node.id('hlist'), node.id('rule')
+local function report(list)
+  for n in node.traverse(list) do
+    if n.id == disc then report(n.replace)
+    elseif n.id == vlist and node.has_attribute(n, measure) == 1 then
+      local row
+      for box in node.traverse_id(hlist, n.list) do row = box end
+      for stroke in node.traverse_id(rule, row.list) do
+        texio.write_nl('MEASURE-HEIGHT:' .. stroke.height)
+      end
+    end
+  end
+end
+function ulsbs_music.finish_verse(id)
+  finish(id)
+  local lines = 0
+  for line in node.traverse_id(hlist, tex.box[id].list) do
+    lines = lines + 1
+    report(line.list)
+  end
+  texio.write_nl('FITTED-LINES:' .. lines)
+end
+}
+""")
+        flat, raised, single, far, tight, narrow, meter, chord_meter, lyric_meter = map(
+            int, re.findall(r"MEASURE-HEIGHT:(\d+)", output))
+        self.assertEqual((flat, tight, narrow, meter, chord_meter, lyric_meter), (0, 0, 0, 0, 0, 0))
+        self.assertGreater(single, 0)
+        self.assertEqual((raised, far), (single, single))
+        # Neither tight paragraph needs a second line for an invisible stroke.
+        self.assertEqual(re.findall(r"FITTED-LINES:(\d+)", output), ["10"])
+
+        words = words_and_geometry((self.book / "book.pdf").read_bytes())
+        y = self.word_box("FlatBar")[3]
+        left, dash, right = [w for w in words if w[1] in {"vi", "-", "na"} and abs(w[3] - y) < .1]
+        self.assertAlmostEqual((dash[2] + dash[4]) / 2, (left[4] + right[2]) / 2, delta=.04)
+        self.assertAlmostEqual(self.word_box("TightFlat")[2], self.word_box("TightNoBar")[2], delta=.04)
+        self.assertAlmostEqual(self.word_box("ChordMeter")[2], self.word_box("LyricMeter")[2], delta=.04)
 
     def test_physical_lines_comments_and_accented_lyrics(self):
         self.compile_checked(r"""

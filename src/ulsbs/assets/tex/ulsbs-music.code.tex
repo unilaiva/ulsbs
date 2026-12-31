@@ -639,6 +639,12 @@
 \dim_new:N \l__ulsbs_music_meter_gap_dim
 \newattribute\__ulsbs_music_measure_attribute
 \int_const:Nn \c__ulsbs_music_measure_attribute_int {\allocationnumber}
+\newattribute\__ulsbs_music_star_space_attribute
+\int_const:Nn \c__ulsbs_music_star_space_attribute_int {\allocationnumber}
+\newattribute\__ulsbs_music_star_gap_attribute
+\int_const:Nn \c__ulsbs_music_star_gap_attribute_int {\allocationnumber}
+\newattribute\__ulsbs_music_star_center_attribute
+\int_const:Nn \c__ulsbs_music_star_center_attribute_int {\allocationnumber}
 % Fallback gap for consecutive bars, resolved in the current font.
 \providecommand{\ulMeasureBarGap}{1.2em}
 
@@ -659,7 +665,12 @@
        \ifnum\directlua{tex.sprint(ulsbs_music.measure_bar_uses_default_gap()~and~1~or~0)}=1\relax
          \skip_set:Nn \l_tmpa_skip {\dim_eval:n {\ulMeasureBarGap}}
        \fi
-       \unskip\penalty100\hskip\l_tmpa_skip\relax
+        \group_begin:
+        % Mark only the synthetic separator, not restored author-supplied glue.
+        \int_compare:nNnF {\tex_lastnodetype:D}={11}
+          {\tex_attribute:D \c__ulsbs_star_separator_attribute_int=1\relax}
+        \unskip\penalty100\hskip\l_tmpa_skip\relax
+        \group_end:
     \fi
     \mode_leave_vertical:
     \hbox_set:Nn \l__ulsbs_music_meter_top_box
@@ -719,6 +730,7 @@
     spacing = \number\csname c__ulsbs_chord_spacing_attribute_int\endcsname,
     explicit_space = \number\csname c__ulsbs_chord_explicit_space_attribute_int\endcsname,
     lyric_advance = \number\csname c__ulsbs_chord_lyric_advance_attribute_int\endcsname,
+    lyric_free = \number\csname c__ulsbs_chord_lyric_free_attribute_int\endcsname,
     clearance_limit = \number\csname c__ulsbs_chord_clearance_limit_attribute_int\endcsname,
     clearance_gap = \number\csname c__ulsbs_chord_clearance_gap_attribute_int\endcsname,
     beat_drop = \number\csname c__ulsbs_music_beat_drop_attribute_int\endcsname,
@@ -739,6 +751,10 @@
     inline_raise = \number\csname c__ulsbs_music_inline_raise_attribute_int\endcsname,
     config = \number\csname c__ulsbs_music_config_attribute_int\endcsname,
     measure = \number\csname c__ulsbs_music_measure_attribute_int\endcsname,
+    star_separator = \number\csname c__ulsbs_star_separator_attribute_int\endcsname,
+    star_space = \number\csname c__ulsbs_music_star_space_attribute_int\endcsname,
+    star_gap = \number\csname c__ulsbs_music_star_gap_attribute_int\endcsname,
+    star_center = \number\csname c__ulsbs_music_star_center_attribute_int\endcsname,
     repetition = \ulsbs@rep@attribute,
     repetition_start = \ulsbs@rep@startattribute,
     repetition_end = \ulsbs@rep@endattribute,

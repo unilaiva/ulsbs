@@ -1726,8 +1726,12 @@ still reserves enough room for the chord.
 \[<*>]\lyrspace[1.5]|\[C]Start the next measure
 ```
 
-The second example uses `\lyrspace` just for extra room between the beat mark
-and the bar; it also works with lane-aware spacing off.
+Immediately after an annotation with no attached lyrics, `\lyrspace` provides
+the space *under* the annotation, not extra space after it. In the second
+example, the beat-to-bar advance is the greater of the requested space and the
+beat mark's width. The same applies to a standalone chord such as
+`\[Fmaj7]\lyrspace[3]`, even with lane-aware spacing off. If the annotation
+has lyrics, the space still comes after those lyrics.
 
 Between consecutive measure bars, `|\lyrspace[5]|` uses five normal spaces
 instead of the default bar gap. No literal space is needed next to either bar.
@@ -1742,6 +1746,17 @@ after an explicit `\[...]` annotation, in either spacing mode.
 `\lyrspace*[1.5]` adds one and a half normal spaces to the gap before centering
 the hyphen. The gap is never narrower than the hyphen itself. If the line
 breaks there, the hyphen stays on the first line.
+
+Put a `\lyrspace*` on each side of a measure bar to space both sides of an
+in-word break, for example `vi\lyrspace*[2]|\lyrspace*[2]na`. The two markers
+produce only one hyphen: it stays as close to the middle of the lyric gap as
+possible without touching the bar, preferring the left on a tie. If neither
+side has room, the gap grows just enough to fit. If the line wraps there,
+the bar starts the next line. A hidden measure bar does not affect placement.
+
+Markers separated only by lyric-free chord, note, or beat annotations also
+share a single hyphen. The annotations keep their width but do not obstruct
+the hyphen. Use unstarred `\lyrspace` for spacing between separate words.
 
 #### Named colors
 

@@ -631,7 +631,7 @@ function registerCompletionProvider(vscode, context) {
             {
               name: "lyrspace",
               title: "Explicit lyric space (ULSBS)",
-              doc: "Insert a breakable lyric space, including between adjacent measure bars. Use `\\lyrspace*` to center a continuation hyphen within a word. An optional multiplier such as `[1.5]` scales the space.",
+              doc: "Insert a breakable lyric space, including between adjacent measure bars. After a lyric-free annotation, it supplies the width under the annotation. Use `\\lyrspace*` for an in-word gap; stars around a measure bar or a lyric-free annotation share one hyphen. An optional multiplier such as `[1.5]` scales the space.",
               snippet: "lyrspace${1|,*|}$0",
               isAllowed: (ctx) => ctx.inVerse || ctx.inTranslation
             },

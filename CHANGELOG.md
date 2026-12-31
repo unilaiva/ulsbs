@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Use one continuation hyphen for paired `\lyrspace*` markers around a measure
+  bar or a lyric-free annotation, while retaining the requested spacing.
+- Let unstarred `\lyrspace` supply the width under a lyric-free annotation
+  instead of adding the annotation's width on top of the requested space.
+
 ## v0.5.0 - 2026-12-29
 
 > [!IMPORTANT]
